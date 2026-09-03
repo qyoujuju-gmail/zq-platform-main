@@ -1,0 +1,80 @@
+/* 工作流模块 — CSS 设计变量（宜搭风格） */
+:root {
+  /* 主题色 */
+  --wf-primary: #3370ff;
+  --wf-primary-light: #e8f0ff;
+  --wf-primary-hover: #2860e1;
+
+  /* 节点卡片 */
+  --wf-node-radius: 12px;
+  --wf-node-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  --wf-node-border: 1px solid #e8e8e8;
+  --wf-node-hover-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+
+  /* 连接线 */
+  --wf-connector-color: #d0d0d0;
+  --wf-connector-width: 2px;
+
+  /* 面板 */
+  --wf-panel-width: 420px;
+  --wf-panel-bg: #fff;
+  --wf-panel-shadow: -4px 0 16px rgba(0, 0, 0, 0.08);
+
+  /* 节点图标颜色 */
+  --wf-start-color: #52c41a;
+  --wf-end-color: #ff4d4f;
+  --wf-approval-color: #3370ff;
+  --wf-condition-color: #faad14;
+  --wf-copy-color: #722ed1;
+  --wf-parallel-color: #13c2c2;
+  --wf-notification-color: #1890ff;
+  --wf-email-color: #eb2f96;
+  --wf-data-color: #52c41a;
+
+  /* 审批页 */
+  --wf-approval-header-bg: #f7f8fa;
+  --wf-opinion-border: #d9d9d9;
+
+  /* 字段权限颜色 */
+  --wf-perm-editable: #3370ff;
+  --wf-perm-readonly: #faad14;
+  --wf-perm-hidden: #d9d9d9;
+
+  /* 状态标签 */
+  --wf-status-pending: #faad14;
+  --wf-status-approved: #52c41a;
+  --wf-status-rejected: #ff4d4f;
+  --wf-status-returned: #ff7a00;
+}
+
+html.dark {
+  --wf-primary: #4080ff;
+  --wf-primary-light: #1a2a4a;
+  --wf-node-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --wf-node-border: 1px solid #333;
+  --wf-panel-bg: #1e1e1e;
+  --wf-panel-shadow: -4px 0 16px rgba(0, 0, 0, 0.4);
+  --wf-connector-color: #444;
+}
+
+/* 节点卡片通用样式 */
+.wf-node-card {
+  border-radius: var(--wf-node-radius);
+  box-shadow: var(--wf-node-shadow);
+  border: var(--wf-node-border);
+  padding: 12px 16px;
+  background: var(--wf-panel-bg);
+  transition: box-shadow 0.2s;
+  cursor: pointer;
+}
+.wf-node-card:hover {
+  box-shadow: var(--wf-node-hover-shadow);
+}
+
+/* 连接线 */
+.wf-connector {
+  width: var(--wf-connector-width);
+  height: 24px;
+  background: var(--wf-connector-color);
+  margin: 0 auto;
+}

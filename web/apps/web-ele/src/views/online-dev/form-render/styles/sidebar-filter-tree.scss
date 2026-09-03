@@ -1,0 +1,91 @@
+/* 与 database-manager/database-tree.vue 左侧树节点样式保持一致 */
+
+.sidebar-filter-facet:hover .sidebar-filter-facet-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--el-border-color-darker) transparent;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background-color: var(--el-border-color-darker);
+    border-radius: 3px;
+  }
+
+  &::-webkit-scrollbar-thumb:hover {
+    background-color: var(--el-text-color-placeholder);
+  }
+
+  &::-webkit-scrollbar-track {
+    background-color: transparent;
+  }
+}
+
+.sidebar-filter-facet-scroll {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+}
+
+.sidebar-filter-tree {
+  .el-tree-node__content {
+    display: flex;
+    align-items: center;
+    height: 34px;
+    margin-bottom: 4px;
+    line-height: 34px;
+    border-radius: 6px;
+  }
+
+  .el-tree-node__content:has(.el-tree-node__loading-icon) > .el-tree-node__expand-icon {
+    display: none;
+  }
+
+  .el-tree-node__loading-icon {
+    order: -1;
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    margin-right: 0;
+  }
+
+  .el-tree-node__expand-icon {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+  }
+
+  .el-tree-node__content:hover {
+    background-color: var(--el-fill-color-light);
+  }
+
+  .el-tree-node.is-checked > .el-tree-node__content {
+    color: var(--el-color-primary);
+    background-color: var(--el-color-primary-light-9);
+  }
+
+  .el-tree-node.is-checked > .el-tree-node__content:hover {
+    background-color: var(--el-color-primary-light-8);
+  }
+
+  &.sidebar-filter-tree--no-checkbox {
+    .el-tree-node__content {
+      cursor: pointer;
+    }
+
+    .el-tree-node.is-tree-node-selected > .el-tree-node__content {
+      color: var(--el-color-primary);
+      background-color: var(--el-color-primary-light-9);
+    }
+
+    .el-tree-node.is-tree-node-selected > .el-tree-node__content:hover {
+      background-color: var(--el-color-primary-light-8);
+    }
+  }
+}

@@ -1,0 +1,18 @@
+export const FILE_ACCEPT_PRESET_OPTIONS = [
+  { value: 'image/*', labelKey: 'form-design.attribute.fileAcceptPreset.image' },
+  { value: 'application/pdf', labelKey: 'form-design.attribute.fileAcceptPreset.pdf' },
+  { value: '.doc', labelKey: 'form-design.attribute.fileAcceptPreset.doc' },
+  { value: '.docx', labelKey: 'form-design.attribute.fileAcceptPreset.docx' },
+  { value: '.xls', labelKey: 'form-design.attribute.fileAcceptPreset.xls' },
+  { value: '.xlsx', labelKey: 'form-design.attribute.fileAcceptPreset.xlsx' },
+  { value: '.ppt', labelKey: 'form-design.attribute.fileAcceptPreset.ppt' },
+  { value: '.pptx', labelKey: 'form-design.attribute.fileAcceptPreset.pptx' },
+  { value: '.txt', labelKey: 'form-design.attribute.fileAcceptPreset.txt' },
+  { value: '.csv', labelKey: 'form-design.attribute.fileAcceptPreset.csv' },
+  { value: '.zip', labelKey: 'form-design.attribute.fileAcceptPreset.zip' },
+  { value: '.rar', labelKey: 'form-design.attribute.fileAcceptPreset.rar' },
+  { value: '.mp4', labelKey: 'form-design.attribute.fileAcceptPreset.mp4' },
+  { value: '.mp3', labelKey: 'form-design.attribute.fileAcceptPreset.mp3' },
+  { value: 'audio/*', labelKey: 'form-design.attribute.fileAcceptPreset.audio' },
+  { value: 'video/*', labelKey: 'form-design.attribute.fileAcceptPreset.video' },
+] as const;
