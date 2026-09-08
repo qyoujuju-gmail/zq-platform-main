@@ -247,6 +247,8 @@
   "reset": "Reset",
   "saveChanges": "Save Changes",
   "sqlPreview": "SQL Preview",
+  "regenerateSql": "Regenerate",
+  "sqlEditableHint": "You can edit the SQL; execution uses your edits.",
   "close": "Close",
   "confirmSave": "Are you sure you want to save these changes?",
   "confirmSaveTitle": "Confirm Save",

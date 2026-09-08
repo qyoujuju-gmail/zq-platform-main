@@ -252,6 +252,8 @@
   "reset": "重置",
   "saveChanges": "保存更改",
   "sqlPreview": "SQL預覽",
+  "regenerateSql": "重新產生",
+  "sqlEditableHint": "可直接編輯 SQL，執行時以編輯結果為準",
   "close": "關閉",
   "confirmSave": "確定要保存這些修改嗎？",
   "confirmSaveTitle": "確認保存",

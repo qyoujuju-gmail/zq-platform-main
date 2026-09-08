@@ -19,6 +19,7 @@ import {
   ElMessageBox,
 } from 'element-plus';
 
+import { CodeEditor } from '#/components/zq-form/code-editor';
 import { ZqTabs } from '#/components/zq-tabs';
 
 import {
@@ -328,6 +329,49 @@ async function handleSave() {
   }
 }
 
+// 重新生成SQL（预览对话框中手动编辑后可一键恢复）
+function handleRegenerateSQL() {
+  generatedSQL.value = generateSQL();
+}
+
+// 执行预览中编辑后的SQL（以编辑结果为准）
+async function handleExecuteFromPreview() {
+  const sql = generatedSQL.value.trim();
+  if (!sql) {
+    ElMessage.warning($t('database-manager.noSQLGenerated'));
+    return;
+  }
+
+  if (!props.node.meta?.dbName) {
+    ElMessage.error($t('database-manager.missingDatabaseConfig'));
+    return;
+  }
+
+  try {
+    saving.value = true;
+
+    // 执行编辑后的SQL
+    const result = await executeDDLApi(props.node.meta.dbName, {
+      sql,
+      database: props.node.meta.database,
+      schema_name: props.node.meta.schema,
+    });
+
+    if (result.success) {
+      ElMessage.success($t('database-manager.saveSuccess'));
+      sqlPreviewVisible.value = false;
+      await loadTableStructure();
+    } else {
+      ElMessage.error(result.message || $t('database-manager.saveFailed'));
+    }
+  } catch (error: any) {
+    console.error('保存失败:', error);
+    ElMessage.error(error.message || $t('database-manager.saveFailed'));
+  } finally {
+    saving.value = false;
+  }
+}
+
 watch(
   () => props.node,
   () => {
@@ -443,17 +487,40 @@ watch(
       width="800px"
     >
       <div class="sql-preview">
-        <pre class="max-h-96 overflow-auto rounded bg-gray-50 p-4 text-sm">{{
-          generatedSQL
-        }}</pre>
+        <CodeEditor
+          v-model="generatedSQL"
+          language="sql"
+          theme="auto"
+          height="400px"
+          min-height="300px"
+          :line-numbers="true"
+          :fold-gutter="false"
+        />
       </div>
       <template #footer>
-        <ElButton @click="sqlPreviewVisible = false">
-          {{ $t('database-manager.close') }}
-        </ElButton>
-        <ElButton type="primary" @click="handleSave">
-          {{ $t('database-manager.executeSql') }}
-        </ElButton>
+        <div class="flex w-full items-center justify-between">
+          <span class="text-xs text-gray-500">{{
+            $t('database-manager.sqlEditableHint')
+          }}</span>
+          <div class="flex gap-2">
+            <ElButton @click="handleRegenerateSQL" :disabled="saving">
+              <RotateCw :size="14" />
+              <span class="ml-1">{{
+                $t('database-manager.regenerateSql')
+              }}</span>
+            </ElButton>
+            <ElButton @click="sqlPreviewVisible = false" :disabled="saving">
+              {{ $t('database-manager.close') }}
+            </ElButton>
+            <ElButton
+              type="primary"
+              @click="handleExecuteFromPreview"
+              :loading="saving"
+            >
+              {{ $t('database-manager.executeSql') }}
+            </ElButton>
+          </div>
+        </div>
       </template>
     </ElDialog>
   </div>

@@ -134,6 +134,9 @@ if [ "$USER_COUNT" -eq "0" ] 2>/dev/null; then
     if [ -f "db_init.json" ]; then
         echo "  首次部署，导入初始化数据..."
         python scripts/loaddata.py db_init.json 2>&1
+        # 补种「角色-菜单」分配（core_role_menu 是关联表，loaddata 无法写入，需独立种子）
+        echo "  初始化角色-菜单权限..."
+        python scripts/seed_role_menu.py 2>&1 || echo "  [WARN] 角色-菜单初始化失败（不影响主流程）"
     else
         echo "  [WARN] 未找到 db_init.json，跳过数据导入"
     fi

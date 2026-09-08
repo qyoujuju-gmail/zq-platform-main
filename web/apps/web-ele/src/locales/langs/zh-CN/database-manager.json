@@ -247,6 +247,8 @@
   "previewSQL": "预览SQL",
   "saveChanges": "保存更改",
   "sqlPreview": "SQL预览",
+  "regenerateSql": "重新生成",
+  "sqlEditableHint": "可直接编辑 SQL，执行时以编辑结果为准",
   "close": "关闭",
   "executeSql": "执行SQL",
   "confirmSave": "确定要保存这些修改吗？",
