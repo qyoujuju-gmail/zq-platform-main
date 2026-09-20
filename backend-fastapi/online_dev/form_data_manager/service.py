@@ -781,6 +781,8 @@ class FormDataService:
             filters = await self._convert_relation_name_to_id(db, filters)
             # 转换日期字符串为 date 对象（PostgreSQL asyncpg 需要）
             filters = self._convert_date_strings(filters)
+            # 转换数值字符串为原生数值类型（PostgreSQL asyncpg 需要）
+            filters = self._convert_numeric_strings(filters)
 
         _t2 = time.perf_counter()
         logger.info(f"[list 耗时] 关联字段转换+日期转换: {(_t2 - _t1) * 1000:.1f}ms")
@@ -914,6 +916,7 @@ class FormDataService:
         if filters:
             filters = await self._convert_relation_name_to_id(db, filters)
             filters = self._convert_date_strings(filters)
+            filters = self._convert_numeric_strings(filters)
 
         if search and search_fields:
             if not filters:
@@ -1731,6 +1734,69 @@ class FormDataService:
             else:
                 converted[field] = value
         
+        return converted
+
+    # 表单字段类型 -> Python 原生数值类型（用于转换 URL 查询参数中的数值字符串）
+    _NUMERIC_FIELD_CASTS = {
+        "int": int,
+        "integer": int,
+        "bigint": int,
+        "smallint": int,
+        "decimal": Decimal,
+        "numeric": Decimal,
+        "float": float,
+        "double": float,
+        "real": float,
+    }
+
+    @staticmethod
+    def _cast_numeric_value(value: Any, cast) -> Any:
+        """将数值字符串转换为原生数值类型，转换失败时原样返回"""
+        if isinstance(value, str):
+            try:
+                return cast(value.strip())
+            except (ArithmeticError, TypeError, ValueError):
+                return value
+        return value
+
+    def _convert_numeric_strings(self, filters: Dict[str, Any]) -> Dict[str, Any]:
+        """将过滤器中的数值字符串转换为原生数值类型（PostgreSQL asyncpg 需要）
+
+        列表查询参数来自 URL，解析后均为字符串。asyncpg 允许把字符串绑定到
+        numeric/float 列（会自行解析），但绑定到 integer 列会直接抛 DataError
+        （'str' object cannot be interpreted as an integer），导致精确查询报 500。
+        这里按表单字段类型显式转换，转换失败时保留原值以免误伤非数值内容。
+        """
+        if not filters:
+            return filters
+
+        field_types = self._get_field_types()
+        converted: Dict[str, Any] = {}
+
+        for field, value in filters.items():
+            cast = self._NUMERIC_FIELD_CASTS.get(field_types.get(field, "").lower())
+
+            if cast is None:
+                converted[field] = value
+                continue
+
+            if isinstance(value, dict):
+                filter_value = value.get("value")
+                if isinstance(filter_value, list):
+                    converted[field] = {
+                        **value,
+                        "value": [
+                            self._cast_numeric_value(v, cast) for v in filter_value
+                        ],
+                    }
+                else:
+                    converted[field] = {
+                        **value,
+                        "value": self._cast_numeric_value(filter_value, cast),
+                    }
+            else:
+                converted[field] = self._cast_numeric_value(value, cast)
+
         return converted
 
     async def _convert_form_data_filter_to_ids(
