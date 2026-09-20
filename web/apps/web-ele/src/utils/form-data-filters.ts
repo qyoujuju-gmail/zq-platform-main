@@ -13,7 +13,27 @@ export function mergeOptionsDataModel(
   return { ...(rootModel || {}), ...(rowModel || {}) };
 }
 
-/** 表单数据过滤：除 null/not_null 外，所有源字段均须有值后才可加载 */
+/** 该条件是否需要「当前表单字段」提供值。固定值、为空、不为空都不需要 */
+function needsSourceValue(filter: FormDataFilter): boolean {
+  if (filter.valueSource === 'fixed') return false;
+  return filter.filterType !== 'null' && filter.filterType !== 'not_null';
+}
+
+/** 取条件用于比较的值：固定值优先，否则取当前表单对应字段的值 */
+export function resolveFormDataFilterValue(
+  filter: FormDataFilter,
+  modelValue: Record<string, any>,
+): any {
+  if (filter.valueSource === 'fixed') return filter.fixedValue;
+  return modelValue[filter.sourceField];
+}
+
+/** 值是否为空（不需要比较） */
+function isEmptyValue(value: any): boolean {
+  return value === undefined || value === null || value === '';
+}
+
+/** 表单数据过滤：需要联动的条件，其源字段均须有值后才可加载 */
 export function areFormDataFilterDepsReady(
   filters: FormDataFilter[],
   modelValue: Record<string, any>,
@@ -21,17 +41,12 @@ export function areFormDataFilterDepsReady(
   if (!filters?.length) return true;
 
   for (const filter of filters) {
-    if (!filter.sourceField || !filter.targetField) continue;
-    if (filter.filterType === 'null' || filter.filterType === 'not_null') {
-      continue;
-    }
+    if (!filter.targetField) continue;
+    // 固定值 / 为空 / 不为空 不依赖当前表单字段
+    if (!needsSourceValue(filter)) continue;
+    if (!filter.sourceField) continue;
 
-    const sourceValue = modelValue[filter.sourceField];
-    if (
-      sourceValue === undefined ||
-      sourceValue === null ||
-      sourceValue === ''
-    ) {
+    if (isEmptyValue(modelValue[filter.sourceField])) {
       return false;
     }
   }
@@ -45,6 +60,7 @@ export function getFormDataFilterDepSignature(
   modelValue: Record<string, any>,
 ): string {
   return filters
+    .filter((f) => needsSourceValue(f) && f.sourceField)
     .map((f) => `${f.sourceField}:${modelValue[f.sourceField] ?? ''}`)
     .join('|');
 }
@@ -88,9 +104,7 @@ export function buildFormDataFilterParams(
   const params: Record<string, any> = {};
 
   for (const filter of filters) {
-    if (!filter.sourceField || !filter.targetField) continue;
-
-    const sourceValue = modelValue[filter.sourceField];
+    if (!filter.targetField) continue;
 
     if (filter.filterType === 'null') {
       params[`${filter.targetField}__null`] = 'true';
@@ -101,11 +115,10 @@ export function buildFormDataFilterParams(
       continue;
     }
 
-    if (
-      sourceValue === undefined ||
-      sourceValue === null ||
-      sourceValue === ''
-    ) {
+    // 固定值取 fixedValue，否则取当前表单字段的值
+    const sourceValue = resolveFormDataFilterValue(filter, modelValue);
+
+    if (isEmptyValue(sourceValue)) {
       continue;
     }
 
@@ -162,9 +175,7 @@ export function buildFormSelectorInitialFilters(
   const result: Record<string, { type: string; value: any }> = {};
 
   for (const filter of filters) {
-    if (!filter.sourceField || !filter.targetField) continue;
-
-    const sourceValue = modelValue[filter.sourceField];
+    if (!filter.targetField) continue;
 
     if (filter.filterType === 'null') {
       result[filter.targetField] = { type: 'null', value: true };
@@ -175,11 +186,10 @@ export function buildFormSelectorInitialFilters(
       continue;
     }
 
-    if (
-      sourceValue === undefined ||
-      sourceValue === null ||
-      sourceValue === ''
-    ) {
+    // 固定值取 fixedValue，否则取当前表单字段的值
+    const sourceValue = resolveFormDataFilterValue(filter, modelValue);
+
+    if (isEmptyValue(sourceValue)) {
       continue;
     }
 

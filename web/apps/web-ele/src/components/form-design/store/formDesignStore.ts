@@ -14,10 +14,13 @@ export type DataSourceType =
   | 'formData'
   | 'static';
 
+// 表单数据过滤条件的取值来源
+export type FormDataFilterValueSource = 'fixed' | 'field';
+
 // 表单数据过滤条件
 export interface FormDataFilter {
   targetField: string; // 目标表单的过滤字段（如 customer_id）
-  sourceField: string; // 当前表单的依赖字段（如 customer）
+  sourceField: string; // 当前表单的依赖字段（如 customer）；valueSource='fixed' 时可留空
   filterType:
     | 'eq'
     | 'gt'
@@ -29,6 +32,10 @@ export interface FormDataFilter {
     | 'ne'
     | 'not_null' // 过滤类型
     | 'null';
+  /** 取值来源，缺省视为 'field'（兼容旧配置） */
+  valueSource?: FormDataFilterValueSource;
+  /** valueSource='fixed' 时使用的固定值 */
+  fixedValue?: any;
 }
 
 /** 表单选择器 / 下拉选择（表单数据源）关联自动填充配置 */

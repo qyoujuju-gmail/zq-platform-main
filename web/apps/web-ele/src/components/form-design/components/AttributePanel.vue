@@ -3571,6 +3571,19 @@ const handleDataSourceTypeChange = (
   }
 };
 
+// 过滤条件的取值是否来自固定值
+const isFixedValueFilter = (filter?: FormDataFilter) =>
+  filter?.valueSource === 'fixed';
+
+// 过滤条件是否需要值（为空 / 不为空 不需要）
+const filterNeedsValue = (filter?: FormDataFilter) =>
+  filter?.filterType !== 'null' && filter?.filterType !== 'not_null';
+
+// 切换过滤条件的取值来源
+const setFilterValueSource = (filter: FormDataFilter, val: any) => {
+  filter.valueSource = val === 'fixed' ? 'fixed' : 'field';
+};
+
 // 添加表单数据过滤条件
 const addFormDataFilter = () => {
   if (!activeItem.value?.dataSource) return;
@@ -3581,6 +3594,7 @@ const addFormDataFilter = () => {
     targetField: '',
     sourceField: '',
     filterType: 'eq',
+    valueSource: 'field',
   } as FormDataFilter);
 };
 
@@ -3654,6 +3668,7 @@ const addFormSelectorFilter = () => {
     targetField: '',
     sourceField: '',
     filterType: 'eq',
+    valueSource: 'field',
   } as FormDataFilter);
 };
 
@@ -5098,6 +5113,34 @@ const dependableFields = computed(() => {
                           />
                         </div>
                         <ElFormItem
+                          v-if="filterNeedsValue(filter)"
+                          :label="$t('form-design.attribute.filterValueSource')"
+                          class="mb-2"
+                        >
+                          <ElSelect
+                            :model-value="filter.valueSource || 'field'"
+                            class="w-full"
+                            size="small"
+                            @change="setFilterValueSource(filter, $event)"
+                          >
+                            <ElOption
+                              :label="
+                                $t('form-design.attribute.filterValueSourceField')
+                              "
+                              value="field"
+                            />
+                            <ElOption
+                              :label="
+                                $t('form-design.attribute.filterValueSourceFixed')
+                              "
+                              value="fixed"
+                            />
+                          </ElSelect>
+                        </ElFormItem>
+                        <ElFormItem
+                          v-if="
+                            filterNeedsValue(filter) && !isFixedValueFilter(filter)
+                          "
                           :label="$t('form-design.attribute.filterSourceField')"
                           class="mb-2"
                         >
@@ -5117,6 +5160,23 @@ const dependableFields = computed(() => {
                               :value="field.value"
                             />
                           </ElSelect>
+                        </ElFormItem>
+                        <ElFormItem
+                          v-if="
+                            filterNeedsValue(filter) && isFixedValueFilter(filter)
+                          "
+                          :label="$t('form-design.attribute.filterFixedValue')"
+                          class="mb-2"
+                        >
+                          <ElInput
+                            v-model="filter.fixedValue"
+                            :placeholder="
+                              $t('form-design.attribute.filterFixedValuePlaceholder')
+                            "
+                            clearable
+                            class="w-full"
+                            size="small"
+                          />
                         </ElFormItem>
                         <ElFormItem
                           :label="$t('form-design.attribute.filterTargetField')"
@@ -7738,6 +7798,34 @@ const dependableFields = computed(() => {
                       />
                     </div>
                     <ElFormItem
+                      v-if="filterNeedsValue(filter)"
+                      :label="$t('form-design.attribute.filterValueSource')"
+                      class="mb-2"
+                    >
+                      <ElSelect
+                        :model-value="filter.valueSource || 'field'"
+                        class="w-full"
+                        size="small"
+                        @change="setFilterValueSource(filter, $event)"
+                      >
+                        <ElOption
+                          :label="
+                            $t('form-design.attribute.filterValueSourceField')
+                          "
+                          value="field"
+                        />
+                        <ElOption
+                          :label="
+                            $t('form-design.attribute.filterValueSourceFixed')
+                          "
+                          value="fixed"
+                        />
+                      </ElSelect>
+                    </ElFormItem>
+                    <ElFormItem
+                      v-if="
+                        filterNeedsValue(filter) && !isFixedValueFilter(filter)
+                      "
                       :label="$t('form-design.attribute.filterSourceField')"
                       class="mb-2"
                     >
@@ -7757,6 +7845,23 @@ const dependableFields = computed(() => {
                           :value="field.value"
                         />
                       </ElSelect>
+                    </ElFormItem>
+                    <ElFormItem
+                      v-if="
+                        filterNeedsValue(filter) && isFixedValueFilter(filter)
+                      "
+                      :label="$t('form-design.attribute.filterFixedValue')"
+                      class="mb-2"
+                    >
+                      <ElInput
+                        v-model="filter.fixedValue"
+                        :placeholder="
+                          $t('form-design.attribute.filterFixedValuePlaceholder')
+                        "
+                        clearable
+                        class="w-full"
+                        size="small"
+                      />
                     </ElFormItem>
                     <ElFormItem
                       :label="$t('form-design.attribute.filterTargetField')"
