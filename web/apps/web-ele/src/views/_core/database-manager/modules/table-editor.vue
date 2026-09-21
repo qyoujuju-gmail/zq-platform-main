@@ -29,6 +29,10 @@ import {
 import {
   buildFieldAlterSql,
   buildTableCommentAlterSql,
+  detectColumnRenames,
+  extractDroppedColumns,
+  renameColumnsInList,
+  renameColumnsInText,
   type ColumnFieldDefinition,
 } from '#/utils/column-sql';
 import {
@@ -181,6 +185,34 @@ function generateSQL() {
   const tableRef = (name: string) => quoteTable(schema, name, dbType);
   const colRef = (name: string) => quoteIdentifier(name, dbType);
 
+  // 列改名后，索引/约束里存的列名会变成陈旧引用（它们是各自由 API 读来的独立字符串，
+  // 不跟 fields 联动）。**两侧都要**按改名映射重写：
+  //   - 只改「当前」侧 → diff 会误判成「索引定义变了」，白白重建一遍索引
+  //   - 两侧都改 → diff 正确认定「相对于改名后的库，索引没变」，不产生多余 DDL
+  const columnRenames = detectColumnRenames(
+    originalData.value.fields,
+    fields.value,
+  );
+  const applyRenamesToIndexes = (list: IndexDefinition[]) =>
+    columnRenames.length
+      ? list.map((idx) => ({
+          ...idx,
+          columns: renameColumnsInList(idx.columns, columnRenames) ?? [],
+        }))
+      : list;
+  const applyRenamesToConstraints = (list: ConstraintDefinition[]) =>
+    columnRenames.length
+      ? list.map((cst) => ({
+          ...cst,
+          columns: renameColumnsInList(cst.columns, columnRenames),
+          referencedColumns: renameColumnsInList(
+            cst.referencedColumns,
+            columnRenames,
+          ),
+          definition: renameColumnsInText(cst.definition, columnRenames),
+        }))
+      : list;
+
   if (tableName.value !== originalData.value.tableName) {
     switch (dbType) {
       case 'mysql': {
@@ -233,8 +265,8 @@ function generateSQL() {
 
   sqlStatements.push(
     ...buildIndexAlterSql(
-      originalData.value.indexes as IndexDefinition[],
-      indexes.value,
+      applyRenamesToIndexes(originalData.value.indexes as IndexDefinition[]),
+      applyRenamesToIndexes(indexes.value),
       tableRef(tableName.value),
       dbType,
       schema,
@@ -243,8 +275,10 @@ function generateSQL() {
 
   sqlStatements.push(
     ...buildConstraintAlterSql(
-      originalData.value.constraints as ConstraintDefinition[],
-      constraints.value,
+      applyRenamesToConstraints(
+        originalData.value.constraints as ConstraintDefinition[],
+      ),
+      applyRenamesToConstraints(constraints.value),
       tableRef(tableName.value),
       dbType,
       schema,
@@ -252,6 +286,33 @@ function generateSQL() {
   );
 
   return sqlStatements.join('\n\n');
+}
+
+/**
+ * 执行 DDL 前，若本次会 DROP COLUMN，就把要删的列名逐条列出让人确认。
+ * 刻意从**生成的 SQL 文本**里反推、不依赖改名判断 —— 这是独立于改名逻辑的一道兜底，
+ * 能挡住手动删列、以及改名识别万一漏掉的场景。
+ */
+async function confirmIfDroppingColumns(sql: string): Promise<boolean> {
+  const dropped = extractDroppedColumns([sql]);
+  if (!dropped.length) return true;
+
+  try {
+    await ElMessageBox.confirm(
+      $t('database-manager.confirmDropColumns', {
+        columns: dropped.map((name) => `「${name}」`).join('、'),
+      }),
+      $t('database-manager.confirmDropColumnsTitle'),
+      {
+        confirmButtonText: $t('database-manager.confirmDropColumnsConfirm'),
+        cancelButtonText: $t('database-manager.cancel'),
+        type: 'warning',
+      },
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function handlePreviewSQL() {
@@ -302,6 +363,10 @@ async function handleSave() {
       return;
     }
 
+    if (!(await confirmIfDroppingColumns(sql))) {
+      return;
+    }
+
     if (!props.node.meta?.dbName) {
       ElMessage.error($t('database-manager.missingDatabaseConfig'));
       return;
@@ -339,6 +404,10 @@ async function handleExecuteFromPreview() {
   const sql = generatedSQL.value.trim();
   if (!sql) {
     ElMessage.warning($t('database-manager.noSQLGenerated'));
+    return;
+  }
+
+  if (!(await confirmIfDroppingColumns(sql))) {
     return;
   }
 

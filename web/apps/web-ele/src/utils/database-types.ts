@@ -145,6 +145,8 @@ export interface MappedTableField {
   primaryKey: boolean;
   unique: boolean;
   comment?: string;
+  /** 数据库原列名（新增行为 undefined），用于把「改名」与「删一列加一列」区分开 */
+  originalName?: string;
 }
 
 /** 将 SQL Server INFORMATION_SCHEMA 默认值格式规范化为可读形式，如 ((0)) -> 0 */
@@ -204,6 +206,8 @@ export function mapDbColumnToField(
     primaryKey: col.is_primary_key,
     unique: col.is_unique,
     comment: col.description ?? undefined,
+    // 记下原列名：用户把 name 改掉时，靠它识别为「改名」而不是「删一列加一列」
+    originalName: col.column_name,
   };
 }
 
