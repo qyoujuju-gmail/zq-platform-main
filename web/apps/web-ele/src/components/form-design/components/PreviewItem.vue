@@ -104,6 +104,7 @@ import {
   syncSubTableRowsFromColumnOptions,
 } from '../utils/subTableHelpers';
 import {
+  dedupeOptionsByValue,
   getSelectColumnOptionsDepSignature,
   loadSelectColumnOptions,
 } from '../utils/loadSelectColumnOptions';
@@ -412,14 +413,18 @@ function transformOptions(data: any[], config: DataSourceConfig): any[] {
   const childrenField = config.childrenField || 'children';
 
   function transform(items: any[]): any[] {
-    return items.map((item) => ({
-      label: item[labelField],
-      value: item[valueField],
-      desc: descField ? (item[descField] ?? '') : '',
-      children: item[childrenField]
-        ? transform(item[childrenField])
-        : undefined,
-    }));
+    // 每层去重：只合并同级重复，绝不把整棵树拉平
+    // （树形/级联里同一个 value 可能合法地出现在不同父节点下）
+    return dedupeOptionsByValue(
+      items.map((item) => ({
+        label: item[labelField],
+        value: item[valueField],
+        desc: descField ? (item[descField] ?? '') : '',
+        children: item[childrenField]
+          ? transform(item[childrenField])
+          : undefined,
+      })),
+    );
   }
 
   return transform(data);
@@ -433,10 +438,12 @@ async function loadDictOptions(dictCode: string) {
       `/api/core/dict_item/by/dict_code/${dictCode}`,
     );
     const data = response || [];
-    dynamicOptions.value = data.map((item: any) => ({
-      label: item.label,
-      value: item.value,
-    }));
+    dynamicOptions.value = dedupeOptionsByValue(
+      data.map((item: any) => ({
+        label: item.label,
+        value: item.value,
+      })),
+    );
   } catch (error) {
     console.error($t('form-design.message.loadDictError'), error);
     dynamicOptions.value = [];
@@ -761,44 +768,56 @@ async function loadFormDataOptions(config: DataSourceConfig) {
       const labelField = config.formLabelField!;
 
       function buildTree(flatItems: any[], parentId: any = null): any[] {
-        return flatItems
-          .filter((item: any) => {
-            const pv = item[parentField];
-            if (parentId === null) {
-              return pv === null || pv === undefined || pv === '' || pv === 0;
-            }
-            return String(pv) === String(parentId);
-          })
-          .map((item: any) => {
-            const children = buildTree(flatItems, item[valueField]);
-            const node: any = {
-              label: item[labelField] ?? '',
-              value: item[valueField] ?? '',
-              _raw: item,
-            };
-            if (children.length > 0) {
-              node.children = children;
-            }
-            return node;
-          })
-          .filter((node: any) => node.value !== '' && node.value !== null && node.value !== undefined);
+        // 按层去重（buildTree 自身递归，所以每层都会被处理）
+        return dedupeOptionsByValue(
+          flatItems
+            .filter((item: any) => {
+              const pv = item[parentField];
+              if (parentId === null) {
+                return pv === null || pv === undefined || pv === '' || pv === 0;
+              }
+              return String(pv) === String(parentId);
+            })
+            .map((item: any) => {
+              const children = buildTree(flatItems, item[valueField]);
+              const node: any = {
+                label: item[labelField] ?? '',
+                value: item[valueField] ?? '',
+                _raw: item,
+              };
+              if (children.length > 0) {
+                node.children = children;
+              }
+              return node;
+            })
+            .filter(
+              (node: any) =>
+                node.value !== '' &&
+                node.value !== null &&
+                node.value !== undefined,
+            ),
+        );
       }
 
       dynamicOptions.value = buildTree(items);
     } else {
       // 转换为选项格式（支持描述字段）
       // 保留原始数据对象 _raw，供值关联使用
-      dynamicOptions.value = items
-        .map((item: any) => ({
-          label: item[config.formLabelField!] ?? '',
-          value: item[config.formValueField!] ?? '',
-          desc: config.formDescField ? (item[config.formDescField] ?? '') : '',
-          _raw: item, // 保留完整的原始数据
-        }))
-        .filter(
-          (opt: any) =>
-            opt.value !== '' && opt.value !== null && opt.value !== undefined,
-        );
+      dynamicOptions.value = dedupeOptionsByValue(
+        items
+          .map((item: any) => ({
+            label: item[config.formLabelField!] ?? '',
+            value: item[config.formValueField!] ?? '',
+            desc: config.formDescField ? (item[config.formDescField] ?? '') : '',
+            _raw: item, // 保留完整的原始数据
+          }))
+          .filter(
+            (opt: any) =>
+              opt.value !== '' &&
+              opt.value !== null &&
+              opt.value !== undefined,
+          ),
+      );
     }
   } catch (error) {
     console.error('加载表单数据失败:', error);
@@ -828,12 +847,19 @@ async function cascaderLazyLoadFn(node: any, resolve: (data: any[]) => void) {
       `/api/online_dev/form-data/${dataSource.formCode}/tree/children`,
       { params },
     );
-    const nodeList = (items || []).map((item: any) => ({
-      label: item[dataSource.formLabelField!] ?? '',
-      value: item[dataSource.formValueField!] ?? '',
-      leaf: !item.has_children,
-      _raw: item,
-    })).filter((n: any) => n.value !== '' && n.value !== null && n.value !== undefined);
+    const nodeList = dedupeOptionsByValue(
+      (items || [])
+        .map((item: any) => ({
+          label: item[dataSource.formLabelField!] ?? '',
+          value: item[dataSource.formValueField!] ?? '',
+          leaf: !item.has_children,
+          _raw: item,
+        }))
+        .filter(
+          (n: any) =>
+            n.value !== '' && n.value !== null && n.value !== undefined,
+        ),
+    );
     resolve(nodeList);
   } catch {
     resolve([]);
@@ -894,11 +920,18 @@ async function treeSelectLoadFn(node: any, resolve: (data: any[]) => void) {
       `/api/online_dev/form-data/${dataSource.formCode}/tree/children`,
       { params },
     );
-    const nodeList = (items || []).map((item: any) => ({
-      label: item[dataSource.formLabelField!] ?? '',
-      value: item[dataSource.formValueField!] ?? '',
-      isLeaf: !item.has_children,
-    })).filter((n: any) => n.value !== '' && n.value !== null && n.value !== undefined);
+    const nodeList = dedupeOptionsByValue(
+      (items || [])
+        .map((item: any) => ({
+          label: item[dataSource.formLabelField!] ?? '',
+          value: item[dataSource.formValueField!] ?? '',
+          isLeaf: !item.has_children,
+        }))
+        .filter(
+          (n: any) =>
+            n.value !== '' && n.value !== null && n.value !== undefined,
+        ),
+    );
     resolve(nodeList);
   } catch {
     resolve([]);
@@ -950,12 +983,16 @@ async function preloadLazySelectedLabels() {
     const items = res?.items || [];
     if (items.length === 0) return;
 
-    const preloadNodes = items.map((item: any) => ({
-      label: item[labelField] ?? '',
-      value: item[valueField] ?? '',
-      leaf: true,
-      isLeaf: true,
-    })).filter((n: any) => n.value !== '' && n.value !== null);
+    const preloadNodes = dedupeOptionsByValue(
+      items
+        .map((item: any) => ({
+          label: item[labelField] ?? '',
+          value: item[valueField] ?? '',
+          leaf: true,
+          isLeaf: true,
+        }))
+        .filter((n: any) => n.value !== '' && n.value !== null),
+    );
 
     dynamicOptions.value = preloadNodes;
   } catch {
@@ -2439,10 +2476,12 @@ async function loadSubTableColumnOptions() {
         const resp = await requestClient.get(
           `/api/core/dict_item/by/dict_code/${ds.dictCode}`,
         );
-        options = (resp || []).map((item: any) => ({
-          label: item.label,
-          value: item.value,
-        }));
+        options = dedupeOptionsByValue(
+          (resp || []).map((item: any) => ({
+            label: item.label,
+            value: item.value,
+          })),
+        );
       } else if (ds.type === 'formData' && ds.formCode && ds.formLabelField && ds.formValueField) {
         const pageSize = ds.formPageSize || 100;
         const params: Record<string, any> = { page: 1, pageSize };
@@ -2461,10 +2500,12 @@ async function loadSubTableColumnOptions() {
           { params },
         );
         const items = resp?.items || [];
-        options = items.map((item: any) => ({
-          label: item[ds.formLabelField!] ?? '',
-          value: item[ds.formValueField!] ?? '',
-        }));
+        options = dedupeOptionsByValue(
+          items.map((item: any) => ({
+            label: item[ds.formLabelField!] ?? '',
+            value: item[ds.formValueField!] ?? '',
+          })),
+        );
       } else if (ds.type === 'api' && ds.apiUrl) {
         const resp = await (ds.apiMethod === 'POST'
           ? requestClient.post(ds.apiUrl, ds.apiParams || {})
