@@ -163,12 +163,18 @@ class MySQLHandler(HandlerTransactionMixin):
             if not await self.connect(db_name):
                 return []
             query = """
-                SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE = 'YES' as is_nullable,
-                       COLUMN_DEFAULT as column_default, CHARACTER_MAXIMUM_LENGTH as character_maximum_length,
-                       NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale,
-                       ORDINAL_POSITION as ordinal_position, COLUMN_KEY = 'PRI' as is_primary_key,
-                       COLUMN_KEY = 'UNI' as is_unique, COLUMN_COMMENT as description
-                FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s ORDER BY ORDINAL_POSITION
+                SELECT C.COLUMN_NAME as column_name, C.DATA_TYPE as data_type, C.IS_NULLABLE = 'YES' as is_nullable,
+                       C.COLUMN_DEFAULT as column_default, C.CHARACTER_MAXIMUM_LENGTH as character_maximum_length,
+                       C.NUMERIC_PRECISION as numeric_precision, C.NUMERIC_SCALE as numeric_scale,
+                       C.ORDINAL_POSITION as ordinal_position, C.COLUMN_KEY = 'PRI' as is_primary_key,
+                       EXISTS(SELECT 1 FROM information_schema.STATISTICS s
+                              WHERE s.TABLE_SCHEMA = C.TABLE_SCHEMA AND s.TABLE_NAME = C.TABLE_NAME
+                                AND s.COLUMN_NAME = C.COLUMN_NAME AND s.NON_UNIQUE = 0
+                                AND (SELECT COUNT(*) FROM information_schema.STATISTICS s2
+                                     WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME
+                                       AND s2.INDEX_NAME = s.INDEX_NAME) = 1) as is_unique,
+                       C.COLUMN_COMMENT as description
+                FROM information_schema.COLUMNS C WHERE C.TABLE_SCHEMA = %s AND C.TABLE_NAME = %s ORDER BY C.ORDINAL_POSITION
             """
             rows = await self._execute_query(query, (db_name, table_name))
             return rows

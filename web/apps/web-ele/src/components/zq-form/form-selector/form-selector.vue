@@ -9,6 +9,7 @@ import { $t } from '@vben/locales';
 import { ElButton, ElOption, ElSelect } from 'element-plus';
 
 import { requestClient } from '#/api/request';
+import { getFormByCodeApi } from '#/api/online-dev/form-manager';
 import { ZqDialog } from '#/components/zq-dialog';
 import {
   isJsonStringListValue,
@@ -36,6 +37,16 @@ const props = withDefaults(defineProps<FormSelectorProps>(), {
   expandMultipleToRows: false,
   externalSelectedValues: () => [],
   initialFilters: undefined,
+  displayMode: 'table',
+  gridColumns: 4,
+  appearanceScheme: 'card',
+  cardTitleField: '',
+  cardFields: () => [],
+  selectableField: '',
+  selectableValues: () => [],
+  emptySelectable: true,
+  filtersReady: true,
+  filtersHint: '',
 });
 
 const emit = defineEmits<FormSelectorEmits>();
@@ -234,6 +245,16 @@ const openDialog = () => {
   }
 
   dialogVisible.value = true;
+
+  // 栅格模式：打开即按过滤条件加载数据（依赖未就绪时不请求）
+  if (props.displayMode === 'grid') {
+    gridColumnsLocal.value = props.gridColumns || 4;
+    appearanceLocal.value = props.appearanceScheme || 'card';
+    loadFieldLabels();
+    if (props.filtersReady) {
+      fetchGridData(1);
+    }
+  }
 };
 
 // 确认选择
@@ -317,6 +338,134 @@ const handleSelectAll = (rows: any[]) => {
   }
   selectedValues.value = new Set(selectedValues.value);
 };
+
+// ===== 栅格模式（grid）相关逻辑 =====
+const gridData = ref<any[]>([]);
+const gridLoading = ref(false);
+const gridPage = ref(1);
+const gridTotal = ref(0);
+const gridColumnsLocal = ref(props.gridColumns || 4);
+const appearanceLocal = ref(props.appearanceScheme || 'card');
+
+watch(
+  () => [props.gridColumns, props.appearanceScheme],
+  ([c, a]) => {
+    gridColumnsLocal.value = Number(c) || 4;
+    appearanceLocal.value = (a as string) || 'card';
+  },
+  { immediate: true },
+);
+
+// 构造列表查询参数（与 FormDataList.buildFilterQueryParams 约定一致）
+function buildGridQueryParams(page: number, pageSize = 200): Record<string, any> {
+  const params: Record<string, any> = { page, pageSize };
+  const filters = props.initialFilters;
+  if (filters) {
+    Object.entries(filters).forEach(([field, config]) => {
+      if (
+        config &&
+        typeof config === 'object' &&
+        'type' in config &&
+        'value' in config
+      ) {
+        const { type, value } = config as { type: string; value: any };
+        if (value === undefined || value === null || value === '') return;
+        if (type === 'eq') params[`${field}__eq`] = value;
+        else if (type === 'in')
+          params[`filter_${field}`] = Array.isArray(value)
+            ? value.join(',')
+            : value;
+        else if (type === 'like') params[`${field}__like`] = value;
+        else params[`${field}__${type}`] = value;
+      }
+    });
+  }
+  return params;
+}
+
+async function fetchGridData(page = 1, append = false) {
+  if (!props.formCode) return;
+  gridLoading.value = true;
+  try {
+    const response = await requestClient.get(
+      `/api/online_dev/form-data/${props.formCode}/list`,
+      { params: buildGridQueryParams(page) },
+    );
+    const items = response?.items || [];
+    const total = response?.total ?? items.length;
+    if (append) gridData.value = gridData.value.concat(items);
+    else gridData.value = items;
+    gridTotal.value = total;
+    gridPage.value = page;
+  } catch (error) {
+    console.error('栅格数据加载失败:', error);
+  } finally {
+    gridLoading.value = false;
+  }
+}
+
+function loadGridMore() {
+  fetchGridData(gridPage.value + 1, true);
+}
+
+// 白名单可勾选判定：字段为空→看 emptySelectable；命中白名单→可选；否则不可选
+function isCardSelectable(row: any): boolean {
+  const field = props.selectableField;
+  if (!field) return true;
+  const v = row?.[field];
+  if (v === null || v === undefined || v === '') return props.emptySelectable;
+  return (props.selectableValues || []).map(String).includes(String(v));
+}
+
+function cardTitle(row: any): string {
+  const tf = props.cardTitleField || props.valueField;
+  return row?.[tf] != null ? String(row[tf]) : '';
+}
+
+function cardTitleLabel(): string {
+  const tf = props.cardTitleField || props.valueField;
+  return fieldLabels.value[tf] || '';
+}
+
+function cardSubFields(row: any): { field: string; label: string; value: string }[] {
+  return (props.cardFields || []).map((f) => ({
+    field: f,
+    label: fieldLabels.value[f] || f,
+    value: row?.[f] != null ? String(row[f]) : '',
+  }));
+}
+
+// 数据源字段中文名映射（用于卡片标题说明 / 卡片字段中文注释）
+const fieldLabels = ref<Record<string, string>>({});
+
+async function loadFieldLabels() {
+  if (!props.formCode) return;
+  try {
+    const meta: any = await getFormByCodeApi(props.formCode);
+    const map: Record<string, string> = {};
+    const collect = (items: any[]) => {
+      if (!Array.isArray(items)) return;
+      for (const it of items) {
+        if (it?.field && it?.label) map[String(it.field)] = String(it.label);
+        const children: any[] = [
+          ...(it?.columns || []).flatMap((c: any) => c?.children || []),
+          ...(it?.children || []),
+          ...(it?.items || []).flatMap((s: any) => s?.children || []),
+        ];
+        if (children.length) collect(children);
+      }
+    };
+    collect(meta?.form_config?.items || []);
+    fieldLabels.value = map;
+  } catch (e) {
+    console.error('字段中文名加载失败:', e);
+  }
+}
+
+function toggleCard(row: any) {
+  if (!isCardSelectable(row)) return;
+  handleRowSelect(row);
+}
 </script>
 
 <template>
@@ -360,8 +509,71 @@ const handleSelectAll = (rows: any[]) => {
       <div
         v-if="formCode"
         class="form-data-list-wrapper bg-background-deep rounded-[8px]"
+        :class="displayMode === 'grid' ? 'p-3' : ''"
       >
+        <!-- 过滤依赖未就绪：不加载数据，避免主表联动字段为空时全表拉取 -->
+        <div v-if="!filtersReady" class="no-form-code filter-not-ready">
+          {{ filtersHint || '请先填写主表关联字段后再选择数据' }}
+        </div>
+        <!-- 栅格卡片模式 -->
+        <template v-else-if="displayMode === 'grid'">
+          <div class="grid-toolbar">
+            <span>列数</span>
+            <input
+              type="range"
+              min="2"
+              max="6"
+              step="1"
+              :value="gridColumnsLocal"
+              @input="gridColumnsLocal = +($event.target as HTMLInputElement).value"
+            />
+            <span class="grid-cols-val">{{ gridColumnsLocal }}</span>
+            <div class="scheme-btns">
+              <button :class="{ active: appearanceLocal === 'card' }" @click="appearanceLocal = 'card'">卡片</button>
+              <button :class="{ active: appearanceLocal === 'bordered' }" @click="appearanceLocal = 'bordered'">边框</button>
+              <button :class="{ active: appearanceLocal === 'compact' }" @click="appearanceLocal = 'compact'">紧凑</button>
+            </div>
+          </div>
+          <div
+            class="selector-grid"
+            :class="'scheme-' + appearanceLocal"
+            :style="{ '--cols': gridColumnsLocal }"
+          >
+            <div
+              v-for="row in gridData"
+              :key="String(row[valueField])"
+              class="card"
+              :class="{ selected: selectedValues.has(String(row[valueField])), disabled: !isCardSelectable(row) }"
+              @click="toggleCard(row)"
+            >
+              <div class="card-title-wrap">
+                <div v-if="cardTitleLabel()" class="card-title-label">
+                  {{ cardTitleLabel() }}
+                </div>
+                <div class="card-title">{{ cardTitle(row) }}</div>
+              </div>
+              <div v-for="cf in cardSubFields(row)" :key="cf.field" class="card-row">
+                <span class="card-row-label">{{ cf.label }}</span>
+                <span class="card-row-value">{{ cf.value }}</span>
+              </div>
+              <span
+                v-if="selectableField"
+                class="card-badge"
+                :class="isCardSelectable(row) ? 'ok' : 'disabled'"
+              >{{ row[selectableField] == null || row[selectableField] === '' ? '未录' : String(row[selectableField]) }}</span>
+              <span v-if="!isCardSelectable(row)" class="card-disabled-tag">不可选</span>
+            </div>
+          </div>
+          <div v-if="gridLoading" class="grid-hint">加载中…</div>
+          <div v-else-if="gridData.length < gridTotal" class="grid-hint">
+            <ElButton size="small" @click="loadGridMore">加载更多</ElButton>
+          </div>
+          <div v-else-if="gridData.length === 0" class="no-form-code">暂无数据</div>
+        </template>
+
+        <!-- 原表格列表模式 -->
         <FormDataList
+          v-else
           :form-code="formCode"
           :show-toolbar="false"
           :selection-mode="true"
@@ -411,6 +623,13 @@ const handleSelectAll = (rows: any[]) => {
   min-height: 100%;
 }
 
+.filter-not-ready {
+  height: 180px;
+  padding: 0 24px;
+  color: var(--el-color-warning);
+  text-align: center;
+}
+
 .no-form-code {
   display: flex;
   align-items: center;
@@ -418,6 +637,71 @@ const handleSelectAll = (rows: any[]) => {
   height: 200px;
   color: var(--el-text-color-secondary);
 }
+
+/* ===== 栅格卡片模式 ===== */
+.grid-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+.grid-cols-val { font-weight: 600; min-width: 16px; text-align: center; }
+.scheme-btns { display: inline-flex; border: 1px solid var(--el-border-color); border-radius: 8px; overflow: hidden; }
+.scheme-btns button { border: none; background: #fff; padding: 5px 10px; font-size: 13px; cursor: pointer; }
+.scheme-btns button + button { border-left: 1px solid var(--el-border-color); }
+.scheme-btns button.active { background: var(--el-color-primary); color: #fff; }
+
+.selector-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 4), 1fr);
+  gap: 12px;
+}
+.card {
+  position: relative;
+  border: 1px solid var(--el-border-color);
+  border-radius: 10px;
+  background: #fff;
+  padding: 12px;
+  cursor: pointer;
+  transition: .12s;
+  user-select: none;
+}
+.card:hover { border-color: var(--el-color-primary); box-shadow: 0 2px 8px rgba(24, 95, 165, .12); }
+.card.selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.card.selected::after {
+  content: "✓";
+  position: absolute; top: 8px; right: 10px;
+  width: 20px; height: 20px; line-height: 20px; text-align: center;
+  background: var(--el-color-primary); color: #fff; border-radius: 50%; font-size: 12px;
+}
+.card.disabled { background: #f1efef; color: #999; cursor: not-allowed; border-style: dashed; }
+.card.disabled:hover { box-shadow: none; border-color: var(--el-border-color); }
+.card-title-wrap { margin-bottom: 8px; }
+.card-title-label { font-size: 11px; color: var(--el-text-color-secondary); margin-bottom: 2px; letter-spacing: .5px; }
+.card-title {
+  font-size: 22px; font-weight: 800; color: var(--el-color-primary);
+  line-height: 1.15; letter-spacing: .5px;
+  padding: 2px 0 4px; border-bottom: 2px solid var(--el-color-primary-light-5);
+  display: inline-block;
+}
+.card-row { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; display: flex; gap: 6px; }
+.card-row-label { color: #999; }
+.card-badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; margin-top: 6px; }
+.card-badge.ok { background: #eaf3de; color: #3b6d11; }
+.card-badge.disabled { background: #f1efef; color: #888; }
+.card-disabled-tag { position: absolute; bottom: 8px; right: 10px; font-size: 11px; color: #b00; }
+/* scheme: bordered */
+.selector-grid.scheme-bordered .card { border-radius: 4px; padding: 10px; }
+.selector-grid.scheme-bordered .card-title { font-size: 18px; }
+/* scheme: compact */
+.selector-grid.scheme-compact { gap: 8px; }
+.selector-grid.scheme-compact .card { padding: 8px; border-radius: 6px; }
+.selector-grid.scheme-compact .card-title { font-size: 16px; margin-bottom: 2px; }
+.selector-grid.scheme-compact .card-row { line-height: 1.4; }
+.selector-grid.scheme-compact .card-badge { display: none; }
+.grid-hint { text-align: center; padding: 12px; color: var(--el-text-color-secondary); }
 </style>
 
 <style>

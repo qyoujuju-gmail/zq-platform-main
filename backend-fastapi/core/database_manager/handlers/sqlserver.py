@@ -336,6 +336,10 @@ class SQLServerHandler(HandlerTransactionMixin):
                      AND tc.TABLE_SCHEMA = ku.TABLE_SCHEMA
                      AND tc.TABLE_NAME = ku.TABLE_NAME
                     WHERE tc.CONSTRAINT_TYPE = 'UNIQUE'
+                      AND (SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k2
+                            WHERE k2.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+                              AND k2.TABLE_SCHEMA = tc.TABLE_SCHEMA
+                              AND k2.TABLE_NAME = tc.TABLE_NAME) = 1
                 ) uq ON uq.TABLE_SCHEMA = c.TABLE_SCHEMA
                     AND uq.TABLE_NAME = c.TABLE_NAME
                     AND uq.COLUMN_NAME = c.COLUMN_NAME

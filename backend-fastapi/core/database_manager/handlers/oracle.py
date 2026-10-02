@@ -286,6 +286,9 @@ class OracleHandler(HandlerTransactionMixin):
                       ON cons.constraint_name = cols.constraint_name
                      AND cons.owner = cols.owner
                     WHERE cons.constraint_type = 'U'
+                      AND (SELECT COUNT(*) FROM all_cons_columns cc2
+                            WHERE cc2.owner = cons.owner
+                              AND cc2.constraint_name = cons.constraint_name) = 1
                 ) uq ON uq.owner = c.owner
                     AND uq.table_name = c.table_name
                     AND uq.column_name = c.column_name

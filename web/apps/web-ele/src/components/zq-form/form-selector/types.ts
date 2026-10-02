@@ -27,6 +27,30 @@ export interface FormSelectorProps {
   externalSelectedValues?: string[];
   /** 弹窗列表初始过滤条件（FormDataList.initialFilters 格式） */
   initialFilters?: Record<string, { type: string; value: any }>;
+  /** 显示模式：table=原表格列表（默认），grid=栅格卡片 */
+  displayMode?: 'table' | 'grid';
+  /** 栅格列数（grid 模式，2–6） */
+  gridColumns?: number;
+  /** 栅格外观方案 */
+  appearanceScheme?: 'card' | 'bordered' | 'compact';
+  /** 卡片标题字段（栅格模式下突出显示的字段，默认同 valueField） */
+  cardTitleField?: string;
+  /** 卡片展示字段（栅格模式下副信息行，按顺序显示） */
+  cardFields?: string[];
+  /** 可勾选判定字段（白名单规则依据此字段） */
+  selectableField?: string;
+  /** 白名单：该字段命中这些值的行可勾选 */
+  selectableValues?: string[];
+  /** 该字段为空/Null 时是否视为可勾选（白名单） */
+  emptySelectable?: boolean;
+  /**
+   * 弹窗过滤条件（item.formSelectorConfig.formFilters）是否「依赖就绪」：
+   * 由外层（PreviewItem）用 areFormDataFilterDepsReady 判定后传入。
+   * 为 false 时弹窗不加载数据，避免主表联动字段未填写导致全表拉取（性能坑）。
+   */
+  filtersReady?: boolean;
+  /** 依赖未就绪时展示的提示文案 */
+  filtersHint?: string;
 }
 
 export interface FormSelectorEmits {

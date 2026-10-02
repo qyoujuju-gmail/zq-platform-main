@@ -1246,6 +1246,41 @@ const formSelectorInitialFilters = computed(() => {
   return buildFormSelectorInitialFilters(filters, dataModel);
 });
 
+// 表单选择器：联动过滤的依赖是否就绪。
+// 未就绪（主表联动字段未填写）时不加载列表，避免全表拉取（大数据表单性能坑）。
+const formSelectorFiltersState = computed<{ hint: string; ready: boolean }>(
+  () => {
+    if (props.item.type !== 'form-selector') return { hint: '', ready: true };
+    const filters = props.item.formSelectorConfig?.formFilters;
+    if (!filters?.length) return { hint: '', ready: true };
+
+    const dataModel = props.rootModel || props.modelValue;
+    if (areFormDataFilterDepsReady(filters, dataModel))
+      return { hint: '', ready: true };
+
+    const missing = [
+      ...new Set(
+        filters
+          .filter(
+            (f) =>
+              f.valueSource !== 'fixed' &&
+              f.sourceField &&
+              (dataModel?.[f.sourceField] === undefined ||
+                dataModel?.[f.sourceField] === null ||
+                dataModel?.[f.sourceField] === ''),
+          )
+          .map((f) => f.sourceField as string),
+      ),
+    ];
+    return {
+      hint: missing.length
+        ? `请先填写 ${missing.join('、')} 后再选择数据`
+        : '过滤条件未就绪，暂不可选择数据',
+      ready: false,
+    };
+  },
+);
+
 // 关联自动填充：源字段 B 变化 → 反查关联表单 → 写入 form-selector / select（表单数据源）
 let reverseFillSeq = 0;
 watch(
@@ -4310,6 +4345,16 @@ function getRules(item: any) {
       "
       :initial-filters="
         item.type === 'form-selector' ? formSelectorInitialFilters : undefined
+      "
+      :filters-ready="
+        item.type === 'form-selector'
+          ? formSelectorFiltersState.ready
+          : undefined
+      "
+      :filters-hint="
+        item.type === 'form-selector'
+          ? formSelectorFiltersState.hint
+          : undefined
       "
       class="w-full"
       @fill-fields="

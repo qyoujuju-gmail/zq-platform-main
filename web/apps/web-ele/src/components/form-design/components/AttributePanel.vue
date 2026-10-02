@@ -1022,6 +1022,38 @@ function removeTableSelectorColumn(index: number) {
   activeItem.value.tableSelectorConfig.columns.splice(index, 1);
 }
 
+// 表单选择器栅格卡片字段配置操作
+function ensureCardFields(): string[] {
+  if (!activeItem.value?.props) activeItem.value!.props = {} as any;
+  if (!Array.isArray(activeItem.value.props.cardFields)) {
+    activeItem.value.props.cardFields = [];
+  }
+  return activeItem.value.props.cardFields;
+}
+function addCardField(field: string) {
+  const list = ensureCardFields();
+  if (field && !list.includes(field)) list.push(field);
+}
+function removeCardField(index: number) {
+  const list = ensureCardFields();
+  list.splice(index, 1);
+}
+function moveCardField(index: number, dir: -1 | 1) {
+  const list = ensureCardFields();
+  const target = index + dir;
+  if (target < 0 || target >= list.length) return;
+  const tmp = list[index];
+  list[index] = list[target];
+  list[target] = tmp;
+}
+
+// 栅格卡片"添加字段"的临时选择
+const cardFieldToAdd = ref('');
+function onAddCardField() {
+  if (cardFieldToAdd.value) addCardField(cardFieldToAdd.value);
+  cardFieldToAdd.value = '';
+}
+
 // 表单选择器表单变更时加载字段
 async function handleFormSelectorFormChange(_formCode: string) {
   // formCode 变更后，formSelectorAvailableFields 会自动重新计算
@@ -2279,6 +2311,14 @@ const handleTypeChange = (type: string) => {
         Object.assign(newProps, {
           dialogTitle: $t('form-design.attribute.selectData'),
           dialogWidth: '1200px',
+          displayMode: 'table',
+          gridColumns: 4,
+          appearanceScheme: 'card',
+          cardTitleField: '',
+          cardFields: [],
+          selectableField: '',
+          selectableValues: [],
+          emptySelectable: true,
         });
         delete activeItem.value.options;
         delete activeItem.value.dataSource;
@@ -10464,6 +10504,149 @@ const dependableFields = computed(() => {
                       size="small"
                       class="w-full"
                     />
+                  </ElFormItem>
+
+                  <!-- 表单选择器：栅格模式配置 -->
+                  <ElFormItem v-if="activeItem.type === 'form-selector'" label="显示模式">
+                    <ElRadioGroup v-model="activeItem.props.displayMode" size="small">
+                      <ElRadioButton label="table">表格</ElRadioButton>
+                      <ElRadioButton label="grid">栅格卡片</ElRadioButton>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
+                    label="栅格列数"
+                  >
+                    <ElSlider
+                      v-model="activeItem.props.gridColumns"
+                      :min="2"
+                      :max="6"
+                      :step="1"
+                      show-input
+                      size="small"
+                    />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
+                    label="外观方案"
+                  >
+                    <ElRadioGroup v-model="activeItem.props.appearanceScheme" size="small">
+                      <ElRadioButton label="card">卡片</ElRadioButton>
+                      <ElRadioButton label="bordered">边框</ElRadioButton>
+                      <ElRadioButton label="compact">紧凑</ElRadioButton>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
+                    label="标题字段(突出)"
+                  >
+                    <ElSelect
+                      v-model="activeItem.props.cardTitleField"
+                      clearable
+                      filterable
+                      size="small"
+                      class="w-full"
+                      placeholder="默认同值字段"
+                    >
+                      <ElOption
+                        v-for="f in formSelectorAvailableFields"
+                        :key="f.field"
+                        :label="(f.label || f.field) + ' (' + f.field + ')'"
+                        :value="f.field"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
+                    label="卡片展示字段"
+                  >
+                    <div class="space-y-2">
+                      <div
+                        v-for="(cf, idx) in (activeItem.props?.cardFields || [])"
+                        :key="idx"
+                        class="flex items-center gap-2"
+                      >
+                        <ElSelect
+                          v-model="activeItem.props.cardFields[idx]"
+                          filterable
+                          size="small"
+                          class="flex-1"
+                        >
+                          <ElOption
+                            v-for="f in formSelectorAvailableFields"
+                            :key="f.field"
+                            :label="(f.label || f.field) + ' (' + f.field + ')'"
+                            :value="f.field"
+                          />
+                        </ElSelect>
+                        <ElButton size="small" text :disabled="idx === 0" @click="moveCardField(idx, -1)">↑</ElButton>
+                        <ElButton
+                          size="small"
+                          text
+                          :disabled="idx === activeItem.props.cardFields.length - 1"
+                          @click="moveCardField(idx, 1)"
+                        >↓</ElButton>
+                        <ElButton size="small" text type="danger" @click="removeCardField(idx)">×</ElButton>
+                      </div>
+                      <ElSelect
+                        v-model="cardFieldToAdd"
+                        filterable
+                        clearable
+                        size="small"
+                        class="w-full"
+                        placeholder="添加展示字段"
+                        @change="onAddCardField"
+                      >
+                        <ElOption
+                          v-for="f in formSelectorAvailableFields"
+                          :key="f.field"
+                          :label="(f.label || f.field) + ' (' + f.field + ')'"
+                          :value="f.field"
+                        />
+                      </ElSelect>
+                    </div>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
+                    label="可勾选判定字段"
+                  >
+                    <ElSelect
+                      v-model="activeItem.props.selectableField"
+                      clearable
+                      filterable
+                      size="small"
+                      class="w-full"
+                      placeholder="不选则全部可选"
+                    >
+                      <ElOption
+                        v-for="f in formSelectorAvailableFields"
+                        :key="f.field"
+                        :label="(f.label || f.field) + ' (' + f.field + ')'"
+                        :value="f.field"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
+                    label="白名单可选值"
+                  >
+                    <ElSelect
+                      v-model="activeItem.props.selectableValues"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      size="small"
+                      class="w-full"
+                      placeholder="如 RR"
+                    >
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
+                    label="空值可选"
+                  >
+                    <ElSwitch v-model="activeItem.props.emptySelectable" />
                   </ElFormItem>
 
                   <!-- 金额输入 -->
