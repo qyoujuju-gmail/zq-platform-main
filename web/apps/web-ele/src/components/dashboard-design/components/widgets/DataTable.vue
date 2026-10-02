@@ -11,7 +11,16 @@ const props = defineProps<{
   widget: DashboardWidget;
 }>();
 
-const columns = computed(() => props.widget.props.columns || []);
+const columns = computed(() => {
+  const cols = props.widget.props.columns;
+  if (Array.isArray(cols) && cols.length > 0) return cols;
+  // 未配置列时，根据数据首行自动生成（字段名作为表头），避免空白表格
+  const data = props.widget.props.data;
+  if (Array.isArray(data) && data.length > 0) {
+    return Object.keys(data[0]).map((key) => ({ prop: key, label: key }));
+  }
+  return [];
+});
 const tableData = computed(() => props.widget.props.data || []);
 
 // 表格高度配置

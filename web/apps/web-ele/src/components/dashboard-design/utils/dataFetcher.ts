@@ -132,7 +132,12 @@ export async function fetchWidgetData(
         defaultProps,
       );
 
-      return { data: extractedData, props: mappedProps };
+      // 修复：数组数据应挂载到 data 键，供 DataTable 等组件消费，
+      // 避免被展开成索引对象 {0:row0,1:row1} 导致动态数据无法注入表格
+      return {
+        data: extractedData,
+        props: { ...mappedProps, data: extractedData },
+      };
     } catch (error) {
       console.error('Failed to fetch data source:', error);
       return { data: null, props: defaultProps };

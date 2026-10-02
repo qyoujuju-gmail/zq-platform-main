@@ -4639,6 +4639,34 @@ const updateStaticDataJson = (jsonStr: string) => {
                     }}
                   </div>
                 </ElFormItem>
+
+                <!-- DataTable 在数据源模式下也允许配置列（中文表头） -->
+                <template v-if="activeWidget.type === 'data-table'">
+                  <ElDivider content-position="left">列配置（中文表头）</ElDivider>
+                  <ElInput
+                    type="textarea"
+                    :rows="10"
+                    :model-value="JSON.stringify(formData.columns || [], null, 2)"
+                    :placeholder="
+                      '每行一列的 JSON 数组：prop 为数据源返回字段名，label 为中文表头，例如 [{prop:\'unit_no\',label:\'单元号\',width:100}]'
+                    "
+                    class="font-mono text-xs"
+                    @change="
+                      (val: string) => {
+                        try {
+                          updateProps('columns', JSON.parse(val));
+                        } catch {}
+                      }
+                    "
+                  />
+                  <div
+                    class="text-muted-foreground mt-2 rounded bg-gray-50 p-2 text-xs dark:bg-gray-800"
+                  >
+                    <p>
+                      未配置列时，表格会自动使用返回数据的字段名作为表头。配置后 prop 必须与数据源返回字段名完全一致，label 即显示的中文表头。
+                    </p>
+                  </div>
+                </template>
               </template>
 
               <!-- 静态数据编辑 -->
