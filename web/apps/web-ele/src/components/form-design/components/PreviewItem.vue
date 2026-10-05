@@ -97,6 +97,7 @@ import {
   shouldResolveIndexDefault,
 } from '../utils/defaultValueResolver';
 import {
+  getAutoFillFields,
   getSubTableInitialRowCount,
   getSubTableMinRows,
   SUB_TABLE_AUTO_ROWS_KEY,
@@ -328,8 +329,16 @@ const visibleSubTableColumns = computed(() => {
   if (props.item?.type !== 'sub-table') {
     return [];
   }
+  // 脚本控制的隐藏状态存在根模型的 __fieldStates__ 上（见 FIELD_STATES_KEY）；
+  // 此处只读不写入，避免在 computed 内触发响应式副作用
+  const rootData = props.rootModel || props.modelValue;
+  const states = rootData?.['__fieldStates__'] || {};
   return (props.item.children || []).filter(
-    (col: any) => col.field && !isSubTableColumnHidden(col.field),
+    (col: any) =>
+      col.field &&
+      !isSubTableColumnHidden(col.field) && // 字段权限级隐藏
+      !col.isHidden && // 属性面板「隐藏组件」开关
+      states[col.field]?.hidden !== true, // JS 脚本控制的隐藏
   );
 });
 
@@ -1062,6 +1071,9 @@ watch(
 );
 
 // 监听表单数据过滤条件中的源字段变化
+// 记录上一轮过滤依赖是否已就绪：回填（依赖从「未就绪」变为「就绪」）不应清空字段值，
+// 仅当依赖本就绪且源字段实际发生变化（用户改选）时才清空，避免误清详情/编辑回显值
+let prevFormDataFilterDepsReady: boolean | undefined;
 watch(
   () => {
     const dataSource = props.item.dataSource as DataSourceConfig | undefined;
@@ -1081,16 +1093,29 @@ watch(
 
     const dataModel = getOptionsDataModel();
     const filters = dataSource.formFilters!;
+    const depsReady = areFormDataFilterDepsReady(filters, dataModel);
+    // 依赖从「未就绪」变为「就绪」属于回填/初次加载，不清空已有值
+    const dependencyTransitionedToReady =
+      prevFormDataFilterDepsReady === false && depsReady;
+    prevFormDataFilterDepsReady = depsReady;
 
-    if (!areFormDataFilterDepsReady(filters, dataModel)) {
+    if (!depsReady) {
       dynamicOptions.value = [];
-      if (oldVal !== undefined && newVal !== oldVal) {
+      if (
+        oldVal !== undefined &&
+        newVal !== oldVal &&
+        !dependencyTransitionedToReady
+      ) {
         clearSelectFieldValue();
       }
       return;
     }
 
-    if (oldVal !== undefined && newVal !== oldVal) {
+    if (
+      oldVal !== undefined &&
+      newVal !== oldVal &&
+      !dependencyTransitionedToReady
+    ) {
       clearSelectFieldValue();
     }
     loadFormDataOptions(dataSource);
@@ -1790,8 +1815,10 @@ function createSubTableRow(item: any): Record<string, any> {
     _id: `${Date.now()}_${Math.random()}`,
     _isEditing: true,
   };
+  const rootData = props.rootModel || props.modelValue;
+  const fillSet = getAutoFillSet(item);
   item.children?.forEach((col: any) => {
-    newRow[col.field] = getColumnDefaultValue(col);
+    newRow[col.field] = resolveSubTableRowValue(col, rootData, fillSet);
   });
   return newRow;
 }
@@ -2065,6 +2092,11 @@ function expandSelectedItemsToRows(
   const currentIndex = rows.indexOf(currentRow);
   if (currentIndex === -1) return;
 
+  // 展开的新行与「新增行」同源：命中「同步主表字段」名单的列取主表当前值（§023），
+  // 否则取列默认值——不能直接 getColumnDefaultValue，否则展开行不继承主表值。
+  const rootData = props.rootModel || props.modelValue;
+  const fillSet = getAutoFillSet(subItem);
+
   // 收集子表中所有行已有的值（包括当前行）
   const existingValues = new Set<string>();
   for (const row of rows) {
@@ -2101,7 +2133,7 @@ function expandSelectedItemsToRows(
     };
     if (subItem.children) {
       subItem.children.forEach((col: any) => {
-        newRow[col.field] = getColumnDefaultValue(col);
+        newRow[col.field] = resolveSubTableRowValue(col, rootData, fillSet);
       });
     }
     newRow[field] = String(selectedItem[valueField]);
@@ -2790,6 +2822,116 @@ function getColumnDefaultValue(col: any): any {
   return null;
 }
 
+/**
+ * 子表新行的列取值：字段在「同步名单」内则取主表同名字段的当前值，否则取列自身默认值。
+ * 只在创建这一行的瞬间读取，之后该行与主表脱钩（主表后续变化由 syncAutoFillCells 负责）。
+ * @param rootData 主表（根）表单数据
+ * @param fillSet 该子表的同步字段名单（子表列字段名集合）
+ */
+function resolveSubTableRowValue(
+  col: any,
+  rootData: any,
+  fillSet: Set<string>,
+): any {
+  if (col?.field && fillSet.has(col.field)) {
+    const v = rootData?.[col.field];
+    // 主表该字段尚未填写时回落到列默认值，避免写出空串
+    if (v !== undefined && v !== null && v !== '') {
+      // 深拷贝：避免新行与主表共享引用，后续编辑子表行会污染主表
+      return JSON.parse(JSON.stringify(v));
+    }
+  }
+  return getColumnDefaultValue(col);
+}
+
+/** 当前子表的同步字段名单（子表列字段名集合；未配置则为空 = 不自动填充） */
+function getAutoFillSet(item: any): Set<string> {
+  return new Set(getAutoFillFields(item).map((m) => m.target));
+}
+
+/** 主表清空时写进子表的归一空值：多选→[]、数字→null、其余→''（避免日期显示 1970） */
+function getAutoFillEmptyValue(col: any): any {
+  if (col?.props?.multiple) return [];
+  if (col?.type === 'input-number') return null;
+  return '';
+}
+
+/**
+ * 覆盖型同步：主表「同步名单」字段 → 子表对应列的**全部行**，无条件写入（含写空值）。
+ * 只读 / 查看态不写；名单为空 = 行为与开关关闭时完全一致。
+ */
+function syncAutoFillCells(item: any): void {
+  if (item?.type !== 'sub-table') return;
+  if (props.formReadonly) return;
+  const rows = props.modelValue?.[item?.field];
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  const fieldMap = getAutoFillFields(item);
+  if (!fieldMap.length) return;
+  const rootData = props.rootModel || props.modelValue;
+  fieldMap.forEach(({ target, source }) => {
+    const raw = rootData?.[source];
+    const isEmpty = raw === undefined || raw === null || raw === '';
+    const col = item.children?.find((c: any) => c?.field === target);
+    rows.forEach((row: any) => {
+      if (!row || typeof row !== 'object') return;
+      row[target] = isEmpty
+        ? getAutoFillEmptyValue(col)
+        : JSON.parse(JSON.stringify(raw));
+    });
+  });
+}
+
+/**
+ * 回显判别器（必须先于下面的主表 watch 创建，Vue 按创建顺序执行回调）。
+ * 编辑页加载详情时，form-page.vue 的 applyFormDetail 在**同一个同步块**里先整批赋值
+ * 主表、再整体替换子表数组；子表数组引用变了 = 这次主表变化是「数据灌入」引起的，
+ * 不是用户改动 → 只标记不覆盖，否则一打开记录就会被主表值冲掉（V4）。
+ * 下一 tick 自动失效，保证回显时主表无变化的记录，用户第一次改动仍会正常同步。
+ */
+let rowsPrimed = false;
+let lastRowsRef: any;
+let pendingEcho = false;
+watch(
+  () => (props.modelValue as any)?.[props.item?.field],
+  (rows) => {
+    if (!rowsPrimed) {
+      rowsPrimed = true;
+      lastRowsRef = rows;
+      return;
+    }
+    if (rows === lastRowsRef) return; // push / splice：引用未变，不算数据灌入
+    lastRowsRef = rows;
+    pendingEcho = true;
+    nextTick(() => {
+      pendingEcho = false;
+    });
+  },
+  { immediate: true },
+);
+
+/**
+ * 只跟踪「同步名单里主表字段」的值 —— 子表自身改单元格不进这个依赖。
+ * 不加 immediate：挂载时不动作，等第一个真实变化；是否回显由 pendingEcho 判定。
+ */
+watch(
+  () => {
+    const src = props.rootModel || props.modelValue;
+    const snap: Record<string, any> = {};
+    getAutoFillFields(props.item).forEach(({ source }) => {
+      snap[source] = src?.[source];
+    });
+    return snap;
+  },
+  () => {
+    if (pendingEcho) {
+      pendingEcho = false;
+      return;
+    }
+    syncAutoFillCells(props.item);
+  },
+  { deep: true },
+);
+
 function tryApplyIndexDefaultValue() {
   if (props.isEdit) return;
 
@@ -2832,13 +2974,15 @@ const addRow = (item: any) => {
   if (!props.modelValue[item.field]) {
     props.modelValue[item.field] = [];
   }
+  const rootData = props.rootModel || props.modelValue;
+  const fillSet = getAutoFillSet(item);
   const newRow: any = {
     _id: `${Date.now()}_${Math.random()}`,
     _isEditing: true,
   };
   if (item.children) {
     item.children.forEach((col: any) => {
-      newRow[col.field] = getColumnDefaultValue(col);
+      newRow[col.field] = resolveSubTableRowValue(col, rootData, fillSet);
     });
   }
   props.modelValue[item.field].push(newRow);

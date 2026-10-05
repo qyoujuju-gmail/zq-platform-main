@@ -349,7 +349,7 @@ export async function getImportTemplateApi(formCode: string) {
 export interface ImportOptions {
   mode?: 'append' | 'overwrite'; // 导入模式：追加或覆盖
   dataHandling?: 'insert_only' | 'update_only' | 'upsert'; // 数据处理方式
-  matchField?: string; // 更新模式下的匹配字段
+  matchField?: string; // 更新模式下的匹配字段；多个字段用逗号分隔（AND 匹配）
   validateOnly?: boolean; // 是否仅验证数据
 }
 

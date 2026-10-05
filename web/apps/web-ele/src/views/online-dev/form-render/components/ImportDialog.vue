@@ -84,8 +84,8 @@ const visible = defineModel<boolean>('visible', { default: false });
 const importMode = ref<'append' | 'overwrite'>('append');
 // 数据处理方式（追加模式下有效）
 const dataHandling = ref<'insert_only' | 'update_only' | 'upsert'>('insert_only');
-// 匹配字段（更新/upsert 模式下需要）
-const matchField = ref<string>('');
+// 匹配字段（更新/upsert 模式下需要；可多选，多选时为 AND 匹配）
+const matchFields = ref<string[]>([]);
 
 // 是否需要匹配字段
 const needMatchField = computed(() => {
@@ -217,7 +217,7 @@ function resetState() {
   loading.value = false;
   importMode.value = 'append';
   dataHandling.value = 'insert_only';
-  matchField.value = '';
+  matchFields.value = [];
   validateProgress.value = 0;
   validateProcessed.value = 0;
   validateTotal.value = 0;
@@ -249,8 +249,8 @@ function buildImportOptions(validateOnly: boolean): ImportOptions {
   };
   if (importMode.value === 'append') {
     options.dataHandling = dataHandling.value;
-    if (needMatchField.value && matchField.value) {
-      options.matchField = matchField.value;
+    if (needMatchField.value && matchFields.value.length > 0) {
+      options.matchField = matchFields.value.join(',');
     }
   }
   return options;
@@ -258,7 +258,7 @@ function buildImportOptions(validateOnly: boolean): ImportOptions {
 
 async function handleValidate() {
   if (!selectedFile.value) return;
-  if (needMatchField.value && !matchField.value) return;
+  if (needMatchField.value && matchFields.value.length === 0) return;
 
   loading.value = true;
   currentStep.value = 'validating';
@@ -509,7 +509,10 @@ defineExpose({ open });
         <div v-if="needMatchField" class="match-field-section">
           <div class="match-field-label">{{ t('form-manager.formData.import.matchField') }}</div>
           <ElSelect
-            v-model="matchField"
+            v-model="matchFields"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
             :placeholder="t('form-manager.formData.import.matchFieldPlaceholder')"
             filterable
             class="match-field-select"
@@ -521,6 +524,9 @@ defineExpose({ open });
               :value="field.field"
             />
           </ElSelect>
+          <div class="match-field-hint">
+            {{ t('form-manager.formData.import.matchFieldMultiHint') }}
+          </div>
         </div>
       </div>
 
@@ -741,7 +747,7 @@ defineExpose({ open });
           <ElButton @click="handleClose">{{ t('common.cancel') }}</ElButton>
           <ElButton
             type="primary"
-            :disabled="!selectedFile || (needMatchField && !matchField)"
+            :disabled="!selectedFile || (needMatchField && matchFields.length === 0)"
             @click="handleValidate"
           >
             <Upload class="mr-1 size-4" />
@@ -944,6 +950,13 @@ defineExpose({ open });
 
     .match-field-select {
       width: 100%;
+    }
+
+    .match-field-hint {
+      margin-top: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--el-text-color-secondary);
     }
   }
 

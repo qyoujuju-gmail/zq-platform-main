@@ -4,7 +4,10 @@ import {
   applyItemDefaultValue,
   shouldResolveIndexDefault,
 } from '#/components/form-design/utils/defaultValueResolver';
-import { getSubTableInitialRowCount } from '#/components/form-design/utils/subTableHelpers';
+import {
+  getAutoFillFields,
+  getSubTableInitialRowCount,
+} from '#/components/form-design/utils/subTableHelpers';
 
 /**
  * 表单数据处理 Hook
@@ -70,6 +73,10 @@ export function useFormData(formData: Record<string, any>) {
           formData[item.field] = false;
         } else if (item.type === 'sub-table') {
           formData[item.field] = [];
+          // 同步主表字段：仅在创建这一行时读取，之后该行与主表脱钩
+          const fillSet = new Set(
+            getAutoFillFields(item).map((m) => m.target),
+          );
           const min = getSubTableInitialRowCount(item.props);
           for (let i = 0; i < min; i++) {
             const newRow: any = {
@@ -77,6 +84,18 @@ export function useFormData(formData: Record<string, any>) {
               _isEditing: true,
             };
             item.children?.forEach((col: any) => {
+              const inherited =
+                col.field && fillSet.has(col.field)
+                  ? formData[col.field]
+                  : undefined;
+              if (
+                inherited !== undefined &&
+                inherited !== null &&
+                inherited !== ''
+              ) {
+                newRow[col.field] = JSON.parse(JSON.stringify(inherited));
+                return;
+              }
               const colDefaults: Record<string, any> = {};
               if (applyItemDefaultValue(colDefaults, col, col.options)) {
                 newRow[col.field] = colDefaults[col.field];

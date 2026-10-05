@@ -27,6 +27,8 @@ import {
   collectSimpleFormScriptFields,
 } from '../utils/collectFormScriptFields';
 
+import { isRiskyAutoFillColumn } from '../utils/subTableHelpers';
+
 import { computed, ref, watch } from 'vue';
 
 import { CircleHelp } from '@vben/icons';
@@ -3164,6 +3166,137 @@ const onSubTableLinkChange = (tableName: string) => {
     );
   }
 };
+
+/** 主表（根层级，不进入任何子表内部）的字段名集合 */
+const mainFormFields = computed<Set<string>>(() => {
+  const set = new Set<string>();
+  const walk = (list: any[]) => {
+    list?.forEach((item: any) => {
+      if (!item) return;
+      // 子表内部字段不算主表字段
+      if (item.type === 'sub-table') return;
+      if (item.field) set.add(item.field);
+      item.columns?.forEach((col: any) => walk(col.children || []));
+      item.items?.forEach((sub: any) => walk(sub.children || []));
+      if (item.children) walk(item.children);
+    });
+  };
+  walk(formConf.value?.items || []);
+  return set;
+});
+
+/**
+ * 「同步主表字段」的候选：子表列里与主表同名的字段。
+ * risky = 系统列 / 值关联列 / 子表脚本列 / 按选项生成行的源列——
+ * 这些列的值是算出来的，被同步覆盖会丢计算结果，因此在下拉里置灰不可选。
+ */
+const autoFillFieldCandidates = computed(() => {
+  if (activeItem.value?.type !== 'sub-table') return [];
+  const main = mainFormFields.value;
+  return (activeItem.value.children || [])
+    .filter((c: any) => c?.field && main.has(c.field))
+    .map((c: any) => ({
+      value: c.field as string,
+      label: `${c.label || c.field}（${c.field}）`,
+      risky: isRiskyAutoFillColumn(c, activeItem.value),
+    }));
+});
+
+/** 同步字段名单（一行一个字段），直接读写 props.autoFillFields */
+const autoFillRows = computed<string[]>({
+  get: () => {
+    const item = activeItem.value;
+    if (!item) return [];
+    if (Array.isArray(item.props?.autoFillFields)) {
+      return item.props.autoFillFields;
+    }
+    // 旧配置（inheritMainFields: true，无新 key）→ 展开成同名列，让用户看得见、能逐行删
+    // 与运行时一致：风险列不参与自动继承，所以也不展开成行
+    if (item.props?.inheritMainFields) {
+      const main = mainFormFields.value;
+      return (item.children || [])
+        .filter(
+          (c: any) =>
+            c?.field && main.has(c.field) && !isRiskyAutoFillColumn(c, item),
+        )
+        .map((c: any) => c?.field);
+    }
+    return [];
+  },
+  set: (v) => {
+    const item = activeItem.value;
+    if (!item) return;
+    if (!item.props) item.props = {};
+    item.props.autoFillFields = v;
+    // 用户一旦编辑名单就废掉旧开关，避免清空名单后被旧开关偷偷恢复
+    item.props.inheritMainFields = false;
+  },
+});
+
+/** 第 idx 行的下拉选项：已被其它行选中的字段不再出现；风险列保留但禁用 */
+function autoFillOptionsFor(idx: number) {
+  const picked = new Set(autoFillRows.value.filter((_, j) => j !== idx));
+  return autoFillFieldCandidates.value
+    .map((c: any) => ({ ...c, disabled: c.risky }))
+    .filter((c: any) => !picked.has(c.value));
+}
+
+/** 末行还没选值时不许继续添加（避免堆一排空行） */
+const autoFillLastRowEmpty = computed(() => {
+  const rows = autoFillRows.value;
+  return rows.length > 0 && !rows[rows.length - 1];
+});
+
+/** 是否还有能真正选上的字段（风险列禁用，不算数） */
+const autoFillHasLeft = computed(() => {
+  const picked = new Set(autoFillRows.value.filter(Boolean));
+  return autoFillFieldCandidates.value.some(
+    (c: any) => !c.risky && !picked.has(c.value),
+  );
+});
+
+const canAddAutoFillRow = computed(
+  () => !autoFillLastRowEmpty.value && autoFillHasLeft.value,
+);
+
+/** 禁用原因是「所有字段都已添加」（而不是末行还没选值）→ 显示灰字 */
+const autoFillExhausted = computed(
+  () => !autoFillLastRowEmpty.value && !autoFillHasLeft.value,
+);
+
+function addAutoFillRow() {
+  autoFillRows.value = [...autoFillRows.value, ''];
+}
+
+function removeAutoFillRow(idx: number) {
+  const next = [...autoFillRows.value];
+  next.splice(idx, 1);
+  autoFillRows.value = next;
+}
+
+function setAutoFillRow(idx: number, value: any) {
+  const next = [...autoFillRows.value];
+  next[idx] = value ?? '';
+  autoFillRows.value = next;
+}
+
+/** 已配置但当前子表/主表里已不存在的字段（列被删或改名）→ 黄字提示 */
+const autoFillMissingFields = computed(() => {
+  const exists = new Set(
+    autoFillFieldCandidates.value.map((c: any) => c.value),
+  );
+  return autoFillRows.value.filter((f) => f && !exists.has(f));
+});
+
+/** 已配置但属于风险列的字段（多为旧配置残留）→ 黄字提示 */
+const autoFillRiskyFields = computed(() => {
+  const risky = new Set(
+    autoFillFieldCandidates.value
+      .filter((c: any) => c.risky)
+      .map((c: any) => c.value),
+  );
+  return autoFillRows.value.filter((f) => f && risky.has(f));
+});
 
 const subTableAutoRowColumnCandidates = computed(() => {
   if (activeItem.value?.type !== 'sub-table') return [];
@@ -9165,6 +9298,98 @@ const dependableFields = computed(() => {
                       class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
                     >
                       {{ $t('form-design.attribute.subTable.autoRowsFromFieldTip') }}
+                    </div>
+                  </ElFormItem>
+
+                  <ElFormItem
+                    :label="
+                      $t('form-design.attribute.subTable.autoFillFields')
+                    "
+                  >
+                    <div class="w-full">
+                      <div
+                        v-for="(fillField, fillIdx) in autoFillRows"
+                        :key="fillIdx"
+                        class="mb-1 flex items-center gap-1"
+                      >
+                        <ElSelect
+                          :model-value="fillField"
+                          clearable
+                          filterable
+                          class="flex-1"
+                          :placeholder="
+                            $t(
+                              'form-design.attribute.subTable.autoFillFieldsPlaceholder',
+                            )
+                          "
+                          @update:model-value="
+                            (v) => setAutoFillRow(fillIdx, v)
+                          "
+                        >
+                          <ElOption
+                            v-for="opt in autoFillOptionsFor(fillIdx)"
+                            :key="opt.value"
+                            :label="opt.label"
+                            :value="opt.value"
+                            :disabled="opt.disabled"
+                          />
+                        </ElSelect>
+                        <ElButton
+                          circle
+                          size="small"
+                          @click="removeAutoFillRow(fillIdx)"
+                        >
+                          <ElIcon><Close /></ElIcon>
+                        </ElButton>
+                      </div>
+
+                      <ElButton
+                        size="small"
+                        :disabled="!canAddAutoFillRow"
+                        @click="addAutoFillRow"
+                      >
+                        + {{ $t('form-design.attribute.subTable.autoFillAdd') }}
+                      </ElButton>
+                      <div
+                        v-if="autoFillExhausted"
+                        class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
+                      >
+                        {{
+                          $t('form-design.attribute.subTable.autoFillNoCandidate')
+                        }}
+                      </div>
+
+                      <div
+                        class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
+                      >
+                        {{
+                          $t('form-design.attribute.subTable.autoFillFieldsTip')
+                        }}
+                      </div>
+                      <div
+                        v-if="autoFillRiskyFields.length"
+                        class="mt-1 text-[10px] text-[var(--el-color-warning)]
+                          font-medium"
+                      >
+                        {{
+                          $t(
+                            'form-design.attribute.subTable.autoFillFieldsRisky',
+                            { fields: autoFillRiskyFields.join('、') },
+                          )
+                        }}
+                      </div>
+                      <div
+                        v-if="autoFillMissingFields.length"
+                        class="mt-1 text-[10px] text-[var(--el-color-warning)]
+                          font-medium"
+                      >
+                        {{
+                          $t(
+                            'form-design.attribute.subTable.autoFillFieldsMissing',
+                            { fields: autoFillMissingFields.join('、') },
+                          )
+                        }}
+                      </div>
                     </div>
                   </ElFormItem>
 

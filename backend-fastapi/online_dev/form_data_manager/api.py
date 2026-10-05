@@ -924,7 +924,7 @@ async def import_form_data(
         file: UploadFile = File(..., description="Excel 文件 (.xlsx)"),
         mode: str = Form(default="append", description="导入模式：append（追加）或 overwrite（覆盖）"),
         data_handling: str = Form(default="insert_only", description="数据处理方式：insert_only / update_only / upsert"),
-        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名"),
+        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名；多个字段用逗号分隔（多字段为 AND 匹配）"),
         validate_only: bool = Form(default=False, description="是否仅验证数据，不执行实际导入"),
         db: AsyncSession = Depends(get_db),
 ):
@@ -997,7 +997,7 @@ async def validate_import_data_sse(
         file: UploadFile = File(..., description="Excel 文件 (.xlsx)"),
         mode: str = Form(default="append", description="导入模式：append（追加）或 overwrite（覆盖）"),
         data_handling: str = Form(default="insert_only", description="数据处理方式：insert_only / update_only / upsert"),
-        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名"),
+        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名；多个字段用逗号分隔（多字段为 AND 匹配）"),
         db: AsyncSession = Depends(get_db),
 ):
     """
@@ -1114,7 +1114,7 @@ async def import_form_data_sse(
         file: UploadFile = File(..., description="Excel 文件 (.xlsx)"),
         mode: str = Form(default="append", description="导入模式：append（追加）或 overwrite（覆盖）"),
         data_handling: str = Form(default="insert_only", description="数据处理方式：insert_only / update_only / upsert"),
-        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名"),
+        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名；多个字段用逗号分隔（多字段为 AND 匹配）"),
         db: AsyncSession = Depends(get_db),
 ):
     """
