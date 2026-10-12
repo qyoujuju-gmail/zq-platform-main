@@ -2003,6 +2003,7 @@ const activeSections = ref([
   'selector',
   'cron',
   'image',
+  'imageCompress',
   'file',
   'alert',
   'timeline',
@@ -2080,6 +2081,10 @@ const COMPONENT_TYPES = [
   {
     label: $t('form-design.material.components.image'),
     value: 'image-selector',
+  },
+  {
+    label: $t('form-design.material.components.imageCompress'),
+    value: 'image-compress-upload',
   },
   { label: $t('form-design.material.components.file'), value: 'file-selector' },
   {
@@ -3068,6 +3073,13 @@ const generatePlaceholder = (type: string, label: string): string => {
   if (autoTypes.includes(type)) {
     return $t('form-design.attribute.systemAutoGenerate');
   }
+  // 图片压缩上传：`placeholder` 在组件里渲染成「投放区标题」（不是输入框里的人灰提示），
+  // 自动生成的「请输入 + 字段名」（例：请输入点口照片）是错文案 —— 不生成，
+  // 返回空串即由组件回落到自带文案。见 `本地修改记录.md` §069。
+  const noPlaceholderTypes = ['image-compress-upload'];
+  if (noPlaceholderTypes.includes(type)) {
+    return '';
+  }
   if (selectTypes.includes(type)) {
     return $t('common.selectPlaceholder') + label;
   }
@@ -3513,6 +3525,7 @@ const NO_DEFAULT_VALUE_TYPES = new Set([
   'current-user',
   'file-selector',
   'formula-input',
+  'image-compress-upload',
   'image-selector',
   'linked-field',
   'rich-text',
@@ -7041,6 +7054,131 @@ const dependableFields = computed(() => {
                 </div>
               </template>
 
+              <!-- 图片压缩上传属性 -->
+              <template v-if="activeItem.type === 'image-compress-upload'">
+                <div
+                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
+                  @click="toggleSection('imageCompress')"
+                >
+                  <span class="font-bold">{{
+                    $t('form-design.attribute.imageCompressProps')
+                  }}</span>
+                  <ElIcon class="h-4 w-4">
+                    <ArrowDown
+                      v-if="activeSections.includes('imageCompress')"
+                    />
+                    <ArrowRight v-else />
+                  </ElIcon>
+                </div>
+                <div v-show="activeSections.includes('imageCompress')">
+                  <ElFormItem :label="$t('form-design.attribute.compress')">
+                    <ElSwitch v-model="activeItem.props.compress" />
+                  </ElFormItem>
+                  <template v-if="activeItem.props.compress">
+                    <ElFormItem :label="$t('form-design.attribute.quality')">
+                      <ElInputNumber
+                        v-model="activeItem.props.quality"
+                        :min="0"
+                        :max="1"
+                        :step="0.05"
+                        :precision="2"
+                        controls-position="right"
+                      />
+                    </ElFormItem>
+                    <div class="grid grid-cols-2 gap-2">
+                      <ElFormItem
+                        :label="$t('form-design.attribute.maxWidth')"
+                        class="!mb-0"
+                      >
+                        <ElInputNumber
+                          v-model="activeItem.props.maxWidth"
+                          :min="1"
+                          controls-position="right"
+                          class="w-full"
+                        />
+                      </ElFormItem>
+                      <ElFormItem
+                        :label="$t('form-design.attribute.maxHeight')"
+                        class="!mb-0"
+                      >
+                        <ElInputNumber
+                          v-model="activeItem.props.maxHeight"
+                          :min="1"
+                          controls-position="right"
+                          class="w-full"
+                        />
+                      </ElFormItem>
+                    </div>
+                    <ElFormItem :label="$t('form-design.attribute.targetSize')">
+                      <ElInputNumber
+                        v-model="activeItem.props.targetSize"
+                        :min="0"
+                        controls-position="right"
+                      />
+                    </ElFormItem>
+                    <ElFormItem :label="$t('form-design.attribute.outputType')">
+                      <ElSelect
+                        v-model="activeItem.props.outputType"
+                        class="w-full"
+                      >
+                        <ElOption label="auto" value="auto" />
+                        <ElOption label="JPEG" value="image/jpeg" />
+                        <ElOption label="PNG" value="image/png" />
+                        <ElOption label="WebP" value="image/webp" />
+                      </ElSelect>
+                    </ElFormItem>
+                  </template>
+                  <ElFormItem :label="$t('form-design.attribute.multiple')">
+                    <ElSwitch v-model="activeItem.props.multiple" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.limit')">
+                    <ElInputNumber
+                      v-model="activeItem.props.limit"
+                      :min="1"
+                      controls-position="right"
+                    />
+                  </ElFormItem>
+                  <!-- 开了压缩就不按原始体积拦（压缩本就是吃大图的），故该上限只在关掉压缩时才有意义 -->
+                  <ElFormItem
+                    v-if="!activeItem.props.compress"
+                    :label="$t('form-design.attribute.maxSize')"
+                  >
+                    <ElInputNumber
+                      v-model="activeItem.props.fileMaxSize"
+                      :min="0"
+                      controls-position="right"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.autoUpload')">
+                    <ElSwitch v-model="activeItem.props.autoUpload" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.valueType')">
+                    <ElSelect
+                      v-model="activeItem.props.valueType"
+                      class="w-full"
+                    >
+                      <ElOption label="文件 ID" value="id" />
+                      <ElOption label="Base64" value="base64" />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.listenPaste')">
+                    <ElSwitch v-model="activeItem.props.listenPaste" />
+                  </ElFormItem>
+                  <!-- 调试用：打开后才显示分辨率 / 压缩比 / 体积对比 / 汇总 -->
+                  <ElFormItem
+                    :label="$t('form-design.attribute.showCompressInfo')"
+                  >
+                    <ElSwitch v-model="activeItem.props.showCompressInfo" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.source')">
+                    <ElInput v-model="activeItem.props.source" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.disabled')">
+                    <ElSwitch v-model="activeItem.props.disabled" />
+                  </ElFormItem>
+                </div>
+              </template>
+
               <!-- 手写签名属性 -->
               <template v-if="activeItem.type === 'signature-pad'">
                 <div
@@ -8090,6 +8228,11 @@ const dependableFields = computed(() => {
                           "
                           value="like"
                         />
+                        <!-- 为空 / 不为空：后端 dynamic_sql_builder 支持 null/not_null（→ IS NULL），
+                             但下拉此前只暴露 eq/ne/like，导致「检验批为空」这类过滤配不了。
+                             文案直接用中文（i18n 里无对应 key，用 key 会显示成 key 文本）。 -->
+                        <ElOption label="为空" value="null" />
+                        <ElOption label="不为空" value="not_null" />
                       </ElSelect>
                     </ElFormItem>
                   </div>

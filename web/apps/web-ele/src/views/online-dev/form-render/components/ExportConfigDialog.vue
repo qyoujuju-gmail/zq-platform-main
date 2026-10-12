@@ -14,18 +14,25 @@ interface Props {
   modelValue: boolean;
   columns: Column[];
   hasSubTables?: boolean;
+  /** 图片类列（`image-compress-upload` / `image-selector` / `signature-pad`）的 field 名单 */
+  imageFields?: string[];
 }
 
 interface Emits {
   (e: 'update:modelValue', value: boolean): void;
   (
     e: 'confirm',
-    config: { includeSubTables: boolean; selectedFields: string[] },
+    config: {
+      includeImages: boolean;
+      includeSubTables: boolean;
+      selectedFields: string[];
+    },
   ): void;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   hasSubTables: false,
+  imageFields: () => [],
 });
 
 const emit = defineEmits<Emits>();
@@ -38,13 +45,18 @@ const visible = computed({
 const loading = ref(false);
 const selectedFields = ref<string[]>([]);
 const includeSubTables = ref(false);
+// 导出图片文件（默认关）——不勾选时 Excel 里根本没有图片列，见 本地修改记录.md §071
+const includeImages = ref(false);
 
-// 可用的列（排除内部字段，保留系统字段）
+const imageFieldSet = computed(() => new Set(props.imageFields));
+
+// 可用的列（排除内部字段，保留系统字段；不导出图片文件时图片列不出现在列表里）
 const availableColumns = computed(() => {
   return props.columns.filter((col) => {
     // 只排除内部字段，不排除系统字段
     const internalFields = ['is_deleted', 'sort'];
-    return !internalFields.includes(col.field);
+    if (internalFields.includes(col.field)) return false;
+    return includeImages.value || !imageFieldSet.value.has(col.field);
   });
 });
 
@@ -74,9 +86,25 @@ function handleSelectAll(checked: boolean) {
 // 初始化时默认全选（包括子表）
 watch(visible, (newVal) => {
   if (newVal) {
+    // 每次打开都回到默认：不导出图片文件
+    includeImages.value = false;
     selectedFields.value = availableColumns.value.map((col) => col.field);
     // 如果有子表，默认勾选导出子表
     includeSubTables.value = props.hasSubTables;
+  }
+});
+
+// 勾/不勾「导出图片文件」时同步字段勾选（默认仍是全选口径）
+watch(includeImages, (val) => {
+  if (val) {
+    const missing = availableColumns.value
+      .map((col) => col.field)
+      .filter((f) => !selectedFields.value.includes(f));
+    selectedFields.value = [...selectedFields.value, ...missing];
+  } else {
+    selectedFields.value = selectedFields.value.filter(
+      (f) => !imageFieldSet.value.has(f),
+    );
   }
 });
 
@@ -90,6 +118,7 @@ function handleConfirm() {
   emit('confirm', {
     selectedFields: selectedFields.value,
     includeSubTables: includeSubTables.value,
+    includeImages: includeImages.value,
   });
   visible.value = false;
 }
@@ -125,6 +154,29 @@ function handleConfirm() {
             {{ column.label }}
           </ElCheckbox>
         </ElCheckboxGroup>
+      </div>
+
+      <!-- 图片选项 -->
+      <div class="config-section">
+        <div class="section-header">
+          <span class="section-title">图片选项</span>
+        </div>
+        <ElCheckbox v-model="includeImages"> 导出图片文件 </ElCheckbox>
+        <div class="sub-table-tip">
+          <ElAlert
+            :type="includeImages ? 'warning' : 'info'"
+            :closable="false"
+            show-icon
+          >
+            <template #title>
+              {{
+                includeImages
+                  ? '导出的是压缩包（Excel + 图片文件夹），单元格里存图片文件夹的相对路径；图片多时会自动分成多个压缩包'
+                  : '不导出图片文件时，Excel 里不含图片列'
+              }}
+            </template>
+          </ElAlert>
+        </div>
       </div>
 
       <!-- 子表选项 -->

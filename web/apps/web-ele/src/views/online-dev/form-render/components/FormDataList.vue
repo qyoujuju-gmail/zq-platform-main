@@ -311,10 +311,24 @@ const showExportDialog = ref(false);
 // 导出进度对话框
 const showExportProgressDialog = ref(false);
 const exportProgressConfig = ref<{
+  includeImages: boolean;
   includeSubTables: boolean;
   queryParams: Record<string, any>;
   selectedFields: string[];
 } | null>(null);
+
+/**
+ * 图片类列（`isFileImageComponent`）的 field 名单，给导出配置对话框用：
+ * 不勾「导出图片文件」时这些列不出现在字段列表里（Excel 里也整列不出现）。
+ * 见 `本地修改记录.md` §071。
+ */
+const exportImageFields = computed(() =>
+  (formMeta.value?.list_config?.columns || [])
+    .filter((col: any) =>
+      isFileImageComponent(col?.originalComponent || col?.component),
+    )
+    .map((col: any) => col.field),
+);
 
 // 用户权限
 const userPermissions = ref<FormPermissions>({
@@ -1777,9 +1791,17 @@ function getFileIds(value: any): string[] {
   return parseListLikeValue(value);
 }
 
-/** 图片选择器、手写签名等以文件 ID 存储的图片类组件 */
+/**
+ * 图片选择器、手写签名等以文件 ID 存储的图片类组件。
+ *
+ * ⚠️ `image-compress-upload`（图片压缩上传）与它们存法完全一致（值是文件 ID，
+ * 多值字段是 JSON 数组字符串），也必须在这里 —— 否则列表里会走默认的文本渲染，
+ * 单元格直接显示一串 UUID（而不是缩略图）。见 `本地修改记录.md` §066。
+ */
 function isFileImageComponent(componentType?: string): boolean {
-  return ['image-selector', 'signature-pad'].includes(componentType || '');
+  return ['image-compress-upload', 'image-selector', 'signature-pad'].includes(
+    componentType || '',
+  );
 }
 
 /** 卡片字段是否为图片类组件 */
@@ -1959,7 +1981,14 @@ const tableColumns = computed(() => {
       align: col.align || 'left',
       headerAlign: col.align || 'left',
       resizable: col.resizable ?? true,
-      cellRenderer: ({ cellData, rowData }: any) => {
+      cellRenderer: ({ cellData: rawCellData, rowData }: any) => {
+        // 【§074】多选下拉等**多值字段**库里存的是 JSON 数组字符串（如 `["SFPW60855"]`），
+        // 先归一成数组：否则下面按单值处理（isMultiple=false）→ 选项匹配不上 →
+        // 单元格直接显示带方括号和引号的原文。
+        const cellData =
+          typeof rawCellData === 'string' && rawCellData.trim().startsWith('[')
+            ? parseListLikeValue(rawCellData)
+            : rawCellData;
         let displayValue = cellData;
         if (col.displayField && rowData[col.displayField] !== undefined) {
           displayValue = rowData[col.displayField];
@@ -3120,6 +3149,7 @@ function handleExport() {
 }
 
 async function handleConfirmExport(config: {
+  includeImages: boolean;
   includeSubTables: boolean;
   selectedFields: string[];
 }) {
@@ -3139,6 +3169,8 @@ async function handleConfirmExport(config: {
   exportProgressConfig.value = {
     selectedFields: config.selectedFields,
     includeSubTables: config.includeSubTables,
+    // 勾了「导出图片文件」→ 后端出 zip（Excel + 图片目录树），见 本地修改记录.md §071
+    includeImages: config.includeImages,
     queryParams: filterParams,
   };
   showExportProgressDialog.value = true;
@@ -4860,6 +4892,7 @@ defineExpose({
       v-model="showExportDialog"
       :columns="formMeta.list_config.columns || []"
       :has-sub-tables="formMeta.sub_tables && formMeta.sub_tables.length > 0"
+      :image-fields="exportImageFields"
       @confirm="handleConfirmExport"
     />
 

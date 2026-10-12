@@ -27,6 +27,10 @@ export interface FormSelectorProps {
   externalSelectedValues?: string[];
   /** 弹窗列表初始过滤条件（FormDataList.initialFilters 格式） */
   initialFilters?: Record<string, { type: string; value: any }>;
+  /** 弹窗/栅格列表默认排序字段（多个用逗号分隔，透传列表接口 sortFields） */
+  sortFields?: string;
+  /** 排序方向（多个用逗号分隔 asc/desc，与 sortFields 一一对应；不填后端默认 desc） */
+  sortOrders?: string;
   /** 显示模式：table=原表格列表（默认），grid=栅格卡片 */
   displayMode?: 'table' | 'grid';
   /** 栅格列数（grid 模式，2–6） */

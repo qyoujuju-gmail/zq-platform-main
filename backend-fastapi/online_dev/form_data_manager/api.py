@@ -588,14 +588,42 @@ def _resolve_export_file_path(file_id: str) -> Optional[Path]:
     if file_path and file_path.exists():
         return file_path
     temp_dir = _get_export_temp_dir().resolve()
-    disk_path = (temp_dir / f"{file_id}.xlsx").resolve()
-    try:
-        disk_path.relative_to(temp_dir)
-    except ValueError:
-        return None
-    if disk_path.exists():
-        return disk_path
+    for suffix in (".xlsx", ".zip"):          # 导出图片时落的是 .zip（§071）
+        disk_path = (temp_dir / f"{file_id}{suffix}").resolve()
+        try:
+            disk_path.relative_to(temp_dir)
+        except ValueError:
+            continue
+        if disk_path.exists():
+            return disk_path
     return None
+
+
+# 导出图片时各卷的卷号：file_id -> part（文件名里带「第N卷」要用；下载请求也会带 ?part=N）
+_export_temp_parts: Dict[str, int] = {}
+
+
+def _persist_export_bytes(data: bytes, suffix: str = ".xlsx") -> str:
+    """把导出结果落到临时目录并登记，返回 file_id（供下载接口使用；5 分钟后自动清理）。"""
+    file_id = str(uuid.uuid4())
+    temp_dir = _get_export_temp_dir()
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    file_path = temp_dir / f"{file_id}{suffix}"
+    file_path.write_bytes(data)
+    _export_temp_files[file_id] = file_path
+    logger.debug(f"导出临时文件已保存: {file_path}, 大小: {len(data)} bytes")
+
+    async def cleanup():
+        await asyncio.sleep(300)
+        _export_temp_files.pop(file_id, None)
+        _export_temp_parts.pop(file_id, None)
+        try:
+            file_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    asyncio.create_task(cleanup())
+    return file_id
 
 
 def _parse_export_query_params(query_params: dict) -> Tuple[
@@ -637,6 +665,10 @@ def _parse_export_query_params(query_params: dict) -> Tuple[
             continue
 
         if key == "defaultFilterSql":
+            continue
+
+        # 导出开关类参数：不是字段过滤条件，别当过滤器塞进 SQL（§071）
+        if key in ("include_images", "includeImages"):
             continue
 
         if key.startswith("filter_"):
@@ -688,34 +720,65 @@ async def export_form_data(
 ):
     """
     导出表单数据到 Excel（流式导出，支持大数据量）
-    
+
     - 使用分批查询避免内存溢出
     - 支持字段选择和子表导出
     - 支持查询条件过滤导出（与列表查询保持一致）
     - 最大导出行数根据服务器内存动态计算
+    - includeImages=true（§071）：图片列改成「图片文件夹相对路径」并**打包成多卷 zip**，
+      每卷一个 fileId 落临时文件，响应变成 {"parts": n, "files": [{part, fileId, downloadUrl}]}
+      （这种导出请优先走 /export/sse，界面用的就是 SSE）
     """
     # 权限校验：导出权限
     await check_form_permission(form_code, "export", request, db)
-    
+
     try:
         body = await request.json()
         include_sub_tables = body.get("includeSubTables", False)
         selected_fields = body.get("selectedFields", [])
         query_params = body.get("queryParams", {})
-        
+        include_images = bool(body.get("includeImages", False))
+
         if include_sub_tables and selected_fields and "id" not in selected_fields:
             selected_fields = ["id"] + selected_fields
-        
+
         filters, sort_list, search, search_fields = _parse_export_query_params(query_params)
         default_filters = await _apply_default_filters_from_query(query_params, request)
         if default_filters:
             filters.update(default_filters)
 
         service = await FormDataService.create_service(db, form_code)
-        
+
         from online_dev.form_data_manager.dependencies import get_data_scope_filter
         data_scope = await get_data_scope_filter(form_code, request, db)
-        
+
+        if include_images:
+            volume_files: List[Dict[str, Any]] = []
+
+            async def on_volume(part_no, buf) -> None:
+                fid = _persist_export_bytes(buf.getvalue(), ".zip")
+                _export_temp_parts[fid] = part_no
+                volume_files.append({
+                    "part": part_no,
+                    "fileId": fid,
+                    "downloadUrl": f"/api/online_dev/form-data/{form_code}/export/download/{fid}?part={part_no}",
+                })
+
+            await service.export_to_excel_streaming(
+                db=db,
+                selected_fields=selected_fields if selected_fields else None,
+                include_sub_tables=include_sub_tables,
+                batch_size=1000,
+                data_scope=data_scope,
+                filters=filters if filters else None,
+                sort_list=sort_list if sort_list else None,
+                search=search,
+                search_fields=search_fields,
+                include_images=True,
+                on_volume=on_volume
+            )
+            return {"parts": len(volume_files), "files": volume_files}
+
         excel_buffer = await service.export_to_excel_streaming(
             db=db,
             selected_fields=selected_fields if selected_fields else None,
@@ -759,6 +822,7 @@ async def export_form_data_sse(
     include_sub_tables = body.get("includeSubTables", False)
     selected_fields = body.get("selectedFields", [])
     query_params = body.get("queryParams", {})
+    include_images = bool(body.get("includeImages", False))
 
     if include_sub_tables and selected_fields and "id" not in selected_fields:
         selected_fields = ["id"] + selected_fields
@@ -789,7 +853,19 @@ async def export_form_data_sse(
     async def run_export():
         try:
             logger.debug("SSE run_export 开始执行")
-            excel_buffer = await service.export_to_excel_streaming(
+            volume_files: List[Dict[str, Any]] = []   # 导图片时：每卷一个 zip（§071）
+            total_bytes = 0
+
+            async def on_volume(part_no, buf) -> None:
+                """每封一卷就落一个临时文件，避免多卷攒在内存里。"""
+                nonlocal total_bytes
+                data = buf.getvalue()
+                total_bytes += len(data)
+                fid = _persist_export_bytes(data, ".zip")
+                _export_temp_parts[fid] = part_no
+                volume_files.append({"part": part_no, "fileId": fid})
+
+            export_kwargs = dict(
                 db=db,
                 selected_fields=selected_fields if selected_fields else None,
                 include_sub_tables=include_sub_tables,
@@ -801,28 +877,26 @@ async def export_form_data_sse(
                 search_fields=search_fields,
                 on_progress=on_progress
             )
-            logger.debug("SSE export_to_excel_streaming 完成，开始写文件")
 
-            file_id = str(uuid.uuid4())
-            temp_dir = _get_export_temp_dir()
-            temp_dir.mkdir(parents=True, exist_ok=True)
-            file_path = temp_dir / f"{file_id}.xlsx"
-            buffer_bytes = excel_buffer.getvalue()
-            file_path.write_bytes(buffer_bytes)
-            _export_temp_files[file_id] = file_path
-            logger.debug(f"SSE 导出文件已保存: {file_path}, 大小: {len(buffer_bytes)} bytes")
+            if include_images:
+                export_kwargs.update(include_images=True, on_volume=on_volume)
+                await service.export_to_excel_streaming(**export_kwargs)
+                file_id = volume_files[0]["fileId"] if volume_files else None
+            else:
+                excel_buffer = await service.export_to_excel_streaming(**export_kwargs)
+                logger.debug("SSE export_to_excel_streaming 完成，开始写文件")
+                buffer_bytes = excel_buffer.getvalue()
+                file_id = _persist_export_bytes(buffer_bytes, ".xlsx")
+                total_bytes = len(buffer_bytes)
 
-            async def cleanup():
-                await asyncio.sleep(300)
-                _export_temp_files.pop(file_id, None)
-                try:
-                    file_path.unlink(missing_ok=True)
-                except Exception:
-                    pass
-            asyncio.create_task(cleanup())
-
-            completed_msg = f"event: completed\ndata: {json.dumps({'fileId': file_id, 'total': len(buffer_bytes)}, ensure_ascii=False)}\n\n"
-            logger.debug(f"SSE 即将推送 completed 事件: fileId={file_id}")
+            completed_payload = {
+                "fileId": file_id,          # 兼容旧前端：单卷/第一份
+                "fileIds": volume_files,    # 导图片时是全部卷（part + fileId）
+                "parts": len(volume_files),
+                "total": total_bytes,
+            }
+            completed_msg = f"event: completed\ndata: {json.dumps(completed_payload, ensure_ascii=False)}\n\n"
+            logger.debug(f"SSE 即将推送 completed 事件: fileId={file_id}, parts={len(volume_files)}")
             await progress_queue.put(completed_msg)
             logger.debug("SSE completed 事件已推送到队列")
         except Exception as e:
@@ -867,9 +941,10 @@ async def download_export_file(
         form_code: str,
         file_id: str,
         request: Request,
+        part: int = 0,
         db: AsyncSession = Depends(get_db),
 ):
-    """下载 SSE 导出生成的临时 Excel 文件"""
+    """下载 SSE 导出生成的临时文件（普通导出是 .xlsx；导出图片时是某一卷 .zip）"""
     await check_form_permission(form_code, "export", request, db)
 
     file_path = _resolve_export_file_path(file_id)
@@ -882,16 +957,27 @@ async def download_export_file(
                 yield chunk
         # 下载完成后清理
         _export_temp_files.pop(file_id, None)
+        _export_temp_parts.pop(file_id, None)
         try:
             file_path.unlink(missing_ok=True)
         except Exception:
             pass
 
+    if file_path.suffix.lower() == ".zip":
+        # 文件名保持纯 ASCII（HTTP 头不能直接带中文）
+        part_no = part or _export_temp_parts.get(file_id) or 0
+        suffix_name = f"_p{part_no}" if part_no else ""
+        media_type = "application/zip"
+        filename = f"{form_code}_export{suffix_name}.zip"
+    else:
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = f"{form_code}_export.xlsx"
+
     return StreamingResponse(
         file_stream(),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        media_type=media_type,
         headers={
-            "Content-Disposition": f"attachment; filename={form_code}_export.xlsx"
+            "Content-Disposition": f"attachment; filename={filename}"
         }
     )
 

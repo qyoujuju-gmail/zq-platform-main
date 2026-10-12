@@ -68,6 +68,7 @@ import CurrentUser from '../../zq-form/current-user/current-user.vue';
 import DeptSelector from '../../zq-form/dept-selector/dept-selector.vue';
 import FileSelector from '../../zq-form/file-selector/file-selector.vue';
 import FormulaInput from '../../zq-form/formula-input/formula-input.vue';
+import ImageCompressUpload from '../../zq-form/image-compress-upload/image-compress-upload.vue';
 import ImageSelector from '../../zq-form/image-selector/image-selector.vue';
 import LinkedField from '../../zq-form/linked-field/linked-field.vue';
 import MoneyInput from '../../zq-form/money-input/money-input.vue';
@@ -685,6 +686,7 @@ const COMPONENT_MAP: Record<string, any> = {
   'role-selector': RoleSelector,
   'post-selector': PostSelector,
   'cron-selector': CronSelector,
+  'image-compress-upload': ImageCompressUpload,
   'image-selector': ImageSelector,
   'file-selector': FileSelector,
   'region-selector': RegionSelector,

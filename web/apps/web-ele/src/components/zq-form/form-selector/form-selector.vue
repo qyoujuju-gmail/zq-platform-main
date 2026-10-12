@@ -96,6 +96,10 @@ const loadInitialLabels = async (values: any[]) => {
       `/api/online_dev/form-data/${props.formCode}/list`,
       {
         params: {
+          // 必须带上与栅格列表相同的过滤条件（单元号/管线号等）：
+          // 否则同一编码在多条线上都存在时，这里会解析到【别的线】的那条记录，
+          // 覆盖掉用户刚选中的正确项，导致值关联字段（如 weld_joint_id）被写错。
+          ...buildGridQueryParams(1, stringValues.length),
           [`filter_${props.valueField}`]: ids,
           pageSize: stringValues.length,
         },
@@ -379,6 +383,11 @@ function buildGridQueryParams(page: number, pageSize = 200): Record<string, any>
         else params[`${field}__${type}`] = value;
       }
     });
+  }
+  // 排序（可选）：本函数同时被栅格列表与初始值标签解析复用，故两处一并生效
+  if (props.sortFields) {
+    params.sortFields = props.sortFields;
+    if (props.sortOrders) params.sortOrders = props.sortOrders;
   }
   return params;
 }

@@ -185,3 +185,8 @@ nocodb-src/
 
 # Docker 预构建前端产物（应由 CI 构建）
 docker/web/index/
+
+# 数据库 dump / 备份（含全部用户与业务数据，**不要提交**；迁移时单独拷）
+*.dump
+backups/
+db-backups/*.dump

@@ -76,6 +76,11 @@ const ImageSelector = defineAsyncComponent(() =>
     (res) => res.default,
   ),
 );
+const ImageCompressUpload = defineAsyncComponent(() =>
+  import('#/components/zq-form/image-compress-upload/image-compress-upload.vue').then(
+    (res) => res.default,
+  ),
+);
 const UserSelector = defineAsyncComponent(() =>
   import('#/components/zq-form/user-selector/user-selector.vue').then(
     (res) => res.default,
@@ -231,6 +236,7 @@ export type ComponentType =
   | 'FileSelector'
   | 'FormSelector'
   | 'IconPicker'
+  | 'ImageCompressUpload'
   | 'ImageSelector'
   | 'Input'
   | 'InputNumber'
@@ -321,6 +327,9 @@ async function initComponentAdapter() {
     TableSelector: withDefaultPlaceholder(TableSelector, 'select'),
     IconPicker: withDefaultPlaceholder(ZqIconPicker, 'select'),
     ImageSelector: withDefaultPlaceholder(ImageSelector, 'select'),
+    // 不用 withDefaultPlaceholder 包：该包装器会无条件注入 $t('ui.placeholder.select')，
+    // 盖掉组件自带的三段式投放区提示。组件自身已声明 placeholder 默认值，表单侧仍可覆盖。
+    ImageCompressUpload,
     Input: withDefaultPlaceholder(ElInput, 'input'),
     Textarea: withDefaultPlaceholder(ElInput, 'input', { type: 'textarea' }),
     JsonEditor,

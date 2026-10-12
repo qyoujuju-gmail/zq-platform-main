@@ -1,15 +1,27 @@
 <script setup lang="ts">
 import type { DashboardWidget } from '../../store/dashboardDesignStore';
 
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { $t } from '@vben/locales';
 
-import { ElEmpty, ElTable, ElTableColumn } from 'element-plus';
+import {
+  ElButton,
+  ElEmpty,
+  ElPagination,
+  ElTable,
+  ElTableColumn,
+} from 'element-plus';
+
+import { useAppContextStore } from '#/store/app-context';
 
 const props = defineProps<{
   widget: DashboardWidget;
 }>();
+
+const router = useRouter();
+const appContextStore = useAppContextStore();
 
 const columns = computed(() => {
   const cols = props.widget.props.columns;
@@ -22,6 +34,22 @@ const columns = computed(() => {
   return [];
 });
 const tableData = computed(() => props.widget.props.data || []);
+
+// 分页（可选）：列配置外的 widget.props.pagination 为 true 时启用；未配置的表格不生效。
+const paginationEnabled = computed(
+  () => props.widget.props.pagination === true,
+);
+const pageSize = computed(() => Number(props.widget.props.pageSize) || 50);
+const currentPage = ref(1);
+const pagedData = computed(() => {
+  if (!paginationEnabled.value) return tableData.value;
+  const start = (currentPage.value - 1) * pageSize.value;
+  return tableData.value.slice(start, start + pageSize.value);
+});
+// 数据（筛选结果）变化后回到第一页
+watch(tableData, () => {
+  currentPage.value = 1;
+});
 
 // 表格高度配置
 const tableHeight = computed(() => {
@@ -53,7 +81,9 @@ const summaryTypeLabels = computed(() => ({
 
 // 表尾统计方法
 const getSummaryMethod = (param: { columns: any[]; data: any[] }) => {
-  const { columns: tableCols, data } = param;
+  const { columns: tableCols } = param;
+  // 汇总按「全部筛选结果」算：分页时 param.data 只有当前页，故取 tableData（不分页时二者相同）
+  const rows = tableData.value;
   const sums: string[] = [];
   const summaryColumns = props.widget.props.summaryColumns || [];
   const summaryType = props.widget.props.summaryType || 'sum';
@@ -80,7 +110,7 @@ const getSummaryMethod = (param: { columns: any[]; data: any[] }) => {
     }
 
     // 获取该列的所有数值
-    const values = data.map((item) => Number(item[column.property]));
+    const values = rows.map((item) => Number(item[column.property]));
     const validValues = values.filter((value) => !Number.isNaN(value));
 
     if (validValues.length === 0) {
@@ -165,6 +195,61 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
     }
   }
 };
+
+// 操作列（可选）：列配置里带 action 时，该列渲染为按钮，点击按 action 打开目标页。
+// 未配置 action 的表格完全不进这里，行为与改动前一致。
+// action 支持：{ label, type, path, fallbackPath, query, openInNewTab }
+//   - path：应用内路径，可含 {字段名} 占位符，用当前行值替换（也支持 http(s) 外链）
+//   - fallbackPath：path 里的占位符**解析为空**时改用它（如「当天已有单→编辑页，没有→新建页」）
+//   - query：{ 参数名: 行字段名 }，按行值拼查询串（空值不带）
+const resolveActionUrl = (row: any, action: any): string => {
+  let hasEmptyPlaceholder = false;
+  const fillPlaceholders = (tpl: string): string =>
+    tpl.replaceAll(/\{(\w+)\}/g, (_m: string, key: string) => {
+      const value = row?.[key];
+      if (value === undefined || value === null || value === '') {
+        hasEmptyPlaceholder = true;
+        return '';
+      }
+      return encodeURIComponent(String(value));
+    });
+
+  let path = fillPlaceholders(String(action?.path || ''));
+  if (hasEmptyPlaceholder && action?.fallbackPath) {
+    hasEmptyPlaceholder = false;
+    path = fillPlaceholders(String(action.fallbackPath));
+  }
+  const query = action?.query;
+  if (query && typeof query === 'object') {
+    const params = new URLSearchParams();
+    for (const [key, field] of Object.entries(query)) {
+      const value = row?.[field as string];
+      if (value !== undefined && value !== null && value !== '') {
+        params.append(key, String(value));
+      }
+    }
+    const qs = params.toString();
+    if (qs) path += (path.includes('?') ? '&' : '?') + qs;
+  }
+  return path;
+};
+
+const handleAction = (row: any, action: any) => {
+  const raw = resolveActionUrl(row, action);
+  if (!raw) return;
+  if (/^https?:\/\//.test(raw)) {
+    window.open(raw, '_blank');
+    return;
+  }
+  // 子应用模式下始终使用 /app/{code} 前缀（与 QuickLinks 一致）
+  const code = appContextStore.appCode;
+  const target = code ? `/app/${code}${raw}` : raw;
+  if (action?.openInNewTab) {
+    window.open(target, '_blank');
+    return;
+  }
+  router.push(target);
+};
 </script>
 
 <template>
@@ -178,7 +263,7 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
 
     <div class="table-container">
       <ElTable
-        :data="tableData"
+        :data="pagedData"
         :stripe="widget.props.stripe !== false"
         :border="widget.props.border"
         :size="widget.props.size || 'default'"
@@ -195,7 +280,7 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
           widget.props.mergeConfig?.enabled ? getSpanMethod : undefined
         "
         :header-cell-style="{
-          textAlign: widget.props.headerAlign || 'left',
+          textAlign: widget.props.headerAlign || 'center',
           ...(widget.props.headerBgColor?.includes('gradient')
             ? { background: widget.props.headerBgColor }
             : {
@@ -203,9 +288,9 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
                   widget.props.headerBgColor || 'var(--el-fill-color-light)',
               }),
         }"
-        :cell-style="{
-          textAlign: widget.props.cellAlign || 'left',
-        }"
+        :cell-style="({ column }) => ({
+          textAlign: column.align || widget.props.cellAlign || 'left',
+        })"
         v-loading="widget.props.loading"
       >
         <ElTableColumn
@@ -222,14 +307,23 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
           :width="col.width"
           :min-width="col.minWidth"
           :align="col.align || widget.props.cellAlign || 'left'"
-          :header-align="col.headerAlign || widget.props.headerAlign || 'left'"
+          :header-align="col.headerAlign || widget.props.headerAlign || 'center'"
           :fixed="col.fixed"
           :sortable="col.sortable"
           :show-overflow-tooltip="col.showOverflowTooltip !== false"
         >
           <template #default="{ row }">
+            <ElButton
+              v-if="col.action"
+              :type="col.action.type || 'primary'"
+              link
+              size="small"
+              @click="handleAction(row, col.action)"
+            >
+              {{ col.action.label || col.label || '操作' }}
+            </ElButton>
             <span
-              v-if="col.prop === 'status'"
+              v-else-if="col.prop === 'status'"
               :class="getStatusClass(row[col.prop])"
             >
               {{ row[col.prop] }}
@@ -244,6 +338,17 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
           />
         </template>
       </ElTable>
+    </div>
+    <div v-if="paginationEnabled" class="mt-2 flex flex-none justify-end">
+      <ElPagination
+        v-model:current-page="currentPage"
+        :page-size="pageSize"
+        :total="tableData.length"
+        :pager-count="5"
+        size="small"
+        layout="total, prev, pager, next, jumper"
+        background
+      />
     </div>
   </div>
 </template>

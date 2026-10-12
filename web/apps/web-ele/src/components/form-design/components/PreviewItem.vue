@@ -126,7 +126,9 @@ import CurrentUser from '../../zq-form/current-user/current-user.vue';
 import DeptSelector from '../../zq-form/dept-selector/dept-selector.vue';
 import FileSelector from '../../zq-form/file-selector/file-selector.vue';
 import FormSelector from '../../zq-form/form-selector/form-selector.vue';
+import WeldJointPicker from '../../zq-form/weld-joint-picker/weld-joint-picker.vue';
 import FormulaInput from '../../zq-form/formula-input/formula-input.vue';
+import ImageCompressUpload from '../../zq-form/image-compress-upload/image-compress-upload.vue';
 import ImageSelector from '../../zq-form/image-selector/image-selector.vue';
 import LinkedField from '../../zq-form/linked-field/linked-field.vue';
 import MoneyInput from '../../zq-form/money-input/money-input.vue';
@@ -1835,13 +1837,17 @@ const ensureSubTableData = () => {
     return true;
   }
   const initialCount = getSubTableInitialRowCount(props.item.props);
+  // 编辑态只在「子表一行都没有」时补默认行：既有记录的空子表（如批次单子表在
+  // 确认委托后按 §099 被清空）也要有一行才能开始选口；非空记录一行都不动，
+  // 不往既有数据里塞空行。（原判定是 `!props.isEdit`，编辑态永远不补 → 空子表无解）
+  const autoRows = props.modelValue[props.item.field];
   if (
-    !props.isEdit &&
     initialCount > 0 &&
-    props.modelValue[props.item.field].length < initialCount
+    autoRows.length < initialCount &&
+    (!props.isEdit || autoRows.length === 0)
   ) {
-    while (props.modelValue[props.item.field].length < initialCount) {
-      props.modelValue[props.item.field].push(createSubTableRow(props.item));
+    while (autoRows.length < initialCount) {
+      autoRows.push(createSubTableRow(props.item));
     }
   }
   return true;
@@ -2477,11 +2483,17 @@ const subTableImageUrlCache = ref<Map<string, string>>(new Map());
 const subTablePreviewImages = ref<string[]>([]);
 const showSubTableImageViewer = ref(false);
 
+/**
+ * 子表单元格取文件 ID 列表。
+ *
+ * ⚠️ 多值字段在库里存的是 **JSON 数组字符串**（`["a", "b"]`），不是真数组。
+ * 原实现 `typeof value === 'string' → [value]` 会把整串 JSON 当成一个 id：
+ * `getFileUrl` 自然换不来地址，单元格就一直停在骨架占位 —— 连空值 `[]` 也一样（不是显示 `-`）。
+ *
+ * 用平台自己的 `parseListLikeValue` 统一归一：真数组 / JSON 数组字符串 / 单个 id 三种都能吃。
+ */
 function getFileIds(value: any): string[] {
-  if (!value) return [];
-  if (Array.isArray(value)) return value.filter(Boolean);
-  if (typeof value === 'string') return [value];
-  return [];
+  return parseListLikeValue(value);
 }
 
 function getImageUrl(fileId: string): string | undefined {
@@ -2508,9 +2520,22 @@ async function handleSubTableImagePreview(fileIds: string[]) {
   showSubTableImageViewer.value = true;
 }
 
+/**
+ * 子表里「以文件 ID 存图片」的组件类型。
+ *
+ * 命中后查看态会自动渲染 32×32 缩略图 + 多图「+N」+ 点击弹大图查看器。
+ * 前提：值的形态必须是文件 ID（单个字符串或数组），`image-compress-upload` 默认即如此。
+ * ⚠️ 注意 `valueType: 'base64'` 的字段值是 `data:` 开头的 dataURL，不能走 getFileUrl，
+ * 那种配置暂不支持在此渲染（见本地修改记录 §064）。
+ */
+const SUB_TABLE_IMAGE_TYPES = new Set([
+  'image-compress-upload',
+  'image-selector',
+]);
+
 // 判断是否为图片/文件类型列
 function isImageColumn(col: any): boolean {
-  return col.type === 'image-selector';
+  return SUB_TABLE_IMAGE_TYPES.has(col.type);
 }
 
 function isFileColumn(col: any): boolean {
@@ -3137,6 +3162,7 @@ const COMPONENT_MAP: Record<string, any> = {
   'role-selector': RoleSelector,
   'post-selector': PostSelector,
   'cron-selector': CronSelector,
+  'image-compress-upload': ImageCompressUpload,
   'image-selector': ImageSelector,
   'file-selector': FileSelector,
   'rich-text': RichTextEditor,
@@ -3150,6 +3176,7 @@ const COMPONENT_MAP: Record<string, any> = {
   'ai-image-ocr': AiImageOcr,
   'table-selector': TableSelector,
   'form-selector': FormSelector,
+  'weld-joint-picker': WeldJointPicker,
   'signature-pad': SignaturePad,
   'qrcode-generator': QRCodeGenerator,
   'barcode-generator': BarcodeGenerator,
@@ -4480,13 +4507,20 @@ function getRules(item: any) {
           : undefined
       "
       :expand-multiple-to-rows="
-        item.type === 'form-selector' && !!item.props?.expandMultipleToRows
+        ['form-selector', 'weld-joint-picker'].includes(item.type) &&
+        !!item.props?.expandMultipleToRows
       "
       :external-selected-values="
-        item.type === 'form-selector' && item.props?.expandMultipleToRows && subTableRows
+        ['form-selector', 'weld-joint-picker'].includes(item.type) &&
+        item.props?.expandMultipleToRows &&
+        subTableRows
           ? getExternalSelectedValues(item.field)
           : undefined
       "
+      :root-model="
+        item.type === 'weld-joint-picker' ? rootModel || modelValue : undefined
+      "
+      :weld-row="item.type === 'weld-joint-picker' ? modelValue : undefined"
       :initial-filters="
         item.type === 'form-selector' ? formSelectorInitialFilters : undefined
       "
@@ -4505,7 +4539,7 @@ function getRules(item: any) {
         item.type === 'ai-image-ocr' ? handleAiOcrFillFields($event) : undefined
       "
       @select-item="
-        ['dept-selector', 'form-selector', 'post-selector', 'role-selector', 'table-selector', 'user-selector'].includes(item.type)
+        ['dept-selector', 'form-selector', 'post-selector', 'role-selector', 'table-selector', 'user-selector', 'weld-joint-picker'].includes(item.type)
           ? handleSelectItem(item.field, $event)
           : undefined
       "

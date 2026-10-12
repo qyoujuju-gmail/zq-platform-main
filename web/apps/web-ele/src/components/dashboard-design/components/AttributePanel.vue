@@ -31,6 +31,7 @@ import {
   ElFormItem,
   ElInput,
   ElInputNumber,
+  ElMessage,
   ElOption,
   ElRadioButton,
   ElRadioGroup,
@@ -114,6 +115,42 @@ const updateProps = (key: string, value: any) => {
     store.updateWidgetProps(activeWidget.value.id, { [key]: value });
   }
 };
+
+// 列配置 JSON 草稿：本地副本 + 聚焦锁，避免面板重渲染（formData 整体重建）把正在输入的内容覆盖回旧值。
+// 失焦时才提交，JSON 有误则用 ElMessage 提示并保留用户输入，不再静默吞掉。
+const createColumnsJsonDraft = () => {
+  const draft = ref('');
+  const focused = ref(false);
+  watch(
+    () => JSON.stringify(formData.value.columns || [], null, 2),
+    (val) => {
+      if (!focused.value) draft.value = val;
+    },
+    { immediate: true },
+  );
+  const commit = () => {
+    focused.value = false;
+    try {
+      const parsed = JSON.parse(draft.value);
+      if (!Array.isArray(parsed)) throw new Error('必须是 JSON 数组');
+      updateProps('columns', parsed);
+    } catch (error: any) {
+      ElMessage.error(`列配置 JSON 有误，未保存：${error?.message || error}`);
+    }
+  };
+  return { draft, focused, commit };
+};
+
+const {
+  draft: dsColumnsJson,
+  focused: dsColumnsJsonFocused,
+  commit: commitDsColumnsJson,
+} = createColumnsJsonDraft();
+const {
+  draft: staticColumnsJson,
+  focused: staticColumnsJsonFocused,
+  commit: commitStaticColumnsJson,
+} = createColumnsJsonDraft();
 
 // 图标选项
 const iconOptions = [
@@ -3571,6 +3608,40 @@ const updateStaticDataJson = (jsonStr: string) => {
                   </div>
                 </ElFormItem>
 
+                <ElDivider content-position="left">分页配置</ElDivider>
+
+                <ElFormItem label="显示分页">
+                  <ElSwitch
+                    v-model="formData.pagination"
+                    @change="
+                      (val: string | number | boolean) =>
+                        updateProps('pagination', val)
+                    "
+                  />
+                  <div class="text-muted-foreground mt-1 text-xs">
+                    开启后表格底部出现分页条；表尾统计仍按全部数据计算
+                  </div>
+                </ElFormItem>
+
+                <ElFormItem v-if="formData.pagination" label="每页条数">
+                  <ElInputNumber
+                    v-model="formData.pageSize"
+                    :min="10"
+                    :max="500"
+                    :step="10"
+                    controls-position="right"
+                    class="w-full"
+                    placeholder="默认 50"
+                    @change="
+                      (val: number | undefined) =>
+                        updateProps('pageSize', val)
+                    "
+                  />
+                  <div class="text-muted-foreground mt-1 text-xs">
+                    仅前端翻页，不减少取回的数据量
+                  </div>
+                </ElFormItem>
+
                 <ElDivider content-position="left">
                   {{
                     $t('dashboard-design.attribute.widget.table.customization')
@@ -4644,20 +4715,16 @@ const updateStaticDataJson = (jsonStr: string) => {
                 <template v-if="activeWidget.type === 'data-table'">
                   <ElDivider content-position="left">列配置（中文表头）</ElDivider>
                   <ElInput
+                    v-model="dsColumnsJson"
                     type="textarea"
                     :rows="10"
-                    :model-value="JSON.stringify(formData.columns || [], null, 2)"
                     :placeholder="
                       '每行一列的 JSON 数组：prop 为数据源返回字段名，label 为中文表头，例如 [{prop:\'unit_no\',label:\'单元号\',width:100}]'
                     "
                     class="font-mono text-xs"
-                    @change="
-                      (val: string) => {
-                        try {
-                          updateProps('columns', JSON.parse(val));
-                        } catch {}
-                      }
-                    "
+                    @focus="dsColumnsJsonFocused = true"
+                    @blur="dsColumnsJsonFocused = false"
+                    @change="commitDsColumnsJson"
                   />
                   <div
                     class="text-muted-foreground mt-2 rounded bg-gray-50 p-2 text-xs dark:bg-gray-800"
@@ -5452,24 +5519,18 @@ const updateStaticDataJson = (jsonStr: string) => {
                         }}
                       </ElDivider>
                       <ElInput
+                        v-model="staticColumnsJson"
                         type="textarea"
                         :rows="5"
-                        :model-value="
-                          JSON.stringify(formData.columns || [], null, 2)
-                        "
                         :placeholder="
                           $t(
                             'dashboard-design.attribute.widget.table.columnConfigJson',
                           )
                         "
                         class="font-mono text-xs"
-                        @change="
-                          (val: string) => {
-                            try {
-                              updateProps('columns', JSON.parse(val));
-                            } catch {}
-                          }
-                        "
+                        @focus="staticColumnsJsonFocused = true"
+                        @blur="staticColumnsJsonFocused = false"
+                        @change="commitStaticColumnsJson"
                       />
                       <ElDivider content-position="left">
                         {{

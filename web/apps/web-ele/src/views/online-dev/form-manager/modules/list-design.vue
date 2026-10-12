@@ -1449,6 +1449,8 @@ function isNoSortFilterComponent(componentType: string): boolean {
     'editor',
     'file-selector',
     'file-upload',
+    // 图片压缩上传与 image-selector / image-upload 同口径：设计器里不给它配排序/过滤（§068）
+    'image-compress-upload',
     'image-selector',
     'image-upload',
     'rich-text',
@@ -1456,9 +1458,17 @@ function isNoSortFilterComponent(componentType: string): boolean {
   ].includes(componentType);
 }
 
-/** 图片选择器、手写签名等以文件 ID 存储、列表自动渲染缩略图的组件 */
+/**
+ * 图片选择器、手写签名等以文件 ID 存储、列表自动渲染缩略图的组件。
+ *
+ * ⚠️ `image-compress-upload`（图片压缩上传）语义相同（值为文件 ID / 多值字段是 JSON 数组字符串），
+ * 必须与运行时那份同名白名单（`FormDataList.isFileImageComponent`）保持一致 ——
+ * 否则设计器把它当文本列显示，运行时却渲染缩略图。见 `本地修改记录.md` §068。
+ */
 function isFileImageComponent(componentType?: string): boolean {
-  return ['image-selector', 'signature-pad'].includes(componentType || '');
+  return ['image-compress-upload', 'image-selector', 'signature-pad'].includes(
+    componentType || '',
+  );
 }
 
 // 判断是否为需要弹窗选择器过滤的组件类型

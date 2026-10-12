@@ -8,11 +8,12 @@ import asyncio
 import json
 import logging
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -121,6 +122,8 @@ class FormDataService:
         self._form_code = form_meta.code
         self._form_config = form_meta.form_config or {}
         self._list_config = form_meta.list_config or {}
+        # 子表字段类型/标签缓存（导出图片时识别子表图片列用，§071）
+        self._sub_field_map_cache: Dict[str, Dict[str, Dict[str, str]]] = {}
     
     async def _resolve_schema(self, db: AsyncSession, schema: str) -> Optional[str]:
         """
@@ -3266,13 +3269,21 @@ class FormDataService:
                     id_to_value = {str(row["id"]): row["val"] for row in rows}
 
                 if id_to_value:
+                    # 仅当目标字段**尚未有值**时才回填。
+                    #
+                    # 这里的反查只按「源字段值」全局匹配（如 WHERE weld_joint_no IN ('10Z1')），
+                    # 当同一编码在关联表里存在多条（不同管线都有 10Z1）时，id_to_value 会互相
+                    # 覆盖、命中哪一条不确定。而前端的选择器已按表单的「弹窗过滤条件」解析过一遍，
+                    # 值是可信的——若在此覆盖，会把前端已解析正确的值改成别的记录的。
                     if isinstance(source_value, list):
-                        vals = [id_to_value.get(str(v), "") for v in source_value if v]
-                        data[target_field] = ", ".join(str(v) for v in vals if v)
+                        if not data.get(target_field):
+                            vals = [id_to_value.get(str(v), "") for v in source_value if v]
+                            data[target_field] = ", ".join(str(v) for v in vals if v)
                     else:
-                        resolved = id_to_value.get(str(source_value), "")
-                        if resolved:
-                            data[target_field] = resolved
+                        if not data.get(target_field):
+                            resolved = id_to_value.get(str(source_value), "")
+                            if resolved:
+                                data[target_field] = resolved
 
                 logger.debug(f"填充非虚拟关联字段 {target_field}: source={source_field}, value={data.get(target_field)}")
 
@@ -4091,6 +4102,214 @@ class FormDataService:
 
     # ============ 导入导出 ============
 
+    # ==================== 图片字段导出辅助（§071） ====================
+
+    # 以「文件 ID」存图的组件类型（与前端 FormDataList / list-design / PreviewItem 同一份名单口径）
+    IMAGE_COMPONENT_TYPES = ('image-compress-upload', 'image-selector', 'signature-pad')
+    # 图片总量到顶后，单元格里写的占位文字
+    IMAGE_OVER_LIMIT_TEXT = '（图片超出导出上限，未导出）'
+    # 文件记录查不到 / 读不出字节时，单元格里写的占位文字
+    IMAGE_MISSING_TEXT = '（图片文件不存在，未导出）'
+    # 导出图片时每批查询的行数：切卷粒度 = 一批，批次小一点让卷大小更贴近阈值
+    IMAGE_EXPORT_BATCH_SIZE = 200
+    # 图片文件夹名取的列：该行记录的**主键 UUID**（所有表单同一套规则，不依赖业务字段，
+    # 所以任何表单、子表都自动适用）。例：'图片/3FRbbQk24SkAAObOJWNig/点口照片'
+    # 可读性没有，但单元格里是**超链接**，点一下直接打开那个文件夹（§073 v2）。
+    IMAGE_ROW_DIR_FIELD = 'id'
+
+    @staticmethod
+    def _parse_file_ids(value: Any) -> List[str]:
+        """
+        宽容解析「以文件 ID 存值」的多值字段。
+
+        平台上同一列的库内形态是**混的**（实测 weld_record_item.tack_photo 两种都有）：
+          - 裸单值：      '6W_uacw_lf2iZJ80YAcdX'
+          - JSON 数组串： '["FBUkmk3wu2mQOS8L5PAN_", "07GhnuKlBM2H5c1RitUAj"]'
+          - 真实数组：    ['a', 'b']（序列化层已解析）
+          - 空：          None / '' / '[]'
+        前端同口径实现见 `components/zq-form/shared/parseListLikeValue.ts`。
+        """
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple, set)):
+            raw_items = list(value)
+        else:
+            text = str(value).strip()
+            if not text or text in ('[]', '{}', 'null', 'None'):
+                return []
+            # 去掉可能的 JSON 数组外壳后按逗号切；刻意不做 json.loads，
+            # 避免半截 / 非法 JSON 直接抛错（导出不该被一条脏数据打断）
+            if text.startswith('[') and text.endswith(']'):
+                text = text[1:-1]
+            raw_items = text.split(',')
+        ids: List[str] = []
+        for raw in raw_items:
+            item = str(raw).strip().strip('"').strip("'").strip()
+            if item and item not in ids:
+                ids.append(item)
+        return ids
+
+    @staticmethod
+    def _sanitize_path_part(name: Any, fallback: str = '未命名') -> str:
+        """文件夹/文件名里不能出现的字符换成下划线（Windows 解压友好）。"""
+        text = str(name or '').strip() or fallback
+        for ch in '\\/:*?"<>|':
+            text = text.replace(ch, '_')
+        return text.strip().strip('.') or fallback
+
+    @classmethod
+    def _row_dir_name(cls, row: Dict[str, Any], fallback_no: int) -> str:
+        """
+        图片文件夹名 = 该行记录的**主键 UUID**（`id` 列）。
+
+        不读任何业务字段 —— 所以任何表单、子表都是同一套规则，换表单不用重新配。
+        取不到 `id` 时回落到**卷内行号**（正常不会发生，纯粹是兜底）。
+        """
+        value = row.get(cls.IMAGE_ROW_DIR_FIELD)
+        text = str(value).strip() if value not in (None, '') else ''
+        return cls._sanitize_path_part(text, fallback=str(fallback_no))
+
+    @staticmethod
+    def _flatten_list_like(value: Any) -> Any:
+        """
+        【§074】多值字段在库里存的是 **JSON 数组字符串**（例：焊工号 `["SFPW60855"]`，
+        这是平台对多选下拉的统一存法），原样写进 Excel 会把方括号和引号一起带进去。
+
+        归一规则：
+        - 真数组/元组 → 用**英文逗号**连接（空数组 → 空串）
+        - 形如 `[...]` 的字符串 → 尝试 `json.loads`，确实是数组才连接；不是就当普通字符串
+        - 字典 → 仍走 `str()`（和改动前一致）；其余（数字/普通字符串/None）→ 原样返回
+        """
+        if isinstance(value, (list, tuple)):
+            return ','.join(str(v) for v in value if v not in (None, ''))
+        if isinstance(value, dict):
+            return str(value)
+        if isinstance(value, str):
+            text = value.strip()
+            if text.startswith('[') and text.endswith(']'):
+                try:
+                    parsed = json.loads(text)
+                except (TypeError, ValueError):
+                    return value
+                if isinstance(parsed, list):
+                    return ','.join(str(v) for v in parsed if v not in (None, ''))
+            return value
+        return value
+
+    def _is_image_column(self, col: Dict[str, Any]) -> bool:
+        """列表列配置是否图片列（列表设计器写的是 originalComponent，见 §066/§068）。"""
+        comp = col.get('originalComponent') or col.get('componentType') or col.get('component') or ''
+        return str(comp) in self.IMAGE_COMPONENT_TYPES
+
+    def _build_field_type_map(self, form_config: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+        """从某个表单的 form_config 里递归抓 {字段名: {label, type}}（纯内存，无查询）。"""
+        result: Dict[str, Dict[str, str]] = {}
+
+        def walk(items: Any) -> None:
+            if not isinstance(items, list):
+                return
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                field = item.get('field')
+                if field:
+                    result[str(field)] = {
+                        'label': str(item.get('label') or field),
+                        'type': str(item.get('type') or ''),
+                    }
+                for key in ('children', 'items', 'columns'):
+                    child = item.get(key)
+                    if child:
+                        walk(child)
+
+        walk((form_config or {}).get('items'))
+        return result
+
+    async def _load_sub_field_type_map(
+            self, db: AsyncSession, table_name: str
+    ) -> Dict[str, Dict[str, str]]:
+        """
+        子表字段的类型/标签：看子表**自身**是否也注册成了表单（如 weld_record_item），
+        是则用它的 form_config（最可靠）。识别不出来就返回空 —— 空即「不动子表图片列」。
+        """
+        if not table_name:
+            return {}
+        cached = self._sub_field_map_cache.get(table_name)
+        if cached is not None:
+            return cached
+        mapping: Dict[str, Dict[str, str]] = {}
+        try:
+            row = (await db.execute(
+                select(FormMeta).where(FormMeta.main_table == table_name).limit(1)
+            )).scalars().first()
+            if row is not None:
+                mapping = self._build_field_type_map(row.form_config or {})
+        except Exception as e:
+            logger.warning(f"子表字段类型识别失败（{table_name}）：{e}")
+        self._sub_field_map_cache[table_name] = mapping
+        return mapping
+
+    async def _load_file_info_map(
+            self, db: AsyncSession, file_ids: List[str]
+    ) -> Dict[str, Dict[str, Any]]:
+        """批量取文件信息（名称/存储路径/存储类型），避免逐条查库。"""
+        if not file_ids:
+            return {}
+        from core.file_manager.model import FileManager
+        info: Dict[str, Dict[str, Any]] = {}
+        chunk = 500
+        for start in range(0, len(file_ids), chunk):
+            part = file_ids[start:start + chunk]
+            rows = (await db.execute(
+                select(
+                    FileManager.id,
+                    FileManager.name,
+                    FileManager.storage_path,
+                    FileManager.storage_type,
+                ).where(FileManager.id.in_(part))
+            )).all()
+            for row in rows:
+                info[str(row[0])] = {
+                    'name': row[1] or '',
+                    'storage_path': row[2] or '',
+                    'storage_type': (row[3] or 'local'),
+                }
+        return info
+
+    def _read_image_bytes(self, file_info: Optional[Dict[str, Any]]) -> Optional[bytes]:
+        """本地存储直接读盘（快）；其它存储类型返回 None，由调用方回退到文件服务。"""
+        if not file_info:
+            return None
+        if str(file_info.get('storage_type') or 'local').lower() != 'local':
+            return None
+        path = file_info.get('storage_path') or ''
+        if not path:
+            return None
+        try:
+            from core.file_manager.storage_backends import get_storage_backend
+            stream = get_storage_backend().get_file_stream(path)
+            if stream is None:
+                return None
+            with stream:
+                return stream.read()
+        except Exception as e:
+            logger.warning(f"读取本地图片失败（{path}）：{e}")
+            return None
+
+    async def _read_image_bytes_any(
+            self, db: AsyncSession, file_id: str, file_info: Optional[Dict[str, Any]]
+    ) -> Optional[bytes]:
+        """取文件字节：先试本地读盘，失败/非本地再走文件服务（MinIO 等）。"""
+        data = self._read_image_bytes(file_info)
+        if data is not None:
+            return data
+        try:
+            from core.file_manager.service import FileManagerService
+            return await FileManagerService.get_file_content(db, file_id)
+        except Exception as e:
+            logger.warning(f"读取文件内容失败（{file_id}）：{e}")
+            return None
+
     async def export_to_excel_streaming(
             self,
             db: AsyncSession,
@@ -4102,8 +4321,14 @@ class FormDataService:
             sort_list: List[Dict[str, str]] = None,
             search: str = None,
             search_fields: List[str] = None,
-            on_progress: Any = None
-    ) -> BytesIO:
+            on_progress: Any = None,
+            include_images: bool = False,
+            images_per_volume: int = 500,
+            bytes_per_volume: int = 300 * 1024 * 1024,
+            max_images: int = 20000,
+            max_total_bytes: int = 3 * 1024 * 1024 * 1024,
+            on_volume: Optional[Callable[[int, BytesIO], Any]] = None
+    ) -> Optional[BytesIO]:
         """
         流式导出数据到 Excel（分批查询，避免内存溢出）
         
@@ -4120,11 +4345,23 @@ class FormDataService:
             on_progress: 进度回调函数 async fn(processed, total)，可选
         
         Returns:
-            Excel 文件的 BytesIO 对象
+            不导图片（include_images=False）→ Excel 文件的 BytesIO（原行为不变）；
+            导图片（include_images=True）→ 返回 None，各卷 zip 通过 `on_volume(卷号, BytesIO)`
+            回调**逐卷交付**（不把多卷攒在内存里）。卷内 = 一份 Excel + 该卷行的图片文件夹，自洽可单独打开。
+
+        Args（图片相关，§071）:
+            include_images: 是否导出图片文件。False = 图片列整列不出现在 Excel 里；
+                True = 图片单元格写「图片文件夹相对路径」，图片打进 zip
+            images_per_volume / bytes_per_volume: 单卷上限（张数 / 字节），先到先切卷
+            max_images / max_total_bytes: 整次导出上限，到顶后剩余图片格写占位文字
+            on_volume: 必需（include_images=True 时），async fn(卷号, BytesIO)
         """
+        # 导图必须逐卷交付（否则多卷数据会全攒在内存里），没给回调就是调用方写错了
+        if include_images and on_volume is None:
+            raise ValueError("include_images=True 时必须提供 on_volume 回调（逐卷交付 zip）")
+
         wb = Workbook()
         ws = wb.active
-        ws.title = "主表数据"
 
         # 从列表配置中获取列定义
         list_config = self._list_config
@@ -4138,6 +4375,22 @@ class FormDataService:
             for field in selected_fields:
                 if field not in existing_fields:
                     columns.append({"field": field, "label": field.upper()})
+
+        # 【§071】图片列处理：
+        #   不导图片 → 图片列整列去掉（表头、单元格都不出现；顺带消掉了以前落进来的那串原始文件 ID）；
+        #   导图片   → 保留图片列，单元格改写「图片文件夹相对路径」，图片本身打进 zip
+        if columns:
+            if not include_images:
+                columns = [col for col in columns if not self._is_image_column(col)]
+            image_column_fields = {
+                col.get("field") for col in columns if self._is_image_column(col)
+            }
+        else:
+            image_column_fields: Set[str] = set()
+
+        # 导图时把批次调小：切卷粒度 = 一批，批次小才能让卷大小贴近阈值（见 §071 说明）
+        if include_images:
+            batch_size = min(batch_size, self.IMAGE_EXPORT_BATCH_SIZE)
 
         if columns:
             headers = [col.get("field") for col in columns]
@@ -4186,20 +4439,156 @@ class FormDataService:
             bottom=Side(style='thin', color='D0D0D0')
         )
 
-        # 写入表头
-        ws.append(column_labels)
-        for col_idx, cell in enumerate(ws[1], 1):
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.alignment = header_alignment
-            cell.border = thin_border
-            column_letter = cell.column_letter
-            header_length = len(str(cell.value))
-            ws.column_dimensions[column_letter].width = max(12, header_length + 4)
+        column_label_map: Dict[str, str] = dict(zip(headers, column_labels))
+
+        def _write_header(target_ws) -> None:
+            """写表头 + 表头样式（每一卷的表都要写一遍）。"""
+            target_ws.append(column_labels)
+            for cell in target_ws[1]:
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = header_alignment
+                cell.border = thin_border
+                header_length = len(str(cell.value))
+                target_ws.column_dimensions[cell.column_letter].width = max(12, header_length + 4)
+
+        def _new_workbook():
+            """开一卷新表（表头已写好），返回 (wb, ws)。"""
+            new_wb = Workbook()
+            new_ws = new_wb.active
+            new_ws.title = "主表数据"
+            _write_header(new_ws)
+            return new_wb, new_ws
+
+        # 【§073 v2】图片单元格的超链接样式（蓝字下划线，和普通数据格区分开）
+        link_font = Font(name='微软雅黑', size=11, color='0563C1', underline='single')
+
+        def _apply_links(target_ws, links: Dict[int, str], row_idx: int) -> None:
+            """
+            把刚写进去的图片单元格变成**超链接**：
+
+            目标就是那个图片文件夹的相对路径（相对 xlsx 所在的解压目录），
+            解压 zip 后点一下直接打开文件夹，不用顺着目录树一层层点。
+            """
+            for col_idx, target in links.items():
+                cell = target_ws.cell(row=row_idx, column=col_idx + 1)
+                cell.hyperlink = target
+                cell.font = link_font
+
+        wb, ws = _new_workbook()
 
         # 子表 sheet 初始化（延迟到第一批有数据时创建表头）
         sub_sheets: Dict[str, Any] = {}
         sub_headers_map: Dict[str, List[str]] = {}
+
+        # ── 图片导出（§071）状态 ──
+        export_name = f"{getattr(self.form_meta, 'name', None) or self._form_code}_导出"
+        vol_no = 0                             # 当前卷号（1 起）
+        vol_row_no = 0                         # 当前卷内主表行序号（标识字段取不到时当文件夹名兜底）
+        vol_sub_row_no: Dict[str, int] = {}    # 当前卷内各子表的行序号
+        vol_images = 0                         # 当前卷已收图片张数
+        vol_bytes = 0                          # 当前卷已收图片字节
+        total_images = 0
+        total_image_bytes = 0
+        images_stopped = False                 # 达到整次导出上限后置位，后续图片格写占位文字
+        vol_zip: Optional[zipfile.ZipFile] = None
+        vol_buf: Optional[BytesIO] = None
+        sub_image_fields: Dict[str, Set[str]] = {}   # 子表 key → 图片列集合
+        sub_label_map: Dict[str, Dict[str, str]] = {}  # 子表 key → {字段: 标签}
+
+        def _ensure_volume() -> None:
+            """按需开一卷（zip 用 STORED：图片本来就是压缩格式，省 CPU）。"""
+            nonlocal vol_no, vol_zip, vol_buf
+            if not include_images or vol_zip is not None:
+                return
+            if vol_no == 0:
+                vol_no = 1
+            vol_buf = BytesIO()
+            vol_zip = zipfile.ZipFile(vol_buf, 'w', zipfile.ZIP_STORED)
+
+        async def _roll_volume() -> None:
+            """封当前卷：Excel 写进 zip → 交给 on_volume 交付 → 重置卷状态并开新表。"""
+            nonlocal wb, ws, sub_sheets, sub_headers_map
+            nonlocal vol_no, vol_row_no, vol_sub_row_no, vol_images, vol_bytes
+            nonlocal vol_zip, vol_buf
+            if not include_images or vol_zip is None:
+                return
+            wb.freeze_panes = 'A2'
+            for ws_sub in sub_sheets.values():
+                ws_sub.freeze_panes = 'A2'
+            xlsx_buf = BytesIO()
+            wb.save(xlsx_buf)
+            vol_zip.writestr(f"{export_name}_第{vol_no}卷.xlsx", xlsx_buf.getvalue())
+            vol_zip.close()
+            vol_buf.seek(0)
+            if on_volume is not None:
+                await on_volume(vol_no, vol_buf)
+            vol_no += 1
+            vol_row_no = 0
+            vol_sub_row_no = {}
+            vol_images = 0
+            vol_bytes = 0
+            vol_zip = None
+            vol_buf = None
+            wb, ws = _new_workbook()
+            sub_sheets = {}
+            sub_headers_map = {}
+
+        async def _image_cell_text(
+                raw_value: Any,
+                folder_parts: List[str],
+                file_info_map: Dict[str, Dict[str, Any]]
+        ) -> str:
+            """
+            把一个图片单元格变成「图片文件的文件夹相对路径」文本，并把图片写进当前卷的 zip。
+            folder_parts 例 ['图片', '3FRbbQk24SkAAObOJWNig', '点口照片']
+            → 单元格写 '图片/3FRbbQk24SkAAObOJWNig/点口照片'（同卷内可点进去找图）。
+            """
+            nonlocal vol_images, vol_bytes, total_images, total_image_bytes, images_stopped
+            ids = self._parse_file_ids(raw_value)
+            if not ids:
+                return ''
+            if images_stopped or total_images >= max_images or total_image_bytes >= max_total_bytes:
+                images_stopped = True
+                return self.IMAGE_OVER_LIMIT_TEXT
+            _ensure_volume()
+            if vol_zip is None:
+                return self.IMAGE_MISSING_TEXT
+            folder_rel = '/'.join(folder_parts)
+            used_names: Set[str] = set()
+            written = 0
+            for fid in ids:
+                if total_images >= max_images or total_image_bytes >= max_total_bytes:
+                    images_stopped = True
+                    break
+                data = await self._read_image_bytes_any(db, fid, file_info_map.get(fid))
+                if not data:
+                    continue
+                info = file_info_map.get(fid) or {}
+                raw_name = self._sanitize_path_part(info.get('name') or fid, fallback=fid)
+                stem, dot, ext = raw_name.rpartition('.')
+                if not dot:
+                    stem, ext = raw_name, ''
+                name = raw_name
+                seq = 2
+                while name.lower() in used_names:      # 同一格里重名文件依次加序号
+                    name = f"{stem}_{seq}{dot}{ext}" if dot else f"{stem}_{seq}"
+                    seq += 1
+                used_names.add(name.lower())
+                zinfo = zipfile.ZipInfo(
+                    f"{folder_rel}/{name}",
+                    date_time=datetime.now(APP_TIMEZONE).timetuple()[:6]
+                )
+                zinfo.compress_type = zipfile.ZIP_STORED
+                vol_zip.writestr(zinfo, data)
+                written += 1
+                vol_images += 1
+                vol_bytes += len(data)
+                total_images += 1
+                total_image_bytes += len(data)
+            if written == 0:
+                return self.IMAGE_MISSING_TEXT
+            return folder_rel
 
         # 分批查询并写入数据（主表 + 子表同步处理）
         page = 1
@@ -4219,20 +4608,52 @@ class FormDataService:
             if page == 1 and total_count == 0:
                 total_count = min(result.get("total", 0), MAX_IMPORT_EXPORT_ROWS)
 
+            # 【§071】导图时先把本批「图片列的文件 ID」收集齐，一次批量查文件信息（避免逐格查库）
+            batch_file_info: Dict[str, Dict[str, Any]] = {}
+            if include_images and image_column_fields:
+                pending_img_ids: List[str] = []
+                for item in items:
+                    for header in headers:
+                        if header in image_column_fields:
+                            pending_img_ids.extend(self._parse_file_ids(item.get(header)))
+                if pending_img_ids:
+                    batch_file_info = await self._load_file_info_map(
+                        db, list(dict.fromkeys(pending_img_ids))
+                    )
+
             batch_ids = []
             for item in items:
-                row = []
-                for header in headers:
+                # 【§073 v2】图片文件夹名 = 该行记录的主键 UUID（所有表单/子表同一套规则）。
+                # 一行可能有多个图片列，它们共用同一个文件夹 → 一行只定名一次
+                row_dir = self._row_dir_name(item, vol_row_no + 1) if include_images else ''
+                row: List[Any] = []
+                row_links: Dict[int, str] = {}
+                for col_idx, header in enumerate(headers):
+                    if include_images and header in image_column_fields:
+                        # 图片单元格：写「图片文件夹相对路径」+ 超链接，图片打进当前卷的 zip
+                        text = await _image_cell_text(
+                            item.get(header),
+                            ['图片', row_dir, self._sanitize_path_part(
+                                column_label_map.get(header) or header)],
+                            batch_file_info
+                        )
+                        row.append(text)
+                        if text and not text.startswith('（'):
+                            row_links[col_idx] = text
+                        continue
                     display_field = display_fields.get(header)
                     if display_field and display_field in item:
                         value = item.get(display_field, "")
                     else:
                         value = item.get(header, "")
-                    if isinstance(value, (list, dict)):
-                        value = str(value)
+                    # 【§074】多值字段（多选下拉等）库里是 JSON 数组字符串，写格子前归一
+                    value = self._flatten_list_like(value)
                     row.append(value)
                 ws.append(row)
+                if row_links:
+                    _apply_links(ws, row_links, ws.max_row)
                 total_rows += 1
+                vol_row_no += 1
                 if include_sub_tables and item.get("id"):
                     batch_ids.append(item.get("id"))
 
@@ -4268,14 +4689,63 @@ class FormDataService:
                         ws_sub = sub_sheets[sub_key]
                         sub_hdrs = sub_headers_map[sub_key]
 
+                    # 【§071】子表图片列：类型取自「子表自身也是个表单」的 form_config；
+                    # 识别不出来（空集）就整列不动，保持原样写原始值，绝不乱改
+                    if include_images and sub_key not in sub_image_fields:
+                        sub_type_map = await self._load_sub_field_type_map(db, sub_table.table_name)
+                        sub_image_fields[sub_key] = {
+                            k for k, meta in sub_type_map.items()
+                            if str(meta.get('type') or '') in self.IMAGE_COMPONENT_TYPES
+                        }
+                        sub_label_map[sub_key] = {
+                            k: (meta.get('label') or k) for k, meta in sub_type_map.items()
+                        }
+                    sub_img_fields = sub_image_fields.get(sub_key) or set()
+                    sub_file_info: Dict[str, Dict[str, Any]] = {}
+                    if include_images and sub_img_fields:
+                        pending_sub_ids: List[str] = []
+                        for sub_item in sub_items:
+                            for h in sub_img_fields:
+                                pending_sub_ids.extend(self._parse_file_ids(sub_item.get(h)))
+                        if pending_sub_ids:
+                            sub_file_info = await self._load_file_info_map(
+                                db, list(dict.fromkeys(pending_sub_ids))
+                            )
+                    if sub_key not in vol_sub_row_no:
+                        vol_sub_row_no[sub_key] = 0
+
                     for sub_item in sub_items:
+                        vol_sub_row_no[sub_key] += 1
+                        # 【§073 v2】子表行同样用**该子表行自己的 UUID** 当文件夹名
+                        sub_row_dir = (self._row_dir_name(sub_item, vol_sub_row_no[sub_key])
+                                       if include_images else '')
                         row = [sub_item.get(sub_table.foreign_key, "")]
-                        for h in sub_hdrs[1:]:
+                        sub_links: Dict[int, str] = {}
+                        for col_idx, h in enumerate(sub_hdrs[1:]):
+                            if include_images and h in sub_img_fields:
+                                text = await _image_cell_text(
+                                    sub_item.get(h),
+                                    ['图片', f'子表-{self._sanitize_path_part(sub_key)}',
+                                     sub_row_dir, self._sanitize_path_part(
+                                         (sub_label_map.get(sub_key) or {}).get(h) or h)],
+                                    sub_file_info
+                                )
+                                row.append(text)
+                                if text and not text.startswith('（'):
+                                    # 子表首列是「主表ID」，所以列下标要 +1
+                                    sub_links[col_idx + 1] = text
+                                continue
                             value = sub_item.get(h, "")
-                            if isinstance(value, (list, dict)):
-                                value = str(value)
+                            # 【§074】子表同样：多值字段库里是 JSON 数组字符串，写格子前归一
+                            value = self._flatten_list_like(value)
                             row.append(value)
                         ws_sub.append(row)
+                        if sub_links:
+                            _apply_links(ws_sub, sub_links, ws_sub.max_row)
+
+            # 【§071】到卷上限就在**批与批之间**切卷：保证一行的图片和它的子表行永远落在同一卷里
+            if include_images and (vol_images >= images_per_volume or vol_bytes >= bytes_per_volume):
+                await _roll_volume()
 
             if on_progress:
                 await on_progress(total_rows, total_count, "querying")
@@ -4289,6 +4759,20 @@ class FormDataService:
 
         if on_progress:
             await on_progress(total_rows, total_count, "generating")
+
+        if include_images:
+            # 收尾把最后一卷交出去。
+            # 注意：若最后一批正好触发了切卷，此时新卷是空的（没行没图），不能白出一个空卷 ——
+            # 只在「一卷都还没出过」或「当前卷确实有内容」时才收尾
+            if vol_no == 0 or vol_row_no > 0 or sub_sheets:
+                _ensure_volume()
+                await _roll_volume()
+            logger.info(
+                f"流式导出（含图片）完成: 共 {total_rows} 条数据 / {total_images} 张图片 / "
+                f"{max(vol_no - 1, 0)} 卷"
+                + ("（图片数量达到上限，后续未导出）" if images_stopped else "")
+            )
+            return None
 
         ws.freeze_panes = 'A2'
         for ws_sub in sub_sheets.values():

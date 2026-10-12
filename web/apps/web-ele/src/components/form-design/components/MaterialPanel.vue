@@ -585,6 +585,31 @@ const advancedComponents: any[] = [
     },
   },
   {
+    type: 'image-compress-upload',
+    label: $t('form-design.material.components.imageCompress'),
+    icon: markRaw(Picture),
+    props: {
+      // 故意不设 placeholder：留空才会用组件自带的三段式投放区提示
+      // 默认单选：要传多张必须在属性面板里显式打开「多选」
+      multiple: false,
+      limit: 9,
+      disabled: false,
+      compress: true,
+      quality: 0.8,
+      maxWidth: 1920,
+      maxHeight: 1920,
+      targetSize: 0,
+      fileMaxSize: 10,
+      outputType: 'auto',
+      autoUpload: true,
+      valueType: 'id',
+      listenPaste: true,
+      // 默认关：分辨率 / 压缩比 / 体积对比是调试压缩效果用的，常态显示会撑高卡片
+      showCompressInfo: false,
+      source: 'form',
+    },
+  },
+  {
     type: 'file-selector',
     label: $t('form-design.material.components.file'),
     icon: markRaw(Paperclip),

@@ -2,11 +2,19 @@
 import type { DashboardWidget } from '#/components/dashboard-design';
 
 import { computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 
 import { Grid, IconifyIcon } from '@vben/icons';
 
+import { useUserStore } from '@vben/stores';
+
+import { ElMessage } from 'element-plus';
+
 import { useAppContextStore } from '#/store/app-context';
+
+import { runWorkflowApi } from '#/api/ai-platform/ai-platform';
+
+import { useDashboardDesignStore } from '../../store/dashboardDesignStore';
 
 const props = defineProps<{
   widget: DashboardWidget;
@@ -53,20 +61,79 @@ const getItemBgStyle = (menu: any) => {
   return { backgroundColor: menu.bgColor };
 };
 
-// 点击菜单项
-const handleClick = (menu: any) => {
-  if (!menu || !menu.path) return;
+const store = useDashboardDesignStore();
+const route = useRoute();
+const userStore = useUserStore();
+
+// 从 URL 参数优先、全局筛选参数兜底取值的映射：{ 输出参数名: 取值键 }
+const resolveParams = (map: any) => {
+  const out: Record<string, any> = {};
+  if (!map || typeof map !== 'object') return out;
+  for (const [key, paramKey] of Object.entries(map)) {
+    const k = paramKey as string;
+    const raw = route.query[k] ?? store.globalParams[k];
+    const v = Array.isArray(raw) ? raw[0] : raw;
+    if (v !== undefined && v !== null && v !== '') out[key] = v;
+  }
+  return out;
+};
+
+// 跳转（外链或应用内路由）：菜单自带 path 时直接跳，工作流跑完也可按配置跳
+const navigateTo = (nav: any) => {
+  if (!nav?.path) return;
 
   // 外链
-  if (menu.path.startsWith('http://') || menu.path.startsWith('https://')) {
-    window.open(menu.path, '_blank');
+  if (nav.path.startsWith('http://') || nav.path.startsWith('https://')) {
+    window.open(nav.path, '_blank');
     return;
   }
 
   // 路由跳转（子应用模式下始终使用 /app/{code} 前缀）
   const code = appContextStore.appCode;
-  const targetPath = code ? `/app/${code}${menu.path}` : menu.path;
+  let targetPath = code ? `/app/${code}${nav.path}` : nav.path;
+  const query = resolveParams(nav.query);
+  const qs = new URLSearchParams(query as Record<string, string>).toString();
+  if (qs) targetPath += (targetPath.includes('?') ? '&' : '?') + qs;
   router.push(targetPath);
+};
+
+// 点击菜单项
+const handleClick = (menu: any) => {
+  if (!menu) return;
+
+  // 执行工作流
+  if (menu.actionType === 'workflow') {
+    const inputs = resolveParams(menu.inputs);
+    const uid = (userStore.userInfo as any)?.userId;
+    if (uid) inputs.creator_id = uid;
+    runWorkflowApi(menu.workflowId, inputs)
+      .then((res: any) => {
+        const out = res?.outputs || {};
+        const cnt =
+          out?.gen_result?.[0]?.generated_count ?? out?.gen_result_count ?? 0;
+        // 文案支持 {count} 占位，未配置时沿用默认（生成委托场景）
+        const tpl = (t: string) => t.replace('{count}', String(cnt));
+        if (cnt > 0) {
+          ElMessage.success(
+            tpl(menu.successText || '已生成 {count} 张委托单'),
+          );
+        } else {
+          ElMessage.warning(
+            menu.emptyText || '没有可生成的委托（当前筛选下无未委托批次）',
+          );
+        }
+        // 工作流成功后可按配置继续跳转（如「生成委托」→ 预委托结果页）
+        if (menu.thenNavigate) navigateTo(menu.thenNavigate);
+      })
+      .catch((e: any) => {
+        ElMessage.error(
+          `${menu.errorText || '生成失败'}：${e?.message || e}`,
+        );
+      });
+    return;
+  }
+
+  navigateTo(menu);
 };
 </script>
 

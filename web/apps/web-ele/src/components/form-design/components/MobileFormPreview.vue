@@ -402,7 +402,7 @@ function isLast(items: FormItemSchema[], idx: number) {
                     <span v-if="req(child)" class="mp-req">*</span><span class="mp-label">{{child.label}}</span>
                     <div class="mp-stepper"><div class="mp-stepper-btn">-</div><span class="mp-stepper-val">{{child.props?.min??0}}</span><div class="mp-stepper-btn">+</div></div>
                   </div>
-                  <div v-else-if="child.type==='image-selector'||child.type==='file-selector'" class="mp-cell mp-cell--col" :class="{'mp-row-last':ci===(group.item.children||[]).slice(0,4).length-1}">
+                  <div v-else-if="child.type==='image-selector'||child.type==='file-selector'||child.type==='image-compress-upload'" class="mp-cell mp-cell--col" :class="{'mp-row-last':ci===(group.item.children||[]).slice(0,4).length-1}">
                     <div class="mp-cell-lr"><span v-if="req(child)" class="mp-req">*</span><span class="mp-label">{{child.label}}</span></div>
                     <div class="mp-upload"><div class="mp-upload-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="1.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></div></div>
                   </div>
@@ -636,7 +636,9 @@ function isLast(items: FormItemSchema[], idx: number) {
           </div>
           <div
             v-else-if="
-              item.type === 'image-selector' || item.type === 'file-selector'
+              item.type === 'image-selector' ||
+              item.type === 'file-selector' ||
+              item.type === 'image-compress-upload'
             "
             class="mp-cell mp-cell--col"
             :class="{ 'mp-row-last': isLast(group.items, ii) }"

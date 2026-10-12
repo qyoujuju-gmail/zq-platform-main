@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>焊接抽检看板 · 页面预览 v4（行内抽口入口）</title>
+<style>
+  :root{
+    --primary:#409EFF; --warning:#E6A23C; --danger:#F56C6C;
+    --text:#303133; --text-2:#909399; --line:#EBEEF5;
+    --bg-page:#F5F7FA; --bg-card:#FFFFFF; --bg-stripe:#FAFBFC;
+    --radius:8px;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",
+      "PingFang SC",Roboto,Helvetica,Arial,sans-serif;
+    background:var(--bg-page); color:var(--text); font-size:13px; line-height:1.5;
+    -webkit-font-smoothing:antialiased;}
+  .page{max-width:1440px;margin:0 auto;padding:16px;}
+  .banner{background:#ecf5ff;border:1px solid #d9ecff;color:#409EFF;
+    border-radius:var(--radius);padding:8px 12px;font-size:12px;margin-bottom:8px;}
+
+  .appbar{display:flex;align-items:center;gap:20px;background:#fff;border:1px solid var(--line);
+    border-radius:var(--radius);padding:0 16px;height:48px;margin-bottom:8px;}
+  .appbar .brand{font-weight:600;color:var(--primary);font-size:14px;flex:none;}
+  .appbar nav{display:flex;align-items:center;gap:4px;flex:1;}
+  .appbar nav a{color:var(--text);text-decoration:none;font-size:14px;padding:4px 10px;border-radius:4px;cursor:pointer;}
+  .appbar nav a:hover{background:var(--bg-page);color:var(--primary);}
+  .appbar nav a.active{color:var(--primary);font-weight:600;background:#ecf5ff;}
+  .appbar .hint{font-size:12px;color:var(--text-2);flex:none;}
+
+  .kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px;}
+  .kpi{background:var(--bg-card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px;display:flex;align-items:flex-start;justify-content:space-between;transition:box-shadow .2s;}
+  .kpi:hover{box-shadow:0 4px 12px rgba(0,0,0,.08);}
+  .kpi-label{font-size:13px;color:var(--text-2);}
+  .kpi-value{font-size:24px;font-weight:700;margin-top:8px;}
+  .kpi-unit{font-size:13px;font-weight:400;color:var(--text-2);margin-left:4px;}
+  .kpi-icon{width:40px;height:40px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;}
+  .kpi-icon svg{width:20px;height:20px;}
+
+  .filter-row{background:var(--bg-card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:8px;align-items:center;}
+  .field{display:flex;align-items:center;gap:8px;}
+  .field>label{flex:none;width:64px;text-align:right;color:var(--text);font-size:13px;}
+  .ctrl{flex:1;height:32px;border:1px solid #DCDFE6;border-radius:4px;background:#fff;
+    padding:0 10px;font-size:13px;color:var(--text);outline:none;width:100%;}
+  .ctrl:focus{border-color:var(--primary);}
+  .ctrl::placeholder{color:#c0c4cc;}
+  .ms{position:relative;flex:1;}
+  .ms-btn{height:32px;border:1px solid #DCDFE6;border-radius:4px;background:#fff;display:flex;
+    align-items:center;justify-content:space-between;padding:0 10px;cursor:pointer;font-size:13px;user-select:none;}
+  .ms-btn:hover{border-color:#c0c4cc;}
+  .ms-btn .caret{color:#c0c4cc;font-size:10px;}
+  .ms-pop{position:absolute;top:36px;left:0;right:0;z-index:20;background:#fff;border:1px solid var(--line);
+    border-radius:4px;box-shadow:0 4px 12px rgba(0,0,0,.12);padding:4px;display:none;max-height:240px;overflow:auto;}
+  .ms.open .ms-pop{display:block;}
+  .ms-opt{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:4px;cursor:pointer;font-size:13px;}
+  .ms-opt:hover{background:var(--bg-page);}
+  .ms-opt input{accent-color:var(--primary);}
+  .ms-foot{border-top:1px solid var(--line);margin-top:4px;padding:6px 8px;text-align:right;}
+  .ms-foot button{border:none;background:none;color:var(--primary);cursor:pointer;font-size:12px;padding:2px 6px;}
+  select.ctrl{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><path d='M1 3l4 4 4-4' fill='none' stroke='%23c0c4cc' stroke-width='1.4'/></svg>");background-repeat:no-repeat;background-position:right 10px center;}
+
+  .main-row{display:grid;grid-template-columns:1fr 320px;gap:8px;align-items:start;}
+  .panel{background:var(--bg-card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;}
+  .panel-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);}
+  .panel-title{font-size:14px;font-weight:500;}
+  .panel-meta{font-size:12px;color:var(--text-2);}
+
+  .table-wrap{max-height:520px;overflow:auto;}
+  table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;white-space:nowrap;table-layout:fixed;min-width:1360px;}
+  thead th{position:sticky;top:0;z-index:2;background:var(--bg-page);color:var(--text);
+    font-weight:600;text-align:right;padding:8px 10px;border-bottom:1px solid var(--line);}
+  thead th.l{text-align:left;}
+  tbody td{padding:8px 10px;text-align:right;border-bottom:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;}
+  tbody td.l{text-align:left;}
+  tbody tr:nth-child(even){background:var(--bg-stripe);}
+  tbody tr:hover{background:var(--bg-page);}
+  tbody td.idx{color:var(--text-2);text-align:center;}
+  tfoot td{position:sticky;bottom:0;background:#F7F9FC;font-weight:600;padding:8px 10px;
+    text-align:right;border-top:2px solid var(--line);}
+  tfoot td.l{text-align:left;}
+  .num-gap-pos{color:var(--warning);font-weight:600;}
+  .num-gap-zero{color:var(--text-2);}
+  .num-danger{color:var(--danger);font-weight:600;}
+
+  /* 左侧冻结：序号(0) 单元号(48) 管线号(144) */
+  thead th:nth-child(-n+3), tbody td:nth-child(-n+3), tfoot td:nth-child(-n+3){position:sticky;z-index:3;}
+  thead th:nth-child(1),tbody td:nth-child(1),tfoot td:nth-child(1){left:0;}
+  thead th:nth-child(2),tbody td:nth-child(2),tfoot td:nth-child(2){left:48px;}
+  thead th:nth-child(3),tbody td:nth-child(3),tfoot td:nth-child(3){left:144px;box-shadow:2px 0 4px -2px rgba(0,0,0,.16);}
+  thead th:nth-child(-n+3){background:var(--bg-page);}
+  tbody td:nth-child(-n+3){background:var(--bg-card);}
+  tbody tr:nth-child(even) td:nth-child(-n+3){background:var(--bg-stripe);}
+  tbody tr:hover td:nth-child(-n+3){background:var(--bg-page);}
+  tfoot td:nth-child(-n+3){background:#F7F9FC;}
+
+  .btn-outline{height:24px;padding:0 10px;border:1px solid var(--primary);color:var(--primary);
+    background:#fff;border-radius:4px;font-size:12px;cursor:pointer;}
+  .btn-outline:hover{background:#ecf5ff;}
+
+  .rank-list{padding:8px;max-height:520px;overflow:auto;}
+  .rank-item{display:flex;align-items:center;gap:10px;padding:8px;border-radius:6px;}
+  .rank-item:hover{background:var(--bg-page);}
+  .rank-no{width:24px;height:24px;flex:none;border-radius:4px;font-size:12px;font-weight:600;
+    display:flex;align-items:center;justify-content:center;background:#ECEEF2;color:#606266;}
+  .rank-no.n1{background:#E6A23C;color:#fff;}
+  .rank-no.n2{background:#A8ABB2;color:#fff;}
+  .rank-no.n3{background:#C08A5B;color:#fff;}
+  .rank-name{flex:1;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .rank-val{font-size:13px;font-weight:600;color:var(--warning);}
+  .empty{padding:24px;text-align:center;color:var(--text-2);font-size:13px;}
+
+  .toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);background:rgba(0,0,0,.82);
+    color:#fff;padding:10px 16px;border-radius:6px;font-size:13px;opacity:0;transition:opacity .25s;
+    pointer-events:none;z-index:100;max-width:80vw;}
+  .toast.show{opacity:1;}
+  @media (max-width:980px){
+    .kpi-row{grid-template-columns:repeat(2,1fr);}
+    .filter-row{grid-template-columns:1fr;}
+    .main-row{grid-template-columns:1fr;}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="banner">页面预览 v4（示例数据）。<b>每行「抽口」按钮已加回</b>，点了会在<b>新标签页</b>打开「抽检作业」（看板不关、差额还留在眼前）。顶部菜单条是<b>备用入口</b>。可试：点某行「抽口」、管线号模糊搜、单元号多选（不勾=全部）、横向滚动看冻结。</div>
+
+  <div class="appbar">
+    <span class="brand">WeldManager</span>
+    <nav>
+      <a class="active" onclick="toast('当前页：焊接抽检看板')">焊接抽检看板</a>
+      <a onclick="openSample('')">抽检作业</a>
+      <a onclick="toast('其他菜单项…')">焊接记录</a>
+      <a onclick="toast('其他菜单项…')">基础数据</a>
+    </nav>
+    <span class="hint">↑ 菜单条为示意图；平台里是左侧导航</span>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi">
+      <div><div class="kpi-label">全厂总管线数</div><div class="kpi-value">1,826<span class="kpi-unit">根</span></div></div>
+      <div class="kpi-icon" style="background:rgba(64,158,255,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#409EFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      </div>
+    </div>
+    <div class="kpi">
+      <div><div class="kpi-label">总焊口数</div><div class="kpi-value">55,523<span class="kpi-unit">个</span></div></div>
+      <div class="kpi-icon" style="background:rgba(103,194,58,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#67C23A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      </div>
+    </div>
+    <div class="kpi">
+      <div><div class="kpi-label">全厂欠抽合计</div><div class="kpi-value">312<span class="kpi-unit">个</span></div></div>
+      <div class="kpi-icon" style="background:rgba(230,162,60,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#E6A23C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+      </div>
+    </div>
+    <div class="kpi">
+      <div><div class="kpi-label">固定口差额合计</div><div class="kpi-value">45<span class="kpi-unit">个</span></div></div>
+      <div class="kpi-icon" style="background:rgba(245,108,108,.12)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#F56C6C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="filter-row">
+    <div class="field"><label>管线号</label><input class="ctrl" id="fLine" placeholder="输入管线号搜索（支持模糊）"></div>
+    <div class="field"><label>单元号</label>
+      <div class="ms" id="msUnit">
+        <div class="ms-btn" id="msUnitBtn"><span id="msUnitText">全部</span><span class="caret">▼</span></div>
+        <div class="ms-pop" id="msUnitPop"></div>
+      </div>
+    </div>
+    <div class="field"><label>筛选条件</label>
+      <select class="ctrl" id="fGap">
+        <option value="0" selected>只看欠抽</option>
+        <option value="">全部管线</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="main-row">
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">管线抽检明细</span>
+        <span class="panel-meta" id="tableMeta">共 0 行</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <colgroup>
+            <col style="width:48px"><col style="width:96px"><col style="width:240px">
+            <col style="width:76px"><col style="width:84px"><col style="width:84px">
+            <col style="width:84px"><col style="width:84px"><col style="width:84px">
+            <col style="width:92px"><col style="width:104px"><col style="width:116px">
+            <col style="width:80px"><col style="width:92px"><col style="width:76px">
+          </colgroup>
+          <thead>
+            <tr>
+              <th style="text-align:center;">序号</th>
+              <th class="l">单元号</th>
+              <th class="l">管线号</th>
+              <th>检测比例</th>
+              <th>总焊口数</th>
+              <th>需委托数</th>
+              <th>已委托数</th>
+              <th>可委托数</th>
+              <th>剩余焊口</th>
+              <th>固定口需求</th>
+              <th>已委托固定口</th>
+              <th>最近活动日期</th>
+              <th>总差额</th>
+              <th>固定口差额</th>
+              <th style="text-align:center;">操作</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+          <tfoot id="tfoot"></tfoot>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><span class="panel-title">欠抽 TOP 10</span></div>
+      <div class="rank-list" id="rankList"></div>
+    </div>
+  </div>
+
+  <div class="banner" style="margin-top:12px;background:#fdf6ec;border-color:#faecd8;color:#E6A23C;">
+    <b>平台落地（需一次小改组件）：</b>「抽口」按钮要走平台表格组件的<b>一个可选开关</b>（约 20–30 行，纯新增，不开启时其它表格零变化）。示意图里按钮已就位，真做之前我会先跟你说清楚改哪、怎么兜底。
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const ROWS = [
+  {unit:'7011/09', line:'7011-10"-P-09101-A31AB1-N', ratio:'10%', total:61, need:7,  comm:4,  gap:3, avail:51, remain:6,  fneed:3,  fcomm:1, fgap:2, date:'2026-10-05'},
+  {unit:'7011/09', line:'7011-10"-P-09103-A31AB1-N', ratio:'10%', total:40, need:4,  comm:4,  gap:0, avail:36, remain:0,  fneed:2,  fcomm:2, fgap:0, date:'2026-10-04'},
+  {unit:'7011/18', line:'7011-12"-P-18112-A31AB1-N', ratio:'20%', total:88, need:18, comm:12, gap:6, avail:76, remain:12, fneed:8,  fcomm:3, fgap:5, date:'2026-10-03'},
+  {unit:'7011/18', line:'7011-12"-P-18115-A31AB1-N', ratio:'20%', total:52, need:11, comm:11, gap:0, avail:41, remain:0,  fneed:4,  fcomm:4, fgap:0, date:'2026-10-02'},
+  {unit:'7011/22', line:'7011-08"-P-22107-A31AB1-N', ratio:'15%', total:30, need:5,  comm:2,  gap:3, avail:28, remain:3,  fneed:2,  fcomm:1, fgap:1, date:'2026-10-01'},
+  {unit:'7011/09', line:'7011-10"-P-09188-A31AB1-N', ratio:'10%', total:75, need:8,  comm:1,  gap:7, avail:74, remain:7,  fneed:3,  fcomm:0, fgap:3, date:'2026-09-30'},
+  {unit:'7011/18', line:'7011-12"-P-18301-A31AB1-N', ratio:'20%', total:120,need:24, comm:20, gap:4, avail:100,remain:4,  fneed:10, fcomm:4, fgap:6, date:'2026-09-29'},
+  {unit:'7011/22', line:'7011-08"-P-22204-A31AB1-N', ratio:'15%', total:18, need:3,  comm:3,  gap:0, avail:15, remain:0,  fneed:1,  fcomm:1, fgap:0, date:'2026-09-28'},
+  {unit:'7011/09', line:'7011-10"-P-09203-A31AB1-N', ratio:'10%', total:44, need:5,  comm:5,  gap:0, avail:39, remain:0,  fneed:2,  fcomm:2, fgap:0, date:'2026-09-27'},
+  {unit:'7011/22', line:'7011-08"-P-22150-A31AB1-N', ratio:'15%', total:66, need:10, comm:6,  gap:4, avail:60, remain:4,  fneed:4,  fcomm:2, fgap:2, date:'2026-09-26'},
+  {unit:'7011/18', line:'7011-12"-P-18777-A31AB1-N', ratio:'20%', total:95, need:19, comm:19, gap:0, avail:76, remain:0,  fneed:8,  fcomm:8, fgap:0, date:'2026-09-25'},
+  {unit:'7011/09', line:'7011-10"-P-09320-A31AB1-N', ratio:'10%', total:25, need:3,  comm:0,  gap:3, avail:25, remain:3,  fneed:1,  fcomm:0, fgap:1, date:'2026-09-24'},
+];
+
+const units = [...new Set(ROWS.map(r => r.unit))];
+const selectedUnits = new Set();
+
+const msUnit = document.getElementById('msUnit');
+const msUnitBtn = document.getElementById('msUnitBtn');
+const msUnitPop = document.getElementById('msUnitPop');
+const msUnitText = document.getElementById('msUnitText');
+msUnitPop.innerHTML = units.map(u =>
+  `<label class="ms-opt"><input type="checkbox" value="${u}"> ${u}</label>`).join('')
+  + `<div class="ms-foot"><button id="msClear">清空(=全部)</button></div>`;
+
+msUnitBtn.addEventListener('click', e => { e.stopPropagation(); msUnit.classList.toggle('open'); });
+document.addEventListener('click', () => msUnit.classList.remove('open'));
+msUnitPop.addEventListener('click', e => e.stopPropagation());
+msUnitPop.querySelectorAll('input[type=checkbox]').forEach(cb => {
+  cb.addEventListener('change', () => {
+    cb.checked ? selectedUnits.add(cb.value) : selectedUnits.delete(cb.value);
+    updateUnitText(); render();
+  });
+});
+document.getElementById('msClear').addEventListener('click', () => {
+  selectedUnits.clear();
+  msUnitPop.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = false);
+  updateUnitText(); render();
+});
+function updateUnitText(){ msUnitText.textContent = selectedUnits.size === 0 ? '全部' : [...selectedUnits].join('、'); }
+
+document.getElementById('fLine').addEventListener('input', render);
+document.getElementById('fGap').addEventListener('change', render);
+
+let toastTimer = null;
+function toast(msg){
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+function openSample(line, unit){
+  if (line){
+    toast(`新标签页打开「抽检作业」，带入：${unit} · ${line}`);
+  } else {
+    toast('「抽检作业」→ 打开抽检批次表单（需手动选线）');
+  }
+}
+
+function filtered(){
+  const line = document.getElementById('fLine').value.trim();
+  const gapOnly = document.getElementById('fGap').value === '0';
+  return ROWS.filter(r => {
+    if (selectedUnits.size > 0 && !selectedUnits.has(r.unit)) return false;
+    if (line && !r.line.includes(line)) return false;
+    if (gapOnly && !(r.gap > 0)) return false;
+    return true;
+  });
+}
+
+function render(){
+  const data = filtered();
+  const tbody = document.getElementById('tbody');
+  const tfoot = document.getElementById('tfoot');
+
+  if (data.length === 0){
+    tbody.innerHTML = `<tr><td colspan="15" class="empty">没有符合条件的管线</td></tr>`;
+    tfoot.innerHTML = '';
+  } else {
+    tbody.innerHTML = data.map((r, i) => `
+      <tr>
+        <td class="idx">${i + 1}</td>
+        <td class="l" title="${r.unit}">${r.unit}</td>
+        <td class="l" title="${r.line}">${r.line}</td>
+        <td>${r.ratio}</td>
+        <td>${r.total}</td>
+        <td>${r.need}</td>
+        <td>${r.comm}</td>
+        <td>${r.avail}</td>
+        <td>${r.remain}</td>
+        <td>${r.fneed}</td>
+        <td>${r.fcomm}</td>
+        <td>${r.date}</td>
+        <td class="${r.gap > 0 ? 'num-gap-pos' : 'num-gap-zero'}">${r.gap}</td>
+        <td class="${r.fgap > 0 ? 'num-danger' : 'num-gap-zero'}">${r.fgap}</td>
+        <td style="text-align:center"><button class="btn-outline" onclick="openSample('${r.line}','${r.unit}')">抽口</button></td>
+      </tr>`).join('');
+
+    const sum = k => data.reduce((a, r) => a + r[k], 0);
+    tfoot.innerHTML = `
+      <tr>
+        <td class="l" colspan="4">合计（当前 ${data.length} 行）</td>
+        <td>${sum('total')}</td>
+        <td>${sum('need')}</td>
+        <td>${sum('comm')}</td>
+        <td>${sum('avail')}</td>
+        <td>${sum('remain')}</td>
+        <td>${sum('fneed')}</td>
+        <td>${sum('fcomm')}</td>
+        <td></td>
+        <td>${sum('gap')}</td>
+        <td>${sum('fgap')}</td>
+        <td></td>
+      </tr>`;
+  }
+
+  document.getElementById('tableMeta').textContent = `共 ${data.length} 行`;
+
+  const top = [...data].filter(r => r.gap > 0).sort((a, b) => b.gap - a.gap).slice(0, 10);
+  const rankList = document.getElementById('rankList');
+  rankList.innerHTML = top.length === 0
+    ? `<div class="empty">暂无欠抽管线</div>`
+    : top.map((r, i) => `
+      <div class="rank-item">
+        <div class="rank-no ${i < 3 ? 'n' + (i + 1) : ''}">${i + 1}</div>
+        <div class="rank-name" title="${r.unit} · ${r.line}">${r.unit} · ${r.line.slice(-13)}</div>
+        <div class="rank-val">${r.gap}</div>
+      </div>`).join('');
+}
+
+render();
+</script>
+</body>
+</html>

@@ -18,6 +18,8 @@ interface Props {
   modelValue: boolean;
   formCode: string;
   exportConfig: null | {
+    /** 勾了「导出图片文件」→ 后端出 zip（Excel + 图片目录树），见 本地修改记录.md §071 */
+    includeImages?: boolean;
     includeSubTables: boolean;
     queryParams: Record<string, any>;
     selectedFields: string[];
@@ -46,6 +48,8 @@ const total = ref(0);
 const percent = ref(0);
 const errorMessage = ref('');
 const fileId = ref('');
+// 导图片时的多卷 zip 清单（每卷一个 fileId），见 本地修改记录.md §071
+const volumeFiles = ref<Array<{ fileId: string; part: number }>>([]);
 
 const maxRows = ref(0);
 
@@ -114,6 +118,7 @@ function resetState() {
   percent.value = 0;
   errorMessage.value = '';
   fileId.value = '';
+  volumeFiles.value = [];
 }
 
 async function startExport() {
@@ -126,6 +131,7 @@ async function startExport() {
   percent.value = 0;
   errorMessage.value = '';
   fileId.value = '';
+  volumeFiles.value = [];
 
   let sseBuffer = '';
   let pendingEvent = '';
@@ -164,6 +170,7 @@ async function startExport() {
       {
         selectedFields: props.exportConfig.selectedFields,
         includeSubTables: props.exportConfig.includeSubTables,
+        includeImages: !!props.exportConfig.includeImages,
         queryParams: props.exportConfig.queryParams,
       },
       {
@@ -204,6 +211,8 @@ function handleSSEEvent(event: string, dataStr: string) {
     switch (event) {
       case 'completed': {
         fileId.value = data.fileId || '';
+        // 导图片时是多卷：每卷一个 zip，逐个下载（见 本地修改记录.md §071）
+        volumeFiles.value = Array.isArray(data.fileIds) ? data.fileIds : [];
         percent.value = 100;
         status.value = 'completed';
         handleDownload();
@@ -230,12 +239,34 @@ function handleSSEEvent(event: string, dataStr: string) {
 }
 
 async function handleDownload() {
-  if (!fileId.value) return;
+  // 多卷优先（导图片时后端逐卷交付 zip）；没有多卷就回落到单文件老路径
+  const parts =
+    volumeFiles.value.length > 0
+      ? volumeFiles.value.map((v) => ({ fileId: v.fileId, part: v.part }))
+      : fileId.value
+        ? [{ fileId: fileId.value, part: 0 }]
+        : [];
+  if (parts.length === 0) return;
+
+  const ext = props.exportConfig?.includeImages ? 'zip' : 'xlsx';
+  const multiple = parts.length > 1;
+
   try {
-    const blob = await requestClient.download<Blob>(
-      `/api/online_dev/form-data/${props.formCode}/export/download/${fileId.value}`,
-    );
-    downloadBlob(blob, `${props.formCode}_export.xlsx`);
+    for (const [index, part] of parts.entries()) {
+      const blob = await requestClient.download<Blob>(
+        `/api/online_dev/form-data/${props.formCode}/export/download/${part.fileId}`,
+      );
+      downloadBlob(
+        blob,
+        multiple
+          ? `${props.formCode}_export_p${part.part}.${ext}`
+          : `${props.formCode}_export.${ext}`,
+      );
+      // 连点多个下载浏览器可能只落第一个，给点间隔
+      if (index < parts.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }
     ElMessage.success($t('common.exportSuccess'));
   } catch {
     ElMessage.error($t('common.fileDownloadFailed'));

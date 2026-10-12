@@ -3,6 +3,8 @@ import type { DashboardWidget } from '../../store/dashboardDesignStore';
 
 import { computed, onMounted, ref, watch } from 'vue';
 
+import { useRoute } from 'vue-router';
+
 import { $t } from '@vben/locales';
 
 import { ElOption, ElSelect } from 'element-plus';
@@ -17,7 +19,12 @@ const props = defineProps<{
 }>();
 
 const store = useDashboardDesignStore();
-const selectValue = ref<any>(props.widget.props.defaultValue || '');
+const route = useRoute();
+const selectValue = ref<any>(
+  props.widget.props.defaultValue ||
+    route.query[props.widget.props.paramKey] ||
+    '',
+);
 const dynamicOptions = ref<{ label: string; value: any }[]>([]);
 const loadingOptions = ref(false);
 
@@ -111,7 +118,12 @@ function handleClear() {
 watch(
   () => props.widget.props.defaultValue,
   (val) => {
-    if (!props.isDesignMode && val !== undefined) {
+    if (
+      !props.isDesignMode &&
+      val !== undefined &&
+      val !== null &&
+      val !== ''
+    ) {
       selectValue.value = val;
       if (paramKey.value) {
         store.updateGlobalParam(paramKey.value, val);
@@ -124,6 +136,10 @@ watch(
 onMounted(() => {
   if (props.widget.props.optionSource === 'dataSource') {
     loadDynamicOptions();
+  }
+  // URL 参数预填后，把初始值同步进全局筛选参数（否则 URL 值只停在 selectValue 里）
+  if (!props.isDesignMode && paramKey.value) {
+    store.updateGlobalParam(paramKey.value, selectValue.value);
   }
 });
 </script>
