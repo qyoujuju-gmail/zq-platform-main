@@ -1,7 +1,8 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed } from 'vue';
 
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { $t } from '#/locales';
 import OrgChartPanel from '#/views/_core/org-chart/modules/OrgChartPanel.vue';
 

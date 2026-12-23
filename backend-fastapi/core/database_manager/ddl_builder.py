@@ -7,6 +7,7 @@ DDL 生成器：canonical 字段类型 → 多方言 CREATE TABLE / SCHEMA / IND
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -75,6 +76,8 @@ SYSTEM_FIELDS: List[Dict[str, Any]] = [
         'isPrimaryKey': False,
     },
 ]
+
+SYSTEM_FIELD_NAME_SET = frozenset(field['name'] for field in SYSTEM_FIELDS)
 
 SYSTEM_INDEX_FIELDS = frozenset({
     'sys_update_datetime',
@@ -181,22 +184,157 @@ COMMON_TYPE_TO_DB_TYPE: Dict[str, Dict[str, str]] = {
         'date': 'DATE',
         'time': 'TIMESTAMP',
     },
+    'dameng': {
+        'int': 'INT',
+        'bigint': 'BIGINT',
+        'smallint': 'SMALLINT',
+        'float': 'FLOAT',
+        'double': 'DOUBLE',
+        'datetime': 'TIMESTAMP',
+        'boolean': 'BIT',
+        'json': 'JSON',
+        'jsonb': 'JSON',
+        'varchar': 'VARCHAR2',
+        'char': 'CHAR',
+        'text': 'CLOB',
+        'decimal': 'DECIMAL',
+        'numeric': 'NUMBER',
+        'date': 'DATE',
+        'time': 'TIME',
+    },
 }
 
 
 def normalize_db_type(db_type: str) -> str:
     db = (db_type or 'postgresql').lower().strip()
-    if db in ('mssql', 'sql server'):
+    if db in ('mssql', 'sql server', 'azure_sql', 'azuresql', 'azure sql'):
         return 'sqlserver'
     if db in ('postgres', 'psql'):
         return 'postgresql'
+    if db in ('dm', 'dameng', 'dm8'):
+        return 'dameng'
     return db
+
+
+def _is_oracle_like(db: str) -> bool:
+    return db in ('oracle', 'dameng')
 
 
 def normalize_canonical_type(field_type: str) -> str:
     if not field_type:
         return 'varchar'
     return CANONICAL_TYPE_MAPPING.get(field_type.lower().strip(), field_type.lower().strip())
+
+
+_META_COMMENT_RE = re.compile(
+    r'[\s,，、;；：:]*(主键|外键|外建|关联主表|关联从表|唯一标识|唯一键)'
+    r'[\s,，、;；：:]*',
+)
+
+
+def normalize_foreign_key_name(main_table_name: str) -> str:
+    """从表外键固定为 {主表名}_id。"""
+    name = str(main_table_name or '').strip().lower()
+    return f'{name}_id' if name else ''
+
+
+def sanitize_field_comment(comment: str, *, fallback: str = '') -> str:
+    """去掉 comment 中的主键/外键等元信息，只保留业务含义。"""
+    text = str(comment or '').strip()
+    if not text:
+        return fallback
+    text = _META_COMMENT_RE.sub('', text)
+    text = re.sub(r'[\(（]\s*[\)）]', '', text)
+    text = re.sub(r'[\s,，、;；]+$', '', text)
+    text = re.sub(r'^[\s,，、;；]+', '', text)
+    text = text.strip()
+    return text or fallback
+
+
+def sanitize_field_primary_key(field: dict) -> dict:
+    """仅 id 列可为主键，业务字段忽略 isPrimaryKey 标记。"""
+    processed = dict(field)
+    name = processed.get('name', '')
+    if name == 'id':
+        processed['isPrimaryKey'] = True
+        processed['nullable'] = False
+    else:
+        processed['isPrimaryKey'] = False
+    return processed
+
+
+def ensure_system_fields(fields: List[dict]) -> List[dict]:
+    """补全平台系统字段，并规范化主键（仅 id）。"""
+    existing: set[str] = set()
+    merged: List[dict] = []
+
+    for raw in fields or []:
+        if not isinstance(raw, dict):
+            continue
+        name = raw.get('name', '')
+        if not name or name in existing:
+            continue
+        existing.add(name)
+        merged.append(sanitize_field_primary_key(dict(raw)))
+
+    for sys_field in SYSTEM_FIELDS:
+        if sys_field['name'] not in existing:
+            copy = sys_field.copy()
+            if sys_field['name'] == 'id':
+                merged.insert(0, copy)
+            else:
+                merged.append(copy)
+            existing.add(sys_field['name'])
+
+    return [sanitize_field_primary_key(field) for field in merged]
+
+
+def preview_fields_for_frontend(
+    fields: List[dict],
+    *,
+    foreign_key: str = '',
+) -> List[dict]:
+    """前端预览字段：补全系统字段并展示，不含外键。"""
+    result: List[dict] = []
+    for raw in ensure_system_fields(fields or []):
+        if not isinstance(raw, dict):
+            continue
+        name = raw.get('name', '')
+        if not name or (foreign_key and name == foreign_key):
+            continue
+        item = sanitize_field_primary_key(dict(raw))
+        if name != 'id':
+            item.pop('isPrimaryKey', None)
+        else:
+            item['isPrimaryKey'] = True
+        if name != 'id':
+            fallback = name
+            item['comment'] = sanitize_field_comment(item.get('comment', ''), fallback=fallback)
+        result.append(item)
+    return result
+
+
+def business_fields_only(
+    fields: List[dict],
+    *,
+    foreign_key: str = '',
+) -> List[dict]:
+    """去掉系统字段与外键字段，供前端预览。"""
+    result: List[dict] = []
+    for raw in fields or []:
+        if not isinstance(raw, dict):
+            continue
+        name = raw.get('name', '')
+        if not name or name in SYSTEM_FIELD_NAME_SET:
+            continue
+        if foreign_key and name == foreign_key:
+            continue
+        item = sanitize_field_primary_key(dict(raw))
+        item.pop('isPrimaryKey', None)
+        fallback = name
+        item['comment'] = sanitize_field_comment(item.get('comment', ''), fallback=fallback)
+        result.append(item)
+    return result
 
 
 def process_canonical_field(field: dict) -> dict:
@@ -207,7 +345,10 @@ def process_canonical_field(field: dict) -> dict:
     processed: Dict[str, Any] = {
         'name': field_name,
         'type': standard_type,
-        'comment': field.get('comment', field_name),
+        'comment': sanitize_field_comment(
+            field.get('comment', field_name),
+            fallback=field_name,
+        ),
         'nullable': field.get('nullable', True),
         'isPrimaryKey': field.get('isPrimaryKey', False),
     }
@@ -218,7 +359,7 @@ def process_canonical_field(field: dict) -> dict:
         processed['precision'] = field.get('precision', 10)
         processed['scale'] = field.get('scale', 2)
 
-    return processed
+    return sanitize_field_primary_key(processed)
 
 
 def map_to_dialect_type(field: dict, db_type: str) -> str:
@@ -237,7 +378,7 @@ def map_to_dialect_type(field: dict, db_type: str) -> str:
     if field_type in ('decimal', 'numeric') and base_type in ('DECIMAL', 'NUMERIC', 'NUMBER'):
         precision = field.get('precision', 10)
         scale = field.get('scale', 2)
-        if db == 'oracle':
+        if _is_oracle_like(db):
             return f'NUMBER({precision}, {scale})'
         return f'{base_type}({precision}, {scale})'
 
@@ -246,7 +387,7 @@ def map_to_dialect_type(field: dict, db_type: str) -> str:
 
 def quote_table_name(table_name: str, schema: str, db_type: str) -> str:
     db = normalize_db_type(db_type)
-    if schema and db in ('postgresql', 'sqlserver', 'oracle'):
+    if schema and db in ('postgresql', 'sqlserver', 'oracle', 'dameng'):
         return quote_table(schema, table_name, db)
     return quote_identifier(table_name, db)
 
@@ -280,6 +421,12 @@ BEGIN
 END;
 """.strip()
 
+    if db == 'dameng':
+        from core.database_manager.sql_utils import build_create_dameng_schema_sql
+
+        stmt = build_create_dameng_schema_sql(schema)
+        return f'{stmt};' if stmt else ''
+
     return ''
 
 
@@ -291,7 +438,7 @@ def _generate_field_definition(field: dict, db_type: str) -> str:
     db = normalize_db_type(db_type)
     field_type = normalize_canonical_type(field.get('type', 'varchar'))
     nullable = field.get('nullable', True)
-    is_primary = field.get('isPrimaryKey', False)
+    is_primary = field_name == 'id' and field.get('isPrimaryKey', False)
 
     quoted_name = quote_identifier(field_name, db)
     sql_type = map_to_dialect_type(field, db)
@@ -312,6 +459,12 @@ def _generate_field_definition(field: dict, db_type: str) -> str:
     if field_name == 'sort' and field_type in ('int', 'integer', 'bigint', 'smallint'):
         parts.append('DEFAULT 0')
 
+    if db == 'mysql':
+        comment = (field.get('comment') or '').strip()
+        if comment:
+            safe_comment = _escape_sql_literal(comment)
+            parts.append(f"COMMENT '{safe_comment}'")
+
     return ' '.join(parts)
 
 
@@ -321,12 +474,35 @@ def _generate_create_index_sql(
     field_name: str,
     table_name: str,
     db_type: str,
+    *,
+    schema: str = '',
+    if_exists: str = 'error',
 ) -> str:
     db = normalize_db_type(db_type)
     quoted_idx = quote_identifier(idx_name, db)
     quoted_field = quote_identifier(field_name, db)
 
     if db == 'postgresql':
+        if if_exists == 'skip':
+            pg_schema = (schema or 'public').replace("'", "''")
+            safe_table = table_name.replace("'", "''")
+            safe_field = field_name.replace("'", "''")
+            safe_idx = idx_name.replace("'", "''")
+            return (
+                'DO $$\n'
+                'BEGIN\n'
+                '  IF EXISTS (\n'
+                '    SELECT 1 FROM information_schema.columns\n'
+                f"    WHERE table_schema = '{pg_schema}' AND table_name = '{safe_table}' "
+                f"AND column_name = '{safe_field}'\n"
+                '  ) AND NOT EXISTS (\n'
+                '    SELECT 1 FROM pg_indexes\n'
+                f"    WHERE schemaname = '{pg_schema}' AND indexname = '{safe_idx}'\n"
+                '  ) THEN\n'
+                f'    CREATE INDEX {quoted_idx} ON {full_table_name} ({quoted_field});\n'
+                '  END IF;\n'
+                'END $$;'
+            )
         return f'CREATE INDEX IF NOT EXISTS {quoted_idx} ON {full_table_name} ({quoted_field});'
 
     if db == 'mysql':
@@ -341,11 +517,24 @@ def _generate_create_index_sql(
             f'PREPARE stmt FROM @sqlstmt;\nEXECUTE stmt;\nDEALLOCATE PREPARE stmt;'
         )
 
-    if db == 'oracle':
+    if _is_oracle_like(db):
         return f'CREATE INDEX {quoted_idx} ON {full_table_name} ({quoted_field});'
 
     if db == 'sqlserver':
         safe_idx = idx_name.replace("'", "''")
+        if if_exists == 'skip':
+            ss_schema = (schema or 'dbo').replace("'", "''")
+            safe_table = table_name.replace("'", "''")
+            safe_field = field_name.replace("'", "''")
+            return (
+                f"IF EXISTS (SELECT 1 FROM sys.columns c "
+                f"INNER JOIN sys.tables t ON c.object_id = t.object_id "
+                f"INNER JOIN sys.schemas s ON t.schema_id = s.schema_id "
+                f"WHERE s.name = '{ss_schema}' AND t.name = '{safe_table}' "
+                f"AND c.name = '{safe_field}')\n"
+                f"AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = '{safe_idx}')\n"
+                f'CREATE INDEX {quoted_idx} ON {full_table_name} ({quoted_field});'
+            )
         return (
             f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = '{safe_idx}')\n"
             f'CREATE INDEX {quoted_idx} ON {full_table_name} ({quoted_field});'
@@ -360,7 +549,7 @@ def _build_column_comments_sql(
     db_type: str,
 ) -> List[str]:
     db = normalize_db_type(db_type)
-    if db not in ('postgresql', 'oracle'):
+    if db not in ('postgresql', 'oracle', 'dameng'):
         return []
 
     comment_sqls: List[str] = []
@@ -430,7 +619,7 @@ def build_create_table_ddl(
     """
     db = normalize_db_type(db_type)
     table_name = table.get('tableName', '')
-    fields = table.get('fields', [])
+    fields = ensure_system_fields(table.get('fields', []))
     meta = table.get('meta', {})
     schema = effective_schema or meta.get('schema', '')
 
@@ -450,7 +639,7 @@ def build_create_table_ddl(
                 f'IF OBJECT_ID(N\'{full_table_name.replace("[", "").replace("]", "")}\', N\'U\') IS NOT NULL '
                 f'DROP TABLE {full_table_name};'
             )
-        elif db == 'oracle':
+        elif _is_oracle_like(db):
             sql_parts.append(f'BEGIN EXECUTE IMMEDIATE \'DROP TABLE {full_table_name}\'; EXCEPTION WHEN OTHERS THEN NULL; END;')
 
     if db in ('postgresql', 'mysql'):
@@ -468,7 +657,7 @@ def build_create_table_ddl(
 
     if db == 'sqlserver' and if_exists == 'skip' and schema:
         create_body = _wrap_sqlserver_create_if_not_exists(schema, table_name, create_body)
-    elif db == 'oracle' and if_exists == 'skip':
+    elif _is_oracle_like(db) and if_exists == 'skip':
         create_body = _wrap_oracle_create_if_not_exists(table_name, create_body)
 
     sql_parts.append(create_body)
@@ -477,7 +666,13 @@ def build_create_table_ddl(
     for field_name in sorted(field_names & SYSTEM_INDEX_FIELDS):
         idx_name = f'idx_{table_name}_{field_name}'
         index_sql = _generate_create_index_sql(
-            idx_name, full_table_name, field_name, table_name, db,
+            idx_name,
+            full_table_name,
+            field_name,
+            table_name,
+            db,
+            schema=schema,
+            if_exists=if_exists,
         )
         if index_sql:
             sql_parts.append(index_sql)

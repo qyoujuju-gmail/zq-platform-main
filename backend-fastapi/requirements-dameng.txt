@@ -1,0 +1,12 @@
+# 达梦 DM8 可选依赖（平台主库 DB_TYPE=dameng 或外部达梦连接）
+#
+# Linux / Docker（推荐）:
+#   pip install "dmpython==2.5.32" dmAsync -r requirements-dameng.txt
+#   构建镜像时 docker-compose.dameng.example.yml 已传 INSTALL_DAMENG=1 自动安装
+#
+# macOS 开发机: PyPI 无 macOS wheel，请用 docs/dameng-setup.md 中的 skhe wheel + --no-deps
+#
+# 传统 Linux/Windows: 亦可从 $DM_HOME/drivers/python 编译 dmPython/dmAsync 后再装本文件
+
+dmsqlalchemy>=2.0.12
+async_timeout>=4.0.0

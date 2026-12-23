@@ -5,11 +5,120 @@ import { preferences } from '@vben/preferences';
 import { useAccessStore, useTabbarStore, useUserStore } from '@vben/stores';
 import { startProgress, stopProgress } from '@vben/utils';
 
+import { getPreferencesConfigApi } from '#/api/core/ui-config';
 import { accessRoutes, coreRouteNames } from '#/router/routes';
+import {
+  getAccessAppKey,
+  getSubAppNoHomePath,
+  isSubAppRootPath,
+  parseSubAppPathContext,
+  resolveSubAppHomePath,
+} from '#/router/sub-app-home';
 import { useAuthStore } from '#/store';
 import { useAppContextStore } from '#/store/app-context';
+import { syncPreferencesForAppContext } from '#/utils/app-preferences';
 
 import { generateAccess } from './access';
+
+/** 当前动态路由对应的应用上下文（main / {code} / {code}-dev） */
+let accessGeneratedFor: null | string = null;
+
+/**
+ * 当前已应用的偏好上下文。冷启动时与 URL 对齐，避免首次鉴权重复拉配置。
+ */
+let preferencesAppliedFor: null | string = getAccessAppKey(
+  typeof window === 'undefined' ? '/' : window.location.pathname,
+);
+
+async function ensureSubAppContext(path: string) {
+  const context = parseSubAppPathContext(path);
+  if (!context) {
+    return null;
+  }
+
+  const appContextStore = useAppContextStore();
+  if (
+    appContextStore.appCode !== context.appCode ||
+    appContextStore.isDevMode !== context.isDevMode
+  ) {
+    await appContextStore.setAppCode(context.appCode, context.isDevMode);
+  } else if (!appContextStore.currentApp?.id) {
+    await appContextStore.loadCurrentApp();
+  }
+
+  return context;
+}
+
+async function syncAppContextForPath(path: string) {
+  const context = parseSubAppPathContext(path);
+  const appContextStore = useAppContextStore();
+  if (!context) {
+    if (appContextStore.appCode) {
+      appContextStore.clear();
+    }
+    return;
+  }
+  await ensureSubAppContext(path);
+}
+
+/**
+ * SPA 切换主/子应用时同步 UI 偏好（主题、品牌、首页等），无需整页刷新。
+ */
+async function syncPreferencesForPath(path: string, accessKey: string) {
+  if (preferencesAppliedFor === accessKey) {
+    return;
+  }
+
+  const context = parseSubAppPathContext(path);
+  const appContextStore = useAppContextStore();
+
+  await syncPreferencesForAppContext({
+    appCode: context?.appCode ?? null,
+    applicationId: context ? appContextStore.currentApp?.id : undefined,
+    isDevMode: context?.isDevMode ?? false,
+  });
+  preferencesAppliedFor = accessKey;
+}
+
+async function resolveSubAppRootRedirect(toPath: string) {
+  const context = await ensureSubAppContext(toPath);
+  if (!context || !isSubAppRootPath(toPath)) {
+    return null;
+  }
+
+  // 开发模式只挂载系统菜单，不含应用菜单；home_path 指向的应用内页面在 /app-dev 下
+  // 没有对应路由，直接跳会得到前端 fallback「未找到页面」。因此 dev 根路径固定落 no-home，
+  // 由「前往开发设置」按钮进入表单管理。
+  if (context.isDevMode) {
+    return {
+      path: getSubAppNoHomePath(context.rootPath),
+      replace: true as const,
+    };
+  }
+
+  const appContextStore = useAppContextStore();
+  const applicationId = appContextStore.currentApp?.id;
+
+  let config = null;
+  if (applicationId) {
+    try {
+      config = await getPreferencesConfigApi(applicationId);
+    } catch (error) {
+      console.error('Failed to load sub-app home path:', error);
+    }
+  }
+
+  const subAppTargetPath = resolveSubAppHomePath(context.rootPath, {
+    appHomePath: appContextStore.currentApp?.home_path,
+    config,
+    runtimeHomePath: preferences.app.defaultHomePath,
+  });
+
+  return {
+    path: subAppTargetPath ?? getSubAppNoHomePath(context.rootPath),
+    replace: true as const,
+  };
+}
 
 /**
  * 通用守卫配置
@@ -132,6 +241,7 @@ function setupAccessGuard(router: Router) {
 
     // accessToken 检查
     if (!accessStore.accessToken) {
+      accessGeneratedFor = null;
       // 明确声明忽略权限访问权限，则可以访问
       if (to.meta.ignoreAccess) {
         return true;
@@ -153,30 +263,27 @@ function setupAccessGuard(router: Router) {
       return to;
     }
 
-    // 是否已经生成过动态路由
-    if (accessStore.isAccessChecked) {
+    // 登录回跳可能落在主应用首页，但 redirect 指向子应用
+    const redirectParam = from.query.redirect as string | undefined;
+    const contextPath = redirectParam
+      ? decodeURIComponent(redirectParam)
+      : to.path;
+    const targetAccessKey = getAccessAppKey(contextPath);
+    const accessContextSwitched =
+      accessStore.isAccessChecked &&
+      accessGeneratedFor !== null &&
+      accessGeneratedFor !== targetAccessKey;
+
+    if (accessStore.isAccessChecked && !accessContextSwitched) {
+      const subAppRedirect = await resolveSubAppRootRedirect(to.path);
+      if (subAppRedirect) {
+        return subAppRedirect;
+      }
       return true;
     }
 
-    // 检查重定向路径或目标路径是否为子应用路径
-    // 这是为了处理从子应用退出登录后再登录的情况
-    const appContextStore = useAppContextStore();
-    const redirectParam = from.query.redirect as string | undefined;
-    const targetPath = redirectParam
-      ? decodeURIComponent(redirectParam)
-      : to.path;
-
-    // 支持 /app-dev/ 和 /app/ 两种模式
-    const devMatch = targetPath.match(/^\/app-dev\/([^/]+)/);
-    const appMatch = targetPath.match(/^\/app\/([^/]+)/);
-    const detectedAppCode =
-      (devMatch && devMatch[1]) || (appMatch && appMatch[1]) || null;
-    const detectedDevMode = !!(devMatch && devMatch[1]);
-
-    if (detectedAppCode && !appContextStore.appCode) {
-      // 从重定向路径中检测到子应用，初始化 appContextStore
-      await appContextStore.setAppCode(detectedAppCode, detectedDevMode);
-    }
+    await syncAppContextForPath(contextPath);
+    await syncPreferencesForPath(contextPath, targetAccessKey);
 
     // 生成路由表
     // 当前登录用户拥有的角色标识列表
@@ -195,27 +302,22 @@ function setupAccessGuard(router: Router) {
     accessStore.setAccessMenus(accessibleMenus);
     accessStore.setAccessRoutes(accessibleRoutes);
     accessStore.setIsAccessChecked(true);
+    accessGeneratedFor = targetAccessKey;
 
-    // 子应用根路径重定向（/app/hr -> /app/hr/xxx 或 /app-dev/hr -> /app-dev/hr/xxx）
-    if (appContextStore.isSubApp) {
-      const pathPrefix = appContextStore.isDevMode ? '/app-dev' : '/app';
-      const subAppRootPath = `${pathPrefix}/${appContextStore.appCode}`;
-
-      if (to.path === subAppRootPath) {
-        const defaultHome =
-          preferences.app.defaultHomePath || '/page-render/main_home';
-        // 确保路径包含子应用前缀
-        const subAppTargetPath = defaultHome.startsWith(subAppRootPath)
-          ? defaultHome
-          : `${subAppRootPath}${defaultHome}`;
-        return {
-          path: subAppTargetPath,
-          replace: true,
-        };
-      }
+    const subAppRedirect = await resolveSubAppRootRedirect(to.path);
+    if (subAppRedirect) {
+      return subAppRedirect;
     }
 
-    // 重定向逻辑
+    // 同页切换应用：用新路由表重新匹配目标 path（含原先落到 404 的字面量菜单）
+    if (accessContextSwitched) {
+      return {
+        ...router.resolve(to.fullPath),
+        replace: true,
+      };
+    }
+
+    // 首次进入：兼容登录 redirect / 默认首页
     const redirectPath = (from.query.redirect ??
       (to.path === preferences.app.defaultHomePath
         ? userInfo.homePath || preferences.app.defaultHomePath

@@ -9,7 +9,7 @@ import { ThemeToggle, LanguageToggle, UserDropdown } from '@vben/layouts'
 import { useUserStore } from '@vben/stores'
 import { useAuthStore } from '#/store'
 import { getFileUrl } from '#/composables/useFileUrl'
-import { BookOpen, Plus, Search, FileText, Ellipsis, Pencil, Trash2, Settings, PanelLeft } from '@vben/icons'
+import { BookOpen, Plus, Search, FileText, Ellipsis, Pencil, Trash2, Settings } from '@vben/icons'
 import { ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessageBox } from 'element-plus'
 import CreateWikiDialog from '#/components/wiki/CreateWikiDialog.vue'
 import EditWikiDialog from '#/components/wiki/EditWikiDialog.vue'
@@ -33,7 +33,6 @@ const avatar = ref('')
 
 const isDocView = computed(() => !!route.params.tableId)
 const currentTableId = computed(() => route.params.tableId as string | undefined)
-const sidebarOpen = ref(true)
 
 const filteredSpaces = computed(() => {
   const q = searchText.value.trim().toLowerCase()
@@ -185,7 +184,6 @@ function handleShowSpaces() {
   <div class="wiki-layout" style="background: var(--zq-bg-primary); color: var(--zq-text-primary);">
     <!-- Sidebar -->
     <WikiHomeSidebar
-      v-show="sidebarOpen"
       @select-space="handleSelectSpace"
       @select-doc="handleSelectDoc"
       @show-spaces="handleShowSpaces"
@@ -198,8 +196,6 @@ function handleShowSpaces() {
         v-if="isDocView"
         ref="contentRef"
         sub-page-route="/wiki/doc"
-        :sidebar-open="sidebarOpen"
-        @toggle-sidebar="sidebarOpen = !sidebarOpen"
       />
 
       <!-- Spaces grid view -->

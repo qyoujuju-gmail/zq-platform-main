@@ -6,13 +6,21 @@ import time
 from typing import Any, Dict, List, Optional
 
 from core.database_manager.handlers.common import (
+    build_oracle_foreign_key_definition,
     format_connection_error,
     format_size,
+    is_user_visible_table,
     log_database_connect_failure,
+    normalize_oracle_column_row,
+    normalize_oracle_constraint_type,
+    oracle_dictionary_table_params,
     serialize_row,
 )
 from core.database_manager.handlers.pools import get_oracledb_pool
-from core.database_manager.handlers.transaction_mixin import HandlerTransactionMixin
+from core.database_manager.handlers.transaction_mixin import (
+    HandlerTransactionMixin,
+    validate_savepoint_name,
+)
 from core.database_manager.sql_utils import quote_identifier, quote_table, split_sql_statements
 
 logger = logging.getLogger(__name__)
@@ -40,6 +48,8 @@ _ORACLE_SYSTEM_SCHEMAS = (
 
 class OracleHandler(HandlerTransactionMixin):
     """Oracle 异步处理器"""
+
+    dialect: str = "oracle"
 
     def __init__(
         self,
@@ -93,7 +103,7 @@ class OracleHandler(HandlerTransactionMixin):
         except Exception as e:
             self._last_connect_error = format_connection_error(e)
             log_database_connect_failure(
-                db_type="oracle",
+                db_type=self.dialect,
                 host=self.host,
                 port=self.port,
                 user=self.user,
@@ -120,6 +130,57 @@ class OracleHandler(HandlerTransactionMixin):
         async with self.conn.cursor() as cursor:
             await cursor.execute(command, params or {})
             return cursor.rowcount
+
+    async def _resolve_dictionary_table_name(
+        self, schema_name: str, table_name: str
+    ) -> Optional[str]:
+        """从 ALL_TABLES / USER_TABLES 解析数据字典中的真实表名（保留大小写）。"""
+        params = oracle_dictionary_table_params(
+            schema_name or self.default_schema, table_name
+        )
+        schema = params["owner"]
+        requested = params["table_name"]
+        if not requested:
+            return None
+
+        try:
+            if not self.conn and not await self.connect():
+                return None
+
+            for candidate in (requested, requested.upper()):
+                rows = await self._execute_query(
+                    """
+                    SELECT table_name FROM all_tables
+                    WHERE owner = :owner AND table_name = :table_name
+                    """,
+                    {"owner": schema, "table_name": candidate},
+                )
+                if rows:
+                    return rows[0]["table_name"]
+
+            rows = await self._execute_query(
+                "SELECT table_name FROM all_tables WHERE owner = :owner",
+                {"owner": schema},
+            )
+            target = requested.upper()
+            for row in rows:
+                stored = row.get("table_name") or ""
+                if stored.upper() == target:
+                    return stored
+
+            for candidate in (requested, requested.upper()):
+                rows = await self._execute_query(
+                    """
+                    SELECT table_name FROM user_tables
+                    WHERE table_name = :table_name
+                    """,
+                    {"table_name": candidate},
+                )
+                if rows:
+                    return rows[0]["table_name"]
+        except Exception as exc:
+            logger.debug("_resolve_dictionary_table_name failed: %s", exc)
+        return None
 
     async def _run_sql_query(self, sql: str) -> list:
         return await self._execute_query(sql)
@@ -152,6 +213,29 @@ class OracleHandler(HandlerTransactionMixin):
         finally:
             self._in_transaction = False
             await self.close()
+
+    @staticmethod
+    def _is_invalid_savepoint_error(exc: Exception) -> bool:
+        msg = str(exc)
+        upper = msg.upper()
+        return (
+            "SAVEPOINT" in upper
+            and ("INVALID" in upper or "无效" in msg or "-2121" in msg)
+        )
+
+    async def release_savepoint(self, name: str) -> None:
+        """Oracle/达梦无 RELEASE SAVEPOINT 语法，savepoint 在 commit/rollback 时自动释放。"""
+        return
+
+    async def rollback_to_savepoint(self, name: str) -> None:
+        sp = validate_savepoint_name(name)
+        try:
+            await self._exec_tx_statement(f"ROLLBACK TO SAVEPOINT {sp}")
+        except Exception as exc:
+            if self._is_invalid_savepoint_error(exc):
+                logger.debug("Savepoint already released, skip rollback: %s", exc)
+                return
+            raise
 
     async def get_databases(self) -> List[Dict[str, Any]]:
         """Oracle 返回虚拟 database（service name）"""
@@ -240,9 +324,14 @@ class OracleHandler(HandlerTransactionMixin):
                 ORDER BY table_name
             """
             tables = await self._execute_query(query, {"owner": schema})
-            for table in tables:
+            visible = [
+                table
+                for table in tables
+                if is_user_visible_table(table.get("table_name", ""))
+            ]
+            for table in visible:
                 table["total_size"] = format_size(0)
-            return tables
+            return visible
         except Exception as e:
             logger.error("Failed to get tables: %s", e)
             return []
@@ -255,7 +344,14 @@ class OracleHandler(HandlerTransactionMixin):
         try:
             if not await self.connect(database):
                 return []
-            schema = (schema_name or self.default_schema).upper()
+            resolved = await self._resolve_dictionary_table_name(
+                schema_name or self.default_schema, table_name
+            )
+            if not resolved:
+                return []
+            params = oracle_dictionary_table_params(
+                schema_name or self.default_schema, resolved
+            )
             query = """
                 SELECT c.column_name,
                        c.data_type,
@@ -286,9 +382,12 @@ class OracleHandler(HandlerTransactionMixin):
                       ON cons.constraint_name = cols.constraint_name
                      AND cons.owner = cols.owner
                     WHERE cons.constraint_type = 'U'
-                      AND (SELECT COUNT(*) FROM all_cons_columns cc2
-                            WHERE cc2.owner = cons.owner
-                              AND cc2.constraint_name = cons.constraint_name) = 1
+                      AND (
+                          SELECT COUNT(*)
+                          FROM all_cons_columns cols2
+                          WHERE cols2.owner = cons.owner
+                            AND cols2.constraint_name = cons.constraint_name
+                      ) = 1
                 ) uq ON uq.owner = c.owner
                     AND uq.table_name = c.table_name
                     AND uq.column_name = c.column_name
@@ -299,9 +398,8 @@ class OracleHandler(HandlerTransactionMixin):
                 WHERE c.owner = :owner AND c.table_name = :table_name
                 ORDER BY c.column_id
             """
-            return await self._execute_query(
-                query, {"owner": schema, "table_name": table_name.upper()}
-            )
+            rows = await self._execute_query(query, params)
+            return [normalize_oracle_column_row(row) for row in rows]
         except Exception as e:
             logger.error("Failed to get table columns: %s", e)
             return []
@@ -314,7 +412,15 @@ class OracleHandler(HandlerTransactionMixin):
         try:
             if not await self.connect(database):
                 return []
-            schema = (schema_name or self.default_schema).upper()
+            resolved = await self._resolve_dictionary_table_name(
+                schema_name or self.default_schema, table_name
+            )
+            if not resolved:
+                return []
+            params = oracle_dictionary_table_params(
+                schema_name or self.default_schema, resolved
+            )
+            schema = params["owner"]
             query = """
                 SELECT i.index_name,
                        i.index_type,
@@ -322,7 +428,8 @@ class OracleHandler(HandlerTransactionMixin):
                        CASE WHEN i.uniqueness = 'UNIQUE' THEN 1 ELSE 0 END AS is_unique,
                        CASE WHEN i.index_name IN (
                            SELECT constraint_name FROM all_constraints
-                           WHERE owner = :owner AND table_name = :table_name
+                           WHERE owner = :owner
+                             AND table_name = :table_name
                              AND constraint_type = 'P'
                        ) THEN 1 ELSE 0 END AS is_primary,
                        '' AS definition
@@ -334,14 +441,13 @@ class OracleHandler(HandlerTransactionMixin):
                 GROUP BY i.index_name, i.index_type, i.uniqueness
                 ORDER BY i.index_name
             """
-            indexes = await self._execute_query(
-                query, {"owner": schema, "table_name": table_name.upper()}
-            )
+            indexes = await self._execute_query(query, params)
             for idx in indexes:
                 unique = "UNIQUE " if idx.get("is_unique") else ""
                 idx["definition"] = (
                     f"CREATE {unique}INDEX {idx['index_name']} "
-                    f"ON {schema}.{table_name.upper()} ({idx.get('columns', '')})"
+                    f"ON {quote_table(schema, resolved, self.dialect)} "
+                    f"({idx.get('columns', '')})"
                 )
             return indexes
         except Exception as e:
@@ -356,10 +462,18 @@ class OracleHandler(HandlerTransactionMixin):
         try:
             if not await self.connect(database):
                 return []
-            schema = (schema_name or self.default_schema).upper()
+            resolved = await self._resolve_dictionary_table_name(
+                schema_name or self.default_schema, table_name
+            )
+            if not resolved:
+                return []
+            params = oracle_dictionary_table_params(
+                schema_name or self.default_schema, resolved
+            )
             query = """
                 SELECT c.constraint_name,
                        c.constraint_type,
+                       c.delete_rule,
                        LISTAGG(cc.column_name, ', ') WITHIN GROUP (ORDER BY cc.position) AS columns,
                        ref.table_name AS referenced_table,
                        LISTAGG(ref_cc.column_name, ', ') WITHIN GROUP (ORDER BY ref_cc.position)
@@ -376,12 +490,44 @@ class OracleHandler(HandlerTransactionMixin):
                   ON ref.owner = ref_cc.owner
                  AND ref.constraint_name = ref_cc.constraint_name
                 WHERE c.owner = :owner AND c.table_name = :table_name
-                GROUP BY c.constraint_name, c.constraint_type, ref.table_name, c.search_condition
+                GROUP BY c.constraint_name, c.constraint_type, c.delete_rule,
+                         ref.table_name, c.search_condition
                 ORDER BY c.constraint_type, c.constraint_name
             """
-            return await self._execute_query(
-                query, {"owner": schema, "table_name": table_name.upper()}
-            )
+            rows = await self._execute_query(query, params)
+            result: List[Dict[str, Any]] = []
+            for row in rows:
+                constraint_type = normalize_oracle_constraint_type(
+                    row.get("constraint_type") or ""
+                )
+                delete_rule = row.get("delete_rule") or ""
+                definition = (row.get("definition") or "").strip()
+                if constraint_type == "FOREIGN KEY" and not definition:
+                    definition = build_oracle_foreign_key_definition(
+                        row.get("columns") or "",
+                        row.get("referenced_table") or "",
+                        row.get("referenced_columns") or "",
+                        delete_rule,
+                    )
+                elif (
+                    constraint_type == "FOREIGN KEY"
+                    and delete_rule
+                    and "ON DELETE" not in definition.upper()
+                ):
+                    definition = build_oracle_foreign_key_definition(
+                        row.get("columns") or "",
+                        row.get("referenced_table") or "",
+                        row.get("referenced_columns") or "",
+                        delete_rule,
+                    )
+                result.append(
+                    {
+                        **row,
+                        "constraint_type": constraint_type,
+                        "definition": definition,
+                    }
+                )
+            return result
         except Exception as e:
             logger.error("Failed to get table constraints: %s", e)
             return []
@@ -417,11 +563,11 @@ class OracleHandler(HandlerTransactionMixin):
             columns = await self.get_table_columns(table_name, schema, database)
             if not columns:
                 return f"-- 无法获取表 {schema}.{table_name} 的DDL"
-            full_name = quote_table(schema, table_name.upper(), "oracle")
+            full_name = quote_table(schema, table_name.strip(), self.dialect)
             ddl_lines = [f"CREATE TABLE {full_name} ("]
             col_defs = []
             for col in columns:
-                col_def = f"    {quote_identifier(col['column_name'], 'oracle')} {col['data_type']}"
+                col_def = f"    {quote_identifier(col['column_name'], self.dialect)} {col['data_type']}"
                 if col.get("character_maximum_length"):
                     col_def += f"({col['character_maximum_length']})"
                 elif col.get("numeric_precision"):
@@ -508,7 +654,7 @@ class OracleHandler(HandlerTransactionMixin):
                 {"owner": schema, "view_name": view_name.upper()},
             )
             if rows and rows[0].get("definition"):
-                full = quote_table(schema, view_name.upper(), "oracle")
+                full = quote_table(schema, view_name.upper(), self.dialect)
                 return f"CREATE OR REPLACE VIEW {full} AS\n{rows[0]['definition']}"
             return f"-- 无法获取视图 {schema}.{view_name} 的定义"
         except Exception as e:
@@ -554,7 +700,7 @@ class OracleHandler(HandlerTransactionMixin):
             if not await self.connect(database):
                 return {"columns": [], "rows": [], "total": 0, "page": page, "page_size": page_size}
             schema = (schema_name or self.default_schema).upper()
-            full_table = quote_table(schema, table_name.upper(), "oracle")
+            full_table = quote_table(schema, table_name.strip(), self.dialect)
             count_q = f"SELECT COUNT(*) AS total FROM {full_table}"
             if where:
                 count_q += f" WHERE {where}"
@@ -587,13 +733,13 @@ class OracleHandler(HandlerTransactionMixin):
         self, table_name: str, data: Dict[str, Any], schema_name: str = None
     ) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema = (schema_name or self.default_schema).upper()
-            full_table = quote_table(schema, table_name.upper(), "oracle")
+            full_table = quote_table(schema, table_name.strip(), self.dialect)
             columns = list(data.keys())
             quoted_columns = ", ".join(
-                quote_identifier(col, "oracle") for col in columns
+                quote_identifier(col, self.dialect) for col in columns
             )
             placeholders = ", ".join([f":v{i}" for i in range(len(columns))])
             params = {f"v{i}": v for i, v in enumerate(data.values())}
@@ -603,21 +749,22 @@ class OracleHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def update_data(
         self, table_name: str, data: Dict[str, Any], where: str, schema_name: str = None
     ) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema = (schema_name or self.default_schema).upper()
-            full_table = quote_table(schema, table_name.upper(), "oracle")
+            full_table = quote_table(schema, table_name.strip(), self.dialect)
             set_parts = []
             params = {}
             for i, (k, v) in enumerate(data.items()):
                 key = f"s{i}"
-                set_parts.append(f"{quote_identifier(k, 'oracle')} = :{key}")
+                set_parts.append(f"{quote_identifier(k, self.dialect)} = :{key}")
                 params[key] = v
             query = f"UPDATE {full_table} SET {', '.join(set_parts)} WHERE {where}"
             affected_rows = await self._execute_command(query, params)
@@ -629,16 +776,17 @@ class OracleHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def delete_data(
         self, table_name: str, where: str, schema_name: str = None
     ) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema = (schema_name or self.default_schema).upper()
-            full_table = quote_table(schema, table_name.upper(), "oracle")
+            full_table = quote_table(schema, table_name.strip(), self.dialect)
             query = f"DELETE FROM {full_table} WHERE {where}"
             affected_rows = await self._execute_command(query)
             return {
@@ -649,7 +797,16 @@ class OracleHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
+
+    async def _set_current_schema(self, schema_name: str) -> None:
+        schema = (schema_name or "").strip().upper()
+        if not schema:
+            return
+        await self._execute_command(
+            f"ALTER SESSION SET CURRENT_SCHEMA = {quote_identifier(schema, 'oracle')}"
+        )
 
     async def execute_ddl(
         self, sql: str, database: str = None, schema_name: str = None
@@ -657,6 +814,9 @@ class OracleHandler(HandlerTransactionMixin):
         try:
             if not await self.connect(database):
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
+            schema = (schema_name or self.default_schema or "").strip()
+            if schema:
+                await self._set_current_schema(schema)
             statements = split_sql_statements(sql)
             if not statements:
                 return {"success": False, "message": "无有效SQL语句", "affected_rows": 0}

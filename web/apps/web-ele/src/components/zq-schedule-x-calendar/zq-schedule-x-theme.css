@@ -1,0 +1,87 @@
+.sx-vue-calendar-wrapper {
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+}
+
+.sx-vue-calendar-wrapper .sx__calendar-wrapper {
+  height: 100%;
+  border: none;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.sx-vue-calendar-wrapper .sx__calendar {
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+}
+
+.sx-vue-calendar-wrapper .sx__calendar-header {
+  display: flex;
+  background: hsl(var(--background));
+  border-bottom: none;
+  padding: 0;
+  width: 100%;
+}
+
+.sx-vue-calendar-wrapper .sx__calendar-header > [data-ccid] {
+  display: block;
+  width: 100%;
+}
+
+.sx-vue-calendar-wrapper .sx__calendar-header-content {
+  width: 100%;
+  flex: 1 1 auto;
+}
+
+.sx-vue-calendar-wrapper .zq-calendar-el-header {
+  width: 100%;
+}
+
+.sx-vue-calendar-wrapper .sx__week-grid__day-name,
+.sx-vue-calendar-wrapper .sx__month-grid-day__header-day-name {
+  color: hsl(var(--muted-foreground));
+}
+
+.sx-vue-calendar-wrapper .sx__month-grid-day,
+.sx-vue-calendar-wrapper .sx__week-grid__day,
+.sx-vue-calendar-wrapper .sx__time-grid-day {
+  border-color: hsl(var(--border));
+  background: hsl(var(--card));
+}
+
+.sx-vue-calendar-wrapper .sx__month-grid-day.is-leading-or-trailing,
+.sx-vue-calendar-wrapper .sx__month-grid-day.is-leading-or-trailing .sx__month-grid-day__header-date {
+  color: hsl(var(--muted-foreground));
+  opacity: 0.65;
+}
+
+.sx-vue-calendar-wrapper .sx__month-grid-day.is-today .sx__month-grid-day__header-date,
+.sx-vue-calendar-wrapper .sx__week-grid__date.is-today {
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
+}
+
+.sx-vue-calendar-wrapper .sx__event {
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.sx-vue-calendar-wrapper .sx__time-grid-event,
+.sx-vue-calendar-wrapper .sx__date-grid-event,
+.sx-vue-calendar-wrapper .sx__month-grid-event {
+  border: none;
+}
+
+.sx-vue-calendar-wrapper .sx__time-axis,
+.sx-vue-calendar-wrapper .sx__week-grid__hour-text {
+  color: hsl(var(--muted-foreground));
+}
+
+.sx-vue-calendar-wrapper .sx__calendar-wrapper.is-dark .sx__calendar {
+  background: hsl(var(--card));
+}
+
+.sx-vue-calendar-wrapper .sx__calendar-wrapper.is-dark .sx__calendar-header {
+  background: hsl(var(--background));
+}

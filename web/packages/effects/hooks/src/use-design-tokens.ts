@@ -176,14 +176,22 @@ export function useElementPlusDesignTokens() {
   watch(
     () => preferences.theme,
     () => {
+      /*
+       * 不要在这里把全局 --el-bg-color 写成半透明。
+       * Dialog / Drawer 等 teleport 到 body 后会继承该变量，导致
+       * 「遮罩层毛玻璃关闭时弹层仍透明」。半透明由 html.glass-card CSS 负责，
+       * 弹层实色/毛玻璃由 html:not(.glass-overlay) / html.glass-overlay 控制。
+       */
       const background = getCssVariableValue('--background');
+      const backgroundPage = getCssVariableValue('--background-deep');
+      const fillBlank = background;
       const border = getCssVariableValue('--border');
       const accent = getCssVariableValue('--accent');
 
       const variables: Record<string, string> = {
         '--el-bg-color': background,
         '--el-bg-color-overlay': getCssVariableValue('--popover'),
-        '--el-bg-color-page': getCssVariableValue('--background-deep'),
+        '--el-bg-color-page': backgroundPage,
         '--el-border-color': border,
         '--el-border-color-dark': border,
         '--el-border-color-extra-light': border,
@@ -297,7 +305,7 @@ export function useElementPlusDesignTokens() {
           : getCssVariableValue('--warning-50'),
 
         '--el-fill-color': getCssVariableValue('--accent'),
-        '--el-fill-color-blank': background,
+        '--el-fill-color-blank': fillBlank,
         '--el-fill-color-light': getCssVariableValue('--accent'),
         '--el-fill-color-lighter': getCssVariableValue('--accent-lighter'),
 

@@ -34,6 +34,9 @@ import LLMNode from '../editor/nodes/LLMNode.vue';
 import LoopNode from '../editor/nodes/LoopNode.vue';
 import MergeNode from '../editor/nodes/MergeNode.vue';
 import MessageNode from '../editor/nodes/MessageNode.vue';
+import MessagePushNode from '../editor/nodes/MessagePushNode.vue';
+import ExcelParseNode from '../editor/nodes/ExcelParseNode.vue';
+import WordGenerateNode from '../editor/nodes/WordGenerateNode.vue';
 import ParallelNode from '../editor/nodes/ParallelNode.vue';
 import QuestionNode from '../editor/nodes/QuestionNode.vue';
 import SnowflakeCortexAnalystNode from '../editor/nodes/SnowflakeCortexAnalystNode.vue';
@@ -62,6 +65,9 @@ export const workflowNodeTypes = {
   question: markRaw(QuestionNode),
   choice: markRaw(ChoiceNode),
   message: markRaw(MessageNode),
+  message_push: markRaw(MessagePushNode),
+  excel_parse: markRaw(ExcelParseNode),
+  word_generate: markRaw(WordGenerateNode),
   confirm: markRaw(ConfirmNode),
   intent: markRaw(IntentNode),
   snowflake_cortex_llm: markRaw(SnowflakeCortexLLMNode),

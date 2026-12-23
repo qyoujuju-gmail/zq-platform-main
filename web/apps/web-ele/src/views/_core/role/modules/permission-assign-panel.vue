@@ -13,12 +13,14 @@ import {
   watch,
 } from 'vue';
 
+import { Search } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
   ElButton,
   ElCard,
   ElEmpty,
+  ElInput,
   ElMessage,
   ElScrollbar,
   ElSkeleton,
@@ -27,7 +29,7 @@ import {
 
 import { getApplicationListApi } from '#/api/core/application';
 import {
-  getMenuPermissionsApi,
+  getRoleAllPermissionsApi,
   getRoleMenusApi,
   updateRoleMenusPermissionsApi,
 } from '#/api/core/role';
@@ -51,6 +53,7 @@ interface MenuNode {
   label?: string;
   parent_id?: string;
   application_id?: string;
+  is_system?: boolean;
   permission_count?: number;
   children?: Array<MenuNode | PermissionNode>;
 }
@@ -60,8 +63,13 @@ interface PermissionNode {
   name: string;
   label?: string;
   code?: string;
+  menu_id?: string;
+  api_path?: string;
+  http_method?: number;
+  http_method_display?: string;
   permission_type?: number;
   permission_type_display?: string;
+  checked?: boolean;
 }
 
 interface Props {
@@ -77,26 +85,84 @@ const steps = [
 
 const loading = ref(false);
 const saving = ref(false);
-const loadingPermissions = ref(false);
 const allTreeData = ref<MenuNode[]>([]);
 
 /**
+ * 子树是否包含指定应用的菜单
+ */
+function isMenuNode(
+  node: MenuNode | PermissionNode,
+): node is MenuNode {
+  return !('permission_type' in node);
+}
+
+function subtreeHasAppMenu(node: MenuNode, appId: string): boolean {
+  if (node.application_id === appId) {
+    return true;
+  }
+  return (node.children || []).some(
+    (child) => isMenuNode(child) && subtreeHasAppMenu(child, appId),
+  );
+}
+
+/**
  * 根据选中的应用过滤菜单树（前端过滤）
+ * 保留应用菜单，以及作为应用菜单祖先的系统脚手架目录
  */
 function filterTreeByApp(nodes: MenuNode[], appId?: string): MenuNode[] {
   if (!appId) return nodes;
   return nodes
-    .filter((node) => node.application_id === appId)
+    .filter(
+      (node) =>
+        node.application_id === appId ||
+        (!!node.is_system && subtreeHasAppMenu(node, appId)),
+    )
     .map((node) => ({
       ...node,
       children: node.children
-        ? filterTreeByApp(node.children as MenuNode[], appId)
+        ? filterTreeByApp(
+            (node.children as Array<MenuNode | PermissionNode>).filter(
+              isMenuNode,
+            ),
+            appId,
+          )
         : [],
     }));
 }
 
 const treeData = computed(() =>
   filterTreeByApp(allTreeData.value, selectedAppId.value),
+);
+
+const menuSearchKeyword = ref('');
+const apiSearchKeyword = ref('');
+
+function getMenuDisplayName(menu: MenuNode): string {
+  return menu.label ? $t(menu.label) : menu.name;
+}
+
+function filterTreeByKeyword(nodes: MenuNode[], keyword: string): MenuNode[] {
+  const query = keyword.trim().toLowerCase();
+  if (!query) return nodes;
+
+  const result: MenuNode[] = [];
+  for (const node of nodes) {
+    const childMenus = (node.children || []).filter(isMenuNode);
+    const selfMatch = getMenuDisplayName(node).toLowerCase().includes(query);
+    if (selfMatch) {
+      result.push({ ...node, children: childMenus });
+      continue;
+    }
+    const matchedChildren = filterTreeByKeyword(childMenus, keyword);
+    if (matchedChildren.length > 0) {
+      result.push({ ...node, children: matchedChildren });
+    }
+  }
+  return result;
+}
+
+const filteredTreeData = computed(() =>
+  filterTreeByKeyword(treeData.value, menuSearchKeyword.value),
 );
 
 const selectedMenuIds = ref<Set<string>>(new Set());
@@ -185,15 +251,44 @@ const totalMenuCount = computed(() => {
 });
 
 /**
- * 当前选中菜单的权限，按类型分组
+ * 当前应用下可见的菜单 ID
+ */
+const visibleMenuIds = computed(() => {
+  const ids = new Set<string>();
+  function collect(nodes: Array<MenuNode | PermissionNode> | undefined) {
+    if (!nodes) return;
+    nodes.forEach((node) => {
+      if (!('code' in node)) {
+        const menu = node as MenuNode;
+        ids.add(menu.id);
+        collect(menu.children);
+      }
+    });
+  }
+  collect(treeData.value);
+  return ids;
+});
+
+const menuNameMap = computed(() => {
+  const map = new Map<string, string>();
+  function collect(nodes: Array<MenuNode | PermissionNode> | undefined) {
+    if (!nodes) return;
+    nodes.forEach((node) => {
+      if (!('code' in node)) {
+        const menu = node as MenuNode;
+        map.set(menu.id, menu.label ? $t(menu.label) : menu.name);
+        collect(menu.children);
+      }
+    });
+  }
+  collect(allTreeData.value);
+  return map;
+});
+
+/**
+ * 当前展示的权限：未选菜单显示全部（按当前应用过滤），选中菜单后只显示该菜单
  */
 const currentMenuPermissions = computed(() => {
-  if (!selectedMenuId.value) return {};
-
-  // 从缓存中获取权限
-  const permissions = menuPermissionsCache.value[selectedMenuId.value] || [];
-
-  // 按类型分组
   const grouped: Record<number, PermissionNode[]> = {
     0: [],
     1: [],
@@ -201,8 +296,30 @@ const currentMenuPermissions = computed(() => {
     3: [],
   };
 
-  permissions.forEach((perm) => {
-    const type = perm.permission_type ?? 3; // 默认为其他权限
+  const source = selectedMenuId.value
+    ? menuPermissionsCache.value[selectedMenuId.value] || []
+    : Object.entries(menuPermissionsCache.value).flatMap(([menuId, perms]) =>
+        visibleMenuIds.value.has(menuId) ? perms : [],
+      );
+
+  const keyword = apiSearchKeyword.value.trim().toLowerCase();
+
+  source.forEach((perm) => {
+    if (keyword) {
+      const haystack = [
+        perm.label,
+        perm.name,
+        perm.code,
+        perm.api_path,
+        perm.http_method_display,
+        perm.menu_id ? menuNameMap.value.get(perm.menu_id) : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(keyword)) return;
+    }
+    const type = perm.permission_type ?? 3;
     if (grouped[type]) {
       grouped[type].push(perm);
     }
@@ -220,7 +337,10 @@ async function loadMenuTree() {
   try {
     loading.value = true;
     // 始终加载全部菜单，前端按应用过滤
-    const data = await getRoleMenusApi(props.role.id);
+    const [data, permData] = await Promise.all([
+      getRoleMenusApi(props.role.id),
+      getRoleAllPermissionsApi(props.role.id),
+    ]);
 
     // 使用后端返回的菜单树结构
     allTreeData.value = data.menu_tree || [];
@@ -229,9 +349,20 @@ async function loadMenuTree() {
     const selectedMenuIdsList = data.selected_menu_ids || [];
     selectedMenuIds.value = new Set(selectedMenuIdsList);
 
-    // 清空权限缓存和选中状态
-    menuPermissionsCache.value = {};
+    const cache: Record<string, PermissionNode[]> = {};
     selectedPermissions.value.clear();
+    (permData.permissions || []).forEach((perm: PermissionNode) => {
+      if (!perm.menu_id) return;
+      if (!cache[perm.menu_id]) {
+        cache[perm.menu_id] = [];
+      }
+      cache[perm.menu_id].push(perm);
+      if (perm.checked) {
+        selectedPermissions.value.add(perm.id);
+      }
+    });
+    menuPermissionsCache.value = cache;
+    selectedMenuId.value = undefined;
 
     // 默认展开全部菜单
     expandAllMenus();
@@ -245,35 +376,12 @@ async function loadMenuTree() {
 }
 
 /**
- * 加载指定菜单的权限
+ * 选择菜单（用于筛选右侧 API；再次点击取消筛选，恢复显示全部）
  */
-async function loadMenuPermissions(menuId: string) {
-  if (!props.role?.id) return;
-
-  // 如果已经缓存，直接返回
-  if (menuPermissionsCache.value[menuId]) {
-    return;
-  }
-
-  try {
-    loadingPermissions.value = true;
-    const data = await getMenuPermissionsApi(props.role.id, menuId);
-
-    // 缓存权限数据
-    menuPermissionsCache.value[menuId] = data.permissions || [];
-
-    // 初始化已选中的权限
-    data.permissions.forEach((perm: any) => {
-      if (perm.checked) {
-        selectedPermissions.value.add(perm.id);
-      }
-    });
-  } catch (error) {
-    console.error($t('role.permissions.loadPermissionsFailed'), error);
-    ElMessage.error($t('role.permissions.loadPermissionsFailed'));
-  } finally {
-    loadingPermissions.value = false;
-  }
+function selectMenu(menuId: string) {
+  selectedMenuId.value =
+    selectedMenuId.value === menuId ? undefined : menuId;
+  updateScrollAreaHeight();
 }
 
 /**
@@ -360,7 +468,7 @@ function hasSelectedDescendants(menuId: string): boolean {
 }
 
 /**
- * 切换菜单选中状态（级联选择）
+ * 切换菜单选中状态（级联选择）。菜单与 API 权限相互独立，勾选/取消菜单不影响已选权限。
  */
 function toggleMenu(menuId: string) {
   if (selectedMenuIds.value.has(menuId)) {
@@ -377,11 +485,6 @@ function toggleMenu(menuId: string) {
         selectedMenuIds.value.delete(ancestorId);
       }
     });
-
-    // 如果取消选中的菜单正好是当前显示权限的菜单，清除右侧显示
-    if (selectedMenuId.value === menuId) {
-      selectedMenuId.value = undefined;
-    }
   } else {
     // 选中：选中该菜单及其所有子孙菜单和所有父级菜单
     selectedMenuIds.value.add(menuId);
@@ -392,16 +495,6 @@ function toggleMenu(menuId: string) {
     const ancestors = getAncestorMenuIds(menuId);
     ancestors.forEach((id) => selectedMenuIds.value.add(id));
   }
-  updateScrollAreaHeight();
-}
-
-/**
- * 选择菜单（用于显示权限）
- */
-async function selectMenu(menuId: string) {
-  selectedMenuId.value = menuId;
-  // 加载该菜单的权限
-  await loadMenuPermissions(menuId);
   updateScrollAreaHeight();
 }
 
@@ -428,6 +521,24 @@ function togglePermission(permissionId: string) {
   }
 }
 
+function formatPermissionApi(permission: PermissionNode): string {
+  return [permission.http_method_display, permission.api_path]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function getPermissionMenuName(permission: PermissionNode): string {
+  if (!permission.menu_id) return '';
+  return menuNameMap.value.get(permission.menu_id) || '';
+}
+
+const currentApiFilterLabel = computed(() => {
+  if (!selectedMenuId.value) {
+    return $t('role.permissions.allApis');
+  }
+  return menuNameMap.value.get(selectedMenuId.value) || '';
+});
+
 /**
  * 全选所有菜单
  */
@@ -444,21 +555,50 @@ function selectAllMenus() {
       }
     });
   }
-  collectMenus(treeData.value);
+  collectMenus(filteredTreeData.value);
 }
 
 /**
- * 反选所有菜单
+ * 取消当前视图（应用过滤后）下的所有菜单选中
  */
 function unselectAllMenus() {
-  selectedMenuIds.value.clear();
+  function collectMenus(nodes: Array<MenuNode | PermissionNode> | undefined) {
+    if (!nodes) return;
+    nodes.forEach((node) => {
+      if (!('code' in node)) {
+        const menu = node as MenuNode;
+        selectedMenuIds.value.delete(menu.id);
+        if (menu.children) {
+          collectMenus(menu.children);
+        }
+      }
+    });
+  }
+  collectMenus(filteredTreeData.value);
+}
+
+/**
+ * 收集本次需要提交权限变更的菜单 ID
+ */
+function collectLoadedMenuIds(): string[] {
+  return Object.keys(menuPermissionsCache.value);
+}
+
+/**
+ * 收集已加载菜单下用户选中的权限 ID（仅提交已加载菜单的权限变更）
+ */
+function collectLoadedPermissionIds(): string[] {
+  return Object.keys(menuPermissionsCache.value).flatMap((menuId) =>
+    (menuPermissionsCache.value[menuId] || [])
+      .filter((perm) => selectedPermissions.value.has(perm.id))
+      .map((perm) => perm.id),
+  );
 }
 
 /**
  * 全选指定类型的权限
  */
 function selectPermissionsByType(type: number) {
-  if (!selectedMenuId.value) return;
   const permissions = currentMenuPermissions.value[type] || [];
   permissions.forEach((perm) => {
     selectedPermissions.value.add(perm.id);
@@ -469,7 +609,6 @@ function selectPermissionsByType(type: number) {
  * 反选指定类型的权限
  */
 function unselectPermissionsByType(type: number) {
-  if (!selectedMenuId.value) return;
   const permissions = currentMenuPermissions.value[type] || [];
   permissions.forEach((perm) => {
     selectedPermissions.value.delete(perm.id);
@@ -512,8 +651,8 @@ async function saveSelection() {
   try {
     saving.value = true;
     const menuIds = [...selectedMenuIds.value];
-    const permissionIds = [...selectedPermissions.value];
-    const loadedMenuIds = Object.keys(menuPermissionsCache.value);
+    const loadedMenuIds = collectLoadedMenuIds();
+    const permissionIds = collectLoadedPermissionIds();
 
     await updateRoleMenusPermissionsApi(props.role.id, {
       menu_ids: menuIds,
@@ -556,6 +695,8 @@ watch(
     if (props.role?.id) {
       expandedMenuIds.value.clear();
       selectedMenuId.value = undefined;
+      menuSearchKeyword.value = '';
+      apiSearchKeyword.value = '';
       loadMenuTree();
     } else {
       allTreeData.value = [];
@@ -563,6 +704,8 @@ watch(
       selectedPermissions.value.clear();
       expandedMenuIds.value.clear();
       selectedMenuId.value = undefined;
+      menuSearchKeyword.value = '';
+      apiSearchKeyword.value = '';
     }
     updateScrollAreaHeight();
   },
@@ -797,7 +940,10 @@ provide('expandedMenuIds', expandedMenuIds);
         <!-- 步骤1：菜单与API权限 -->
         <div v-show="currentStep === 0" class="flex h-full min-h-0">
           <!-- 应用列表（仅主应用模式显示） -->
-          <div v-if="appContextStore.isMainApp" class="min-h-0 w-[250px] pr-3">
+          <div
+            v-if="appContextStore.isMainApp"
+            class="min-h-0 w-[250px] flex-shrink-0 pr-3"
+          >
             <ElCard
               class="flex flex-col border border-[var(--el-border-color)]"
               shadow="never"
@@ -864,7 +1010,7 @@ provide('expandedMenuIds', expandedMenuIds);
           </div>
 
           <!-- 菜单树 -->
-          <div class="min-h-0 w-[280px] pr-3">
+          <div class="min-h-0 w-[280px] flex-shrink-0 pr-3">
             <ElCard
               class="flex flex-col border border-[var(--el-border-color)]"
               shadow="never"
@@ -873,7 +1019,8 @@ provide('expandedMenuIds', expandedMenuIds);
                 padding: '0',
                 display: 'flex',
                 flexDirection: 'column',
-                flex: 1,
+                height: '100%',
+                minHeight: 0,
               }"
             >
               <template #header>
@@ -906,19 +1053,44 @@ provide('expandedMenuIds', expandedMenuIds);
                   </div>
                 </div>
               </template>
-              <ElScrollbar :height="menuScrollHeight">
-                <div class="space-y-0.5 p-3">
-                  <!-- 递归菜单树渲染 -->
-                  <template v-for="menu in treeData" :key="menu.id">
-                    <RenderMenuTree :menu="menu" :level="0" />
-                  </template>
-                </div>
-              </ElScrollbar>
+              <div class="px-3 pt-2">
+                <ElInput
+                  v-model="menuSearchKeyword"
+                  clearable
+                  size="small"
+                  :prefix-icon="Search"
+                  :placeholder="$t('role.permissions.searchMenu')"
+                />
+              </div>
+              <div class="min-h-0 flex-1">
+                <ElScrollbar height="100%">
+                  <div class="space-y-0.5 p-3 pt-2">
+                    <div
+                      v-if="filteredTreeData.length === 0"
+                      class="flex h-20 items-center justify-center"
+                    >
+                      <span
+                        class="text-xs text-[var(--el-text-color-secondary)]"
+                      >
+                        {{ $t('role.permissions.noSearchResults') }}
+                      </span>
+                    </div>
+                    <template v-else>
+                      <template
+                        v-for="menu in filteredTreeData"
+                        :key="menu.id"
+                      >
+                        <RenderMenuTree :menu="menu" :level="0" />
+                      </template>
+                    </template>
+                  </div>
+                </ElScrollbar>
+              </div>
             </ElCard>
           </div>
 
-          <!-- 右侧：API 权限列表（仅在选中菜单时显示） -->
-          <div v-if="selectedMenuId" class="flex min-h-0 flex-1 flex-col">
+          <!-- 右侧：API 权限列表 -->
+          <div class="flex min-h-0 min-w-0 flex-1 flex-col">
             <div class="flex flex-col gap-2 pb-2">
               <!-- 只显示 API 权限 -->
               <template v-for="type in [1]" :key="type">
@@ -936,11 +1108,17 @@ provide('expandedMenuIds', expandedMenuIds);
                   <!-- 权限类型标题 -->
                   <template #header>
                     <div class="flex items-center justify-between gap-2">
-                      <div class="flex items-center gap-2">
-                        <span class="text-xs font-medium text-gray-700">
+                      <div class="flex min-w-0 items-center gap-2">
+                        <span class="text-sm font-medium text-gray-600">
                           {{ getPermissionTypeName(type) }}
                         </span>
-                        <span class="text-xs text-gray-400">
+                        <span
+                          class="truncate text-xs text-gray-400"
+                          :title="currentApiFilterLabel"
+                        >
+                          {{ currentApiFilterLabel }}
+                        </span>
+                        <span class="flex-shrink-0 text-xs text-gray-400">
                           ({{
                             currentMenuPermissions[type]?.filter(
                               (p: PermissionNode) =>
@@ -970,47 +1148,72 @@ provide('expandedMenuIds', expandedMenuIds);
                     </div>
                   </template>
 
+                  <div class="px-3 pt-2">
+                    <ElInput
+                      v-model="apiSearchKeyword"
+                      clearable
+                      size="small"
+                      :prefix-icon="Search"
+                      :placeholder="$t('role.permissions.searchApi')"
+                    />
+                  </div>
+
                   <!-- 权限列表 -->
                   <div class="min-h-0 flex-1">
                     <ElScrollbar style="height: 100%">
                       <div
-                        v-if="loadingPermissions"
-                        class="flex h-20 items-center justify-center"
-                      >
-                        <span class="text-xs text-gray-400">{{
-                          $t('role.permissions.loading')
-                        }}</span>
-                      </div>
-                      <div
-                        v-else-if="
+                        v-if="
                           !currentMenuPermissions[type] ||
                           currentMenuPermissions[type].length === 0
                         "
                         class="flex h-20 items-center justify-center"
                       >
-                        <span class="text-xs text-gray-400">{{
-                          $t('role.permissions.noPermissions')
-                        }}</span>
+                        <span
+                          class="text-xs text-[var(--el-text-color-secondary)]"
+                        >
+                          {{
+                            apiSearchKeyword.trim()
+                              ? $t('role.permissions.noSearchResults')
+                              : $t('role.permissions.noPermissions')
+                          }}
+                        </span>
                       </div>
-                      <div v-else class="space-y-1 p-2">
+                      <div v-else class="space-y-0.5 p-3">
                         <div
                           v-for="permission in currentMenuPermissions[type]"
                           :key="permission.id"
-                          class="flex h-[36px] cursor-pointer items-center rounded-[6px] px-2 transition-colors hover:bg-[var(--el-fill-color-light)]"
+                          class="flex h-[42px] cursor-pointer items-center rounded-[8px] px-3 transition-colors hover:bg-[var(--el-fill-color-light)]"
                           @click="togglePermission(permission.id)"
                         >
                           <input
                             type="checkbox"
                             :checked="selectedPermissions.has(permission.id)"
-                            class="mr-2 size-3.5 flex-shrink-0 cursor-pointer rounded border-gray-300 transition-colors"
+                            class="mr-2 size-4 flex-shrink-0 cursor-pointer rounded border-gray-300 transition-colors"
                             @change="togglePermission(permission.id)"
                             @click.stop
                           />
                           <span
-                            class="flex-1 truncate text-xs"
+                            class="min-w-0 flex-shrink truncate text-xs"
                             :title="permission.label || permission.name"
                           >
                             {{ permission.label || permission.name }}
+                          </span>
+                          <span
+                            v-if="
+                              !selectedMenuId &&
+                              getPermissionMenuName(permission)
+                            "
+                            class="ml-2 min-w-0 flex-shrink-0 truncate text-xs text-gray-400"
+                            :title="getPermissionMenuName(permission)"
+                          >
+                            {{ getPermissionMenuName(permission) }}
+                          </span>
+                          <span
+                            v-if="permission.api_path"
+                            class="ml-2 min-w-0 flex-1 truncate text-xs text-gray-400"
+                            :title="formatPermissionApi(permission)"
+                          >
+                            {{ formatPermissionApi(permission) }}
                           </span>
                         </div>
                       </div>
@@ -1051,5 +1254,14 @@ provide('expandedMenuIds', expandedMenuIds);
 .empty-state-card :deep(.el-card__body) {
   height: 100%;
   padding: 0;
+}
+
+input[type='checkbox'] {
+  accent-color: var(--el-color-primary);
+  cursor: pointer;
+}
+
+input[type='checkbox']:indeterminate {
+  accent-color: var(--el-color-primary);
 }
 </style>

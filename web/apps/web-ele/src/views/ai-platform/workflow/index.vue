@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
   WorkflowListItem,
   WorkflowType,
@@ -51,7 +52,7 @@ import {
   publishWorkflowApi,
   updateWorkflowApi,
 } from '#/api/ai-platform/ai-platform';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 import RunDialog from '../workflow/editor/components/RunDialog.vue';
@@ -60,7 +61,7 @@ import ImportDialog from './modules/import-dialog.vue';
 const router = useRouter();
 const appContextStore = useAppContextStore();
 
-// 工作流类型选项
+// 工作流类型选项（完整列表，用于列表展示）
 const workflowTypeOptions = computed(() => [
   { label: $t('ai-platform.workflow.type.general'), value: 'general' },
   { label: $t('ai-platform.workflow.type.application'), value: 'application' },
@@ -69,6 +70,14 @@ const workflowTypeOptions = computed(() => [
   { label: $t('ai-platform.workflow.type.dataProcess'), value: 'data_process' },
   { label: $t('ai-platform.workflow.type.automation'), value: 'automation' },
 ]);
+
+/** 创建/编辑弹窗中暂不展示的类型 */
+const hiddenWorkflowTypes: WorkflowType[] = [
+  'application',
+  'form',
+  'report',
+  'data_process',
+];
 
 // 弹窗表单数据
 const createForm = reactive({
@@ -84,6 +93,26 @@ const createForm = reactive({
 const isMainApp = !appContextStore.currentApp?.id;
 const formRef = ref();
 const isEditMode = ref(false);
+
+// 创建/编辑弹窗可选类型（隐藏应用、表单、报表；编辑时保留当前已选隐藏类型）
+const selectableWorkflowTypeOptions = computed(() => {
+  const options = workflowTypeOptions.value.filter(
+    (opt) => !hiddenWorkflowTypes.includes(opt.value as WorkflowType),
+  );
+  if (
+    isEditMode.value &&
+    hiddenWorkflowTypes.includes(createForm.workflow_type)
+  ) {
+    const current = workflowTypeOptions.value.find(
+      (opt) => opt.value === createForm.workflow_type,
+    );
+    if (current && !options.some((opt) => opt.value === current.value)) {
+      options.push(current);
+    }
+  }
+  return options;
+});
+
 const formLoading = ref(false);
 const dialogVisible = ref(false);
 const dialogTitle = ref($t('ai-platform.workflow.create'));
@@ -126,7 +155,7 @@ async function handleConfirm() {
           // 直接跳转到编辑器（支持子应用模式）
           router.push(
             appContextStore.getContextPath(
-              `/ai-platform/workflow/editor/${res.id}`,
+              `/logic-engine/workflow/editor/${res.id}`,
             ),
           );
         }
@@ -230,7 +259,7 @@ const handleQuickRun = async (row: WorkflowListItem) => {
 
 const handleEdit = (row: WorkflowListItem) => {
   router.push(
-    appContextStore.getContextPath(`/ai-platform/workflow/editor/${row.id}`),
+    appContextStore.getContextPath(`/logic-engine/workflow/editor/${row.id}`),
   );
 };
 
@@ -306,7 +335,7 @@ const handleCopy = async (row: WorkflowListItem) => {
     fetchList();
     // 跳转到新工作流的编辑器
     router.push(
-      appContextStore.getContextPath(`/ai-platform/workflow/editor/${res.id}`),
+      appContextStore.getContextPath(`/logic-engine/workflow/editor/${res.id}`),
     );
   } catch (error) {
     if (error !== 'cancel') {
@@ -605,7 +634,7 @@ onMounted(() => {
         >
           <ElSelect v-model="createForm.workflow_type" style="width: 100%">
             <ElOption
-              v-for="opt in workflowTypeOptions"
+              v-for="opt in selectableWorkflowTypeOptions"
               :key="opt.value"
               :label="opt.label"
               :value="opt.value"

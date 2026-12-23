@@ -1,6 +1,8 @@
 <script lang="ts" setup>
+
+import { ZqTabs, type ZqTabItem } from '@zq/ui';
+import { ZqDialog } from '#/components/zq-dialog';
 import type { CardListItem, CardListOptions } from '#/components/card-list';
-import type { ZqTabItem } from '#/components/zq-tabs';
 
 import { computed, onMounted, ref } from 'vue';
 
@@ -10,9 +12,11 @@ import {
   Bot,
   CircleHelp,
   IconifyIcon,
+  Link2,
   RefreshCw,
   Shield,
   ShieldCheck,
+  Sparkles,
 } from '@vben/icons';
 import { $t } from '@vben/locales';
 
@@ -30,9 +34,7 @@ import {
   getAllConfigsApi,
 } from '#/api/core/system-config';
 import { CardList } from '#/components/card-list';
-import { ZqDialog } from '#/components/zq-dialog';
-import { ZqTabs } from '#/components/zq-tabs';
-
+import AiAssistantConfigForm from './modules/ai-assistant-config-form.vue';
 import ConfigForm from './modules/config-form.vue';
 import DingtalkSyncForm from './modules/dingtalk-sync-form.vue';
 import ModelConfigForm from './modules/model-config-form.vue';
@@ -40,6 +42,22 @@ import FeishuSyncForm from './modules/feishu-sync-form.vue';
 import WecomSyncForm from './modules/wecom-sync-form.vue';
 import LogConfigForm from '../ui-config/modules/log-config-form.vue';
 import LoginConfigForm from '../ui-config/modules/login-config-form.vue';
+import PasswordConfigForm from '../ui-config/modules/password-config-form.vue';
+import McpConnectForm from './modules/mcp-connect-form.vue';
+import McpLogsForm from './modules/mcp-logs-form.vue';
+import McpServersForm from './modules/mcp-servers-form.vue';
+import McpSettingsForm from './modules/mcp-settings-form.vue';
+import {
+  getCurrentGroupFromUrl,
+  MCP_GROUPS,
+  MODEL_GROUPS,
+  NOTIFY_GROUPS,
+  resolveConfigGroupFromRoute,
+  SECURITY_GROUPS,
+  SSO_GROUPS,
+  SYNC_GROUPS,
+  updateSystemConfigUrl,
+} from './system-config-nav';
 
 defineOptions({ name: 'SystemConfigManager' });
 
@@ -48,37 +66,8 @@ interface ConfigMenuItem extends CardListItem {
   name: string;
   group: string;
   icon: string;
-  category: 'notify' | 'oauth' | 'security' | 'sync';
+  category: 'mcp' | 'model' | 'notify' | 'oauth' | 'security' | 'sync';
 }
-
-const SSO_GROUPS = [
-  'oauth_gitee',
-  'oauth_github',
-  'oauth_qq',
-  'oauth_google',
-  'oauth_wechat',
-  'oauth_microsoft',
-  'oauth_dingtalk',
-  'oauth_feishu',
-  'oauth_wecom',
-];
-
-const NOTIFY_GROUPS = [
-  'notify_email',
-  'notify_sms',
-  'notify_dingtalk',
-  'notify_feishu',
-  'notify_wecom',
-  'notify_wechat_mp',
-];
-
-const SYNC_GROUPS = [
-  'sync_dingtalk',
-  'sync_wecom',
-  'sync_feishu',
-];
-
-const SECURITY_GROUPS = ['security_login', 'security_log'];
 
 const GROUP_ICONS: Record<string, string> = {
   oauth_gitee: 'simple-icons:gitee',
@@ -101,6 +90,13 @@ const GROUP_ICONS: Record<string, string> = {
   sync_feishu: 'simple-icons:bytedance',
   security_login: 'mdi:login',
   security_log: 'mdi:file-document-outline',
+  security_password: 'mdi:form-textbox-password',
+  mcp_settings: 'mdi:cog-outline',
+  mcp_logs: 'mdi:file-document-outline',
+  mcp_connect: 'mdi:code-json',
+  mcp_servers: 'mdi:server-network',
+  model_providers: 'mdi:server-outline',
+  ai_assistant: 'mdi:robot-outline',
 };
 
 const activeTab = ref<string>('oauth');
@@ -117,6 +113,9 @@ const securitySaving = ref(false);
 const showGuideDialog = ref(false);
 const loginConfigFormRef = ref<InstanceType<typeof LoginConfigForm>>();
 const logConfigFormRef = ref<InstanceType<typeof LogConfigForm>>();
+const passwordConfigFormRef = ref<InstanceType<typeof PasswordConfigForm>>();
+const mcpSettingsFormRef = ref<InstanceType<typeof McpSettingsForm>>();
+const mcpSaving = ref(false);
 
 const menuItems = computed<ConfigMenuItem[]>(() => {
   const items: ConfigMenuItem[] = [];
@@ -161,6 +160,26 @@ const menuItems = computed<ConfigMenuItem[]>(() => {
     });
   }
 
+  for (const group of MCP_GROUPS) {
+    items.push({
+      id: group,
+      name: $t(`system-config.groups.${group}`),
+      group,
+      icon: GROUP_ICONS[group] || 'mdi:connection',
+      category: 'mcp',
+    });
+  }
+
+  for (const group of MODEL_GROUPS) {
+    items.push({
+      id: group,
+      name: $t(`system-config.groups.${group}`),
+      group,
+      icon: GROUP_ICONS[group] || 'mdi:server-outline',
+      category: 'model',
+    });
+  }
+
   return items;
 });
 
@@ -173,6 +192,9 @@ const selectedItem = computed(() =>
 );
 
 const modelConfigFormRef = ref<InstanceType<typeof ModelConfigForm>>();
+const aiAssistantConfigFormRef =
+  ref<InstanceType<typeof AiAssistantConfigForm>>();
+const assistantSaving = ref(false);
 
 const tabItems = computed<ZqTabItem[]>(() => [
   { key: 'oauth', label: $t('system-config.ssoConfig'), icon: Shield },
@@ -184,6 +206,7 @@ const tabItems = computed<ZqTabItem[]>(() => [
     label: $t('system-config.securityConfig'),
     icon: ShieldCheck,
   },
+  { key: 'mcp', label: $t('system-config.mcpConfig'), icon: Link2 },
 ]);
 
 const cardListOptions: CardListOptions<ConfigMenuItem> = {
@@ -203,9 +226,24 @@ async function loadAllConfigs() {
   }
 }
 
+function applySelection(group?: string | null) {
+  const target = resolveConfigGroupFromRoute(group);
+  const item = menuItems.value.find((entry) => entry.id === target);
+  if (!item) {
+    return;
+  }
+  activeTab.value = item.category;
+  selectedMenuId.value = item.id;
+}
+
+function syncUrlFromState() {
+  updateSystemConfigUrl(selectedMenuId.value);
+}
+
 function handleMenuSelect(id: string | undefined) {
   if (id) {
     selectedMenuId.value = id;
+    syncUrlFromState();
   }
 }
 
@@ -215,6 +253,7 @@ function handleTabChange(tab: string) {
   if (items.length > 0 && !items.some((i) => i.id === selectedMenuId.value)) {
     selectedMenuId.value = items[0]!.id;
   }
+  syncUrlFromState();
 }
 
 async function handleSave() {
@@ -267,6 +306,8 @@ async function handleSecuritySave() {
       await loginConfigFormRef.value?.save();
     } else if (selectedMenuId.value === 'security_log') {
       await logConfigFormRef.value?.save();
+    } else if (selectedMenuId.value === 'security_password') {
+      await passwordConfigFormRef.value?.save();
     }
   } finally {
     securitySaving.value = false;
@@ -278,11 +319,51 @@ function handleSecurityReset() {
     loginConfigFormRef.value?.reset();
   } else if (selectedMenuId.value === 'security_log') {
     logConfigFormRef.value?.reset();
+  } else if (selectedMenuId.value === 'security_password') {
+    passwordConfigFormRef.value?.reset();
+  }
+}
+
+async function handleMcpSave() {
+  mcpSaving.value = true;
+  try {
+    await mcpSettingsFormRef.value?.save();
+  } finally {
+    mcpSaving.value = false;
+  }
+}
+
+function handleMcpReset() {
+  mcpSettingsFormRef.value?.reset();
+}
+
+async function handleAssistantSave() {
+  assistantSaving.value = true;
+  try {
+    await aiAssistantConfigFormRef.value?.save();
+  } finally {
+    assistantSaving.value = false;
+  }
+}
+
+async function handleAssistantReset() {
+  try {
+    await ElMessageBox.confirm(
+      $t('system-config.resetConfirm'),
+      $t('system-config.reset'),
+      { type: 'warning' },
+    );
+    await aiAssistantConfigFormRef.value?.reset();
+  } catch {
+    // cancelled
   }
 }
 
 onMounted(() => {
   loadAllConfigs();
+  const group = getCurrentGroupFromUrl();
+  applySelection(group);
+  syncUrlFromState();
 });
 </script>
 
@@ -290,7 +371,7 @@ onMounted(() => {
   <Page auto-content-height>
     <div class="flex h-full">
       <!-- 左侧竖向 Tab -->
-      <div class="bg-background mr-3 flex-shrink-0 rounded-[8px] p-4">
+      <div class="bg-card mr-3 flex-shrink-0 rounded-[8px] p-4">
         <ZqTabs
           v-model="activeTab"
           :items="tabItems"
@@ -299,34 +380,67 @@ onMounted(() => {
         />
       </div>
 
-      <!-- 列表（oauth/notify/sync tab 显示） -->
-      <template v-if="activeTab !== 'model'">
-        <div class="mr-3 w-[250px] flex-shrink-0">
-          <ElCard shadow="never" class="h-full !border-none">
-            <ElScrollbar>
-              <CardList
-                :items="currentItems"
-                :selected-id="selectedMenuId"
-                :options="cardListOptions"
-                :loading="false"
-                class="config-menu"
-                @select="handleMenuSelect"
-              >
-                <template #item="{ item }">
-                  <div class="flex items-center gap-2 text-sm">
-                    <IconifyIcon :icon="item.icon" class="size-4 opacity-60" />
-                    {{ item.name }}
-                  </div>
-                </template>
-              </CardList>
+      <!-- 左侧分组列表 -->
+      <div class="mr-3 w-[250px] flex-shrink-0">
+        <ElCard shadow="never" class="h-full !border-none">
+          <ElScrollbar>
+            <CardList
+              :items="currentItems"
+              :selected-id="selectedMenuId"
+              :options="cardListOptions"
+              :loading="false"
+              class="config-menu"
+              @select="handleMenuSelect"
+            >
+              <template #item="{ item }">
+                <div class="flex items-center gap-2 text-sm">
+                  <IconifyIcon :icon="item.icon" class="size-4 opacity-60" />
+                  {{ item.name }}
+                </div>
+              </template>
+            </CardList>
+          </ElScrollbar>
+        </ElCard>
+      </div>
+
+      <!-- 右侧内容 -->
+      <div class="flex-1 overflow-hidden">
+        <!-- 模型 / 全局助手 -->
+        <template v-if="activeTab === 'model'">
+          <ElCard
+            v-if="selectedMenuId === 'ai_assistant'"
+            shadow="never"
+            class="config-card flex h-full flex-col !border-none"
+          >
+            <template #header>
+              <div class="card-header">
+                <Sparkles class="mr-2 size-5 opacity-60" />
+                <span>{{ selectedItem?.name }}</span>
+                <div class="ml-auto flex gap-2">
+                  <ElButton @click="handleAssistantReset">
+                    {{ $t('system-config.reset') }}
+                  </ElButton>
+                  <ElButton
+                    type="primary"
+                    :loading="assistantSaving"
+                    @click="handleAssistantSave"
+                  >
+                    {{ $t('system-config.save') }}
+                  </ElButton>
+                </div>
+              </div>
+            </template>
+            <ElScrollbar class="flex-1">
+              <AiAssistantConfigForm ref="aiAssistantConfigFormRef" />
             </ElScrollbar>
           </ElCard>
-        </div>
+          <div v-else class="h-full overflow-hidden">
+            <ModelConfigForm ref="modelConfigFormRef" />
+          </div>
+        </template>
 
-        <!-- 右侧内容 -->
-        <div class="flex-1 overflow-hidden">
-          <!-- 同步配置 -->
-          <template v-if="activeTab === 'sync'">
+        <!-- 同步配置 -->
+        <template v-else-if="activeTab === 'sync'">
             <ElCard
               shadow="never"
               class="config-card flex h-full flex-col !border-none"
@@ -458,6 +572,58 @@ onMounted(() => {
                   v-else-if="selectedMenuId === 'security_log'"
                   ref="logConfigFormRef"
                 />
+                <PasswordConfigForm
+                  v-else-if="selectedMenuId === 'security_password'"
+                  ref="passwordConfigFormRef"
+                />
+              </ElScrollbar>
+            </ElCard>
+          </template>
+
+          <!-- MCP -->
+          <template v-else-if="activeTab === 'mcp'">
+            <ElCard
+              shadow="never"
+              class="config-card flex h-full flex-col !border-none"
+            >
+              <template #header>
+                <div class="card-header">
+                  <IconifyIcon
+                    :icon="selectedItem?.icon || ''"
+                    class="mr-2 size-5 opacity-60"
+                  />
+                  <span>{{ selectedItem?.name }}</span>
+                  <div
+                    v-if="selectedMenuId === 'mcp_settings'"
+                    class="ml-auto flex gap-2"
+                  >
+                    <ElTooltip
+                      :content="$t('preferences.resetTip')"
+                      placement="bottom"
+                    >
+                      <ElButton @click="handleMcpReset">
+                        {{ $t('preferences.resetTitle') }}
+                      </ElButton>
+                    </ElTooltip>
+                    <ElButton
+                      type="primary"
+                      :loading="mcpSaving"
+                      @click="handleMcpSave"
+                    >
+                      {{ $t('system-config.save') }}
+                    </ElButton>
+                  </div>
+                </div>
+              </template>
+
+              <ElScrollbar class="flex-1">
+                <McpSettingsForm
+                  v-if="selectedMenuId === 'mcp_settings'"
+                  ref="mcpSettingsFormRef"
+                />
+                <McpLogsForm v-else-if="selectedMenuId === 'mcp_logs'" />
+                <McpConnectForm v-else-if="selectedMenuId === 'mcp_connect'" />
+                <McpServersForm v-else-if="selectedMenuId === 'mcp_servers'" />
               </ElScrollbar>
             </ElCard>
           </template>
@@ -502,19 +668,13 @@ onMounted(() => {
             </ElCard>
           </template>
         </div>
-      </template>
-
-      <!-- 模型配置（model tab） -->
-      <div v-else class="flex-1 overflow-hidden">
-        <ModelConfigForm ref="modelConfigFormRef" />
-      </div>
     </div>
   </Page>
 </template>
 
 <style scoped>
 .config-menu :deep(.el-card__body) {
-  padding: 0;
+  padding: 3;
 }
 
 .config-menu :deep(.mb-4.flex) {

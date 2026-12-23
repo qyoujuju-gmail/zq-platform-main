@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { FormSelectorEmits, FormSelectorProps } from './types';
 
 import { computed, ref, watch } from 'vue';
@@ -10,12 +11,17 @@ import { ElButton, ElOption, ElSelect } from 'element-plus';
 
 import { requestClient } from '#/api/request';
 import { getFormByCodeApi } from '#/api/online-dev/form-manager';
-import { ZqDialog } from '#/components/zq-dialog';
+
+import {
+  formatSelectorRecordLabel,
+  getSelectorLabelFields,
+} from '#/components/form-design/utils/displayLabelFields';
 import {
   isJsonStringListValue,
   normalizeSelectorModelValue,
   parseListLikeValue,
 } from '#/components/zq-form/shared/parseListLikeValue';
+import { resolveFormSelectorListView } from '#/views/online-dev/form-manager/views/views-config';
 import FormDataList from '#/views/online-dev/form-render/components/FormDataList.vue';
 
 defineOptions({
@@ -37,6 +43,8 @@ const props = withDefaults(defineProps<FormSelectorProps>(), {
   expandMultipleToRows: false,
   externalSelectedValues: () => [],
   initialFilters: undefined,
+  sourceFilterParams: undefined,
+  sourceFiltersBlocked: false,
   displayMode: 'table',
   gridColumns: 4,
   appearanceScheme: 'card',
@@ -64,6 +72,39 @@ function toStringArray(source: unknown): string[] {
 }
 
 const dialogVisible = ref(false);
+const resolvedViewConfig = ref<Record<string, any> | null>(null);
+const loadingViewConfig = ref(false);
+
+async function loadSelectorViewConfig() {
+  if (!props.formCode) {
+    resolvedViewConfig.value = null;
+    return;
+  }
+
+  loadingViewConfig.value = true;
+  try {
+    const meta = await getFormByCodeApi(props.formCode);
+    const { viewConfig } = resolveFormSelectorListView(
+      meta.views_config,
+      meta.list_config,
+      props.viewId,
+    );
+    resolvedViewConfig.value = viewConfig;
+  } catch (error) {
+    console.error('加载表单选择器视图配置失败:', error);
+    resolvedViewConfig.value = null;
+  } finally {
+    loadingViewConfig.value = false;
+  }
+}
+
+watch(
+  () => [props.formCode, props.viewId] as const,
+  () => {
+    void loadSelectorViewConfig();
+  },
+  { immediate: true },
+);
 
 // 选中的值
 const selectedValues = ref<Set<string>>(new Set());
@@ -74,8 +115,17 @@ const labelsLoading = ref(false);
 
 // 触发 select-item 事件
 const emitSelectItem = () => {
+  const valueField = props.valueField || 'id';
   const items = [...toSelectedSet(selectedValues.value)]
-    .map((v) => selectedItemsMap.value.get(v))
+    .map((v) => {
+      const mapped = selectedItemsMap.value.get(v);
+      if (mapped) return mapped;
+      // 展开为多行：弹窗里勾选的 id 可能还没进 map，仍要交给父级拆行
+      if (props.expandMultipleToRows) {
+        return { [valueField]: v };
+      }
+      return undefined;
+    })
     .filter(Boolean);
   if (props.multiple) {
     emit('select-item', items.length > 0 ? items : undefined);
@@ -96,9 +146,8 @@ const loadInitialLabels = async (values: any[]) => {
       `/api/online_dev/form-data/${props.formCode}/list`,
       {
         params: {
-          // 必须带上与栅格列表相同的过滤条件（单元号/管线号等）：
-          // 否则同一编码在多条线上都存在时，这里会解析到【别的线】的那条记录，
-          // 覆盖掉用户刚选中的正确项，导致值关联字段（如 weld_joint_id）被写错。
+          // 本地补丁 §038：回查已存值必须带上与栅格列表相同的过滤条件（单元号/管线号等），
+          // 否则同一编码在多条线上都存在时，这里会解析到别的线的那条记录，覆盖刚选中的正确项。
           ...buildGridQueryParams(1, stringValues.length),
           [`filter_${props.valueField}`]: ids,
           pageSize: stringValues.length,
@@ -123,9 +172,22 @@ function getNormalizedValues(val: unknown): string[] {
 watch(
   () => props.modelValue,
   async (val) => {
-    // JSON 字段（varchar/text 存 JSON 字符串）回显时规范化为数组，便于加载标签
+    // JSON 字段（varchar/text 存 JSON 字符串）回显时规范化。
+    // 展开为多行：单元格只保留单个 id，不能写回数组。
     if (isJsonStringListValue(val)) {
-      emit('update:modelValue', normalizeSelectorModelValue(val, props.multiple));
+      const ids = getNormalizedValues(val);
+      // 多个 id 留给子表回显拆行，这里截成第一个会丢掉其余关联
+      if (props.expandMultipleToRows && ids.length > 1) {
+        selectedValues.value = new Set(ids);
+        return;
+      }
+      emit(
+        'update:modelValue',
+        normalizeSelectorModelValue(
+          val,
+          props.multiple && !props.expandMultipleToRows,
+        ),
+      );
       return;
     }
 
@@ -195,9 +257,10 @@ const selectValue = computed(() => {
 // 获取显示标签的辅助函数
 const getItemLabel = (item: any, value: string): string => {
   if (!item) return value;
-  // 如果指定了 labelField，优先使用
-  if (props.labelField && item[props.labelField]) {
-    return item[props.labelField];
+  const fields = getSelectorLabelFields(props);
+  if (fields.length > 0) {
+    const joined = formatSelectorRecordLabel(item, props, '');
+    if (joined) return joined;
   }
   // 尝试常见的标签字段名
   const fallbackFields = ['name', 'label', 'title', 'text'];
@@ -254,9 +317,9 @@ const openDialog = () => {
   if (props.displayMode === 'grid') {
     gridColumnsLocal.value = props.gridColumns || 4;
     appearanceLocal.value = props.appearanceScheme || 'card';
-    loadFieldLabels();
+    void loadFieldLabels();
     if (props.filtersReady) {
-      fetchGridData(1);
+      void fetchGridData(1);
     }
   }
 };
@@ -264,6 +327,14 @@ const openDialog = () => {
 // 确认选择
 const handleConfirm = () => {
   const values = [...toSelectedSet(selectedValues.value)];
+
+  // 展开为多行：不把 id 数组写入当前单元格，由 select-item 拆成多行标量
+  if (props.expandMultipleToRows) {
+    emitSelectItem();
+    dialogVisible.value = false;
+    return;
+  }
+
   const result = props.multiple ? values : values[0] || null;
 
   emit('update:modelValue', result);
@@ -277,8 +348,9 @@ const handleConfirm = () => {
 const handleClear = () => {
   selectedValues.value = new Set();
   selectedItemsMap.value.clear();
-  emit('update:modelValue', props.multiple ? [] : null);
-  emit('change', props.multiple ? [] : null);
+  const empty = props.multiple && !props.expandMultipleToRows ? [] : null;
+  emit('update:modelValue', empty);
+  emit('change', empty);
   emit('select-item', undefined);
 };
 
@@ -287,6 +359,14 @@ const handleRemoveTag = (value: string) => {
   selectedValues.value.delete(value);
   selectedItemsMap.value.delete(value);
   selectedValues.value = new Set(selectedValues.value);
+
+  // 展开为多行：输入框只展示当前行的单个值，移除即清空当前单元格
+  if (props.expandMultipleToRows) {
+    emit('update:modelValue', null);
+    emit('change', null);
+    emit('select-item', undefined);
+    return;
+  }
 
   const values = [...toSelectedSet(selectedValues.value)];
   const result = props.multiple ? values : values[0] || null;
@@ -351,6 +431,9 @@ const gridTotal = ref(0);
 const gridColumnsLocal = ref(props.gridColumns || 4);
 const appearanceLocal = ref(props.appearanceScheme || 'card');
 
+// 数据源字段中文名映射（用于卡片标题说明 / 卡片字段中文注释）
+const fieldLabels = ref<Record<string, string>>({});
+
 watch(
   () => [props.gridColumns, props.appearanceScheme],
   ([c, a]) => {
@@ -384,7 +467,7 @@ function buildGridQueryParams(page: number, pageSize = 200): Record<string, any>
       }
     });
   }
-  // 排序（可选）：本函数同时被栅格列表与初始值标签解析复用，故两处一并生效
+  // 排序（可选，本地补丁 §080）：本函数同时被栅格列表与初始值标签解析复用，两处一并生效
   if (props.sortFields) {
     params.sortFields = props.sortFields;
     if (props.sortOrders) params.sortOrders = props.sortOrders;
@@ -393,7 +476,7 @@ function buildGridQueryParams(page: number, pageSize = 200): Record<string, any>
 }
 
 async function fetchGridData(page = 1, append = false) {
-  if (!props.formCode) return;
+  if (!props.formCode || props.sourceFiltersBlocked) return;
   gridLoading.value = true;
   try {
     const response = await requestClient.get(
@@ -414,7 +497,7 @@ async function fetchGridData(page = 1, append = false) {
 }
 
 function loadGridMore() {
-  fetchGridData(gridPage.value + 1, true);
+  void fetchGridData(gridPage.value + 1, true);
 }
 
 // 白名单可勾选判定：字段为空→看 emptySelectable；命中白名单→可选；否则不可选
@@ -443,9 +526,6 @@ function cardSubFields(row: any): { field: string; label: string; value: string 
     value: row?.[f] != null ? String(row[f]) : '',
   }));
 }
-
-// 数据源字段中文名映射（用于卡片标题说明 / 卡片字段中文注释）
-const fieldLabels = ref<Record<string, string>>({});
 
 async function loadFieldLabels() {
   if (!props.formCode) return;
@@ -513,15 +593,19 @@ function toggleCard(row: any) {
       append-to-body
       destroy-on-close
       :show-fullscreen-button="false"
-      class="form-selector-dialog h-[90%]"
+      content-height="100%"
+      class="form-selector-dialog"
     >
       <div
         v-if="formCode"
-        class="form-data-list-wrapper bg-background-deep rounded-[8px]"
-        :class="displayMode === 'grid' ? 'p-3' : ''"
+        v-loading="loadingViewConfig"
+        class="form-data-list-wrapper bg-background-deep p-3 rounded-[8px]"
       >
         <!-- 过滤依赖未就绪：不加载数据，避免主表联动字段为空时全表拉取 -->
-        <div v-if="!filtersReady" class="no-form-code filter-not-ready">
+        <div
+          v-if="!filtersReady || sourceFiltersBlocked"
+          class="no-form-code filter-not-ready"
+        >
           {{ filtersHint || '请先填写主表关联字段后再选择数据' }}
         </div>
         <!-- 栅格卡片模式 -->
@@ -538,9 +622,24 @@ function toggleCard(row: any) {
             />
             <span class="grid-cols-val">{{ gridColumnsLocal }}</span>
             <div class="scheme-btns">
-              <button :class="{ active: appearanceLocal === 'card' }" @click="appearanceLocal = 'card'">卡片</button>
-              <button :class="{ active: appearanceLocal === 'bordered' }" @click="appearanceLocal = 'bordered'">边框</button>
-              <button :class="{ active: appearanceLocal === 'compact' }" @click="appearanceLocal = 'compact'">紧凑</button>
+              <button
+                :class="{ active: appearanceLocal === 'card' }"
+                @click="appearanceLocal = 'card'"
+              >
+                卡片
+              </button>
+              <button
+                :class="{ active: appearanceLocal === 'bordered' }"
+                @click="appearanceLocal = 'bordered'"
+              >
+                边框
+              </button>
+              <button
+                :class="{ active: appearanceLocal === 'compact' }"
+                @click="appearanceLocal = 'compact'"
+              >
+                紧凑
+              </button>
             </div>
           </div>
           <div
@@ -552,7 +651,10 @@ function toggleCard(row: any) {
               v-for="row in gridData"
               :key="String(row[valueField])"
               class="card"
-              :class="{ selected: selectedValues.has(String(row[valueField])), disabled: !isCardSelectable(row) }"
+              :class="{
+                selected: selectedValues.has(String(row[valueField])),
+                disabled: !isCardSelectable(row),
+              }"
               @click="toggleCard(row)"
             >
               <div class="card-title-wrap">
@@ -561,7 +663,11 @@ function toggleCard(row: any) {
                 </div>
                 <div class="card-title">{{ cardTitle(row) }}</div>
               </div>
-              <div v-for="cf in cardSubFields(row)" :key="cf.field" class="card-row">
+              <div
+                v-for="cf in cardSubFields(row)"
+                :key="cf.field"
+                class="card-row"
+              >
                 <span class="card-row-label">{{ cf.label }}</span>
                 <span class="card-row-value">{{ cf.value }}</span>
               </div>
@@ -569,28 +675,44 @@ function toggleCard(row: any) {
                 v-if="selectableField"
                 class="card-badge"
                 :class="isCardSelectable(row) ? 'ok' : 'disabled'"
-              >{{ row[selectableField] == null || row[selectableField] === '' ? '未录' : String(row[selectableField]) }}</span>
-              <span v-if="!isCardSelectable(row)" class="card-disabled-tag">不可选</span>
+              >
+                {{
+                  row[selectableField] == null || row[selectableField] === ''
+                    ? '未录'
+                    : String(row[selectableField])
+                }}
+              </span>
+              <span v-if="!isCardSelectable(row)" class="card-disabled-tag">
+                不可选
+              </span>
             </div>
           </div>
           <div v-if="gridLoading" class="grid-hint">加载中…</div>
           <div v-else-if="gridData.length < gridTotal" class="grid-hint">
             <ElButton size="small" @click="loadGridMore">加载更多</ElButton>
           </div>
-          <div v-else-if="gridData.length === 0" class="no-form-code">暂无数据</div>
+          <div v-else-if="gridData.length === 0" class="no-form-code">
+            暂无数据
+          </div>
         </template>
 
         <!-- 原表格列表模式 -->
         <FormDataList
           v-else
           :form-code="formCode"
+          :view-config="resolvedViewConfig"
           :show-toolbar="false"
+          :show-margin="false"
           :selection-mode="true"
           :selection-multiple="multiple"
           :selected-values="selectedValues"
           :selection-value-field="valueField"
           :initial-filters="initialFilters"
-          :height-offset="160"
+          :source-filter-params="sourceFilterParams"
+          :source-filters-blocked="sourceFiltersBlocked"
+          :selectable-field="selectableField"
+          :selectable-values="selectableValues"
+          :empty-selectable="emptySelectable"
           @row-select="handleRowSelect"
           @select-all="handleSelectAll"
         />
@@ -628,15 +750,11 @@ function toggleCard(row: any) {
 }
 
 .form-data-list-wrapper {
-  /* height: 74vh; */
-  min-height: 100%;
-}
-
-.filter-not-ready {
-  height: 180px;
-  padding: 0 24px;
-  color: var(--el-color-warning);
-  text-align: center;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
 }
 
 .no-form-code {
@@ -645,6 +763,13 @@ function toggleCard(row: any) {
   justify-content: center;
   height: 200px;
   color: var(--el-text-color-secondary);
+}
+
+.filter-not-ready {
+  height: 180px;
+  padding: 0 24px;
+  color: var(--el-color-warning);
+  text-align: center;
 }
 
 /* ===== 栅格卡片模式 ===== */
@@ -656,61 +781,162 @@ function toggleCard(row: any) {
   font-size: 13px;
   color: var(--el-text-color-secondary);
 }
-.grid-cols-val { font-weight: 600; min-width: 16px; text-align: center; }
-.scheme-btns { display: inline-flex; border: 1px solid var(--el-border-color); border-radius: 8px; overflow: hidden; }
-.scheme-btns button { border: none; background: #fff; padding: 5px 10px; font-size: 13px; cursor: pointer; }
-.scheme-btns button + button { border-left: 1px solid var(--el-border-color); }
-.scheme-btns button.active { background: var(--el-color-primary); color: #fff; }
+.grid-cols-val {
+  min-width: 16px;
+  font-weight: 600;
+  text-align: center;
+}
+.scheme-btns {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+}
+.scheme-btns button {
+  padding: 5px 10px;
+  border: none;
+  background: var(--el-bg-color, #fff);
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  cursor: pointer;
+}
+.scheme-btns button + button {
+  border-left: 1px solid var(--el-border-color);
+}
+.scheme-btns button.active {
+  background: var(--el-color-primary);
+  color: #fff;
+}
 
 .selector-grid {
   display: grid;
   grid-template-columns: repeat(var(--cols, 4), 1fr);
   gap: 12px;
 }
-.card {
+.selector-grid .card {
   position: relative;
+  padding: 12px;
   border: 1px solid var(--el-border-color);
   border-radius: 10px;
-  background: #fff;
-  padding: 12px;
+  background: var(--el-bg-color, #fff);
   cursor: pointer;
-  transition: .12s;
+  transition: 0.12s;
   user-select: none;
 }
-.card:hover { border-color: var(--el-color-primary); box-shadow: 0 2px 8px rgba(24, 95, 165, .12); }
-.card.selected { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.card.selected::after {
-  content: "✓";
-  position: absolute; top: 8px; right: 10px;
-  width: 20px; height: 20px; line-height: 20px; text-align: center;
-  background: var(--el-color-primary); color: #fff; border-radius: 50%; font-size: 12px;
+.selector-grid .card:hover {
+  border-color: var(--el-color-primary);
+  box-shadow: 0 2px 8px rgb(24 95 165 / 12%);
 }
-.card.disabled { background: #f1efef; color: #999; cursor: not-allowed; border-style: dashed; }
-.card.disabled:hover { box-shadow: none; border-color: var(--el-border-color); }
-.card-title-wrap { margin-bottom: 8px; }
-.card-title-label { font-size: 11px; color: var(--el-text-color-secondary); margin-bottom: 2px; letter-spacing: .5px; }
+.selector-grid .card.selected {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+.selector-grid .card.selected::after {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 20px;
+  height: 20px;
+  line-height: 20px;
+  text-align: center;
+  background: var(--el-color-primary);
+  color: #fff;
+  border-radius: 50%;
+  font-size: 12px;
+  content: '✓';
+}
+.selector-grid .card.disabled {
+  background: var(--el-fill-color-light, #f1efef);
+  color: var(--el-text-color-placeholder);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+.selector-grid .card.disabled:hover {
+  border-color: var(--el-border-color);
+  box-shadow: none;
+}
+.card-title-wrap {
+  margin-bottom: 8px;
+}
+.card-title-label {
+  margin-bottom: 2px;
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+  letter-spacing: 0.5px;
+}
 .card-title {
-  font-size: 22px; font-weight: 800; color: var(--el-color-primary);
-  line-height: 1.15; letter-spacing: .5px;
-  padding: 2px 0 4px; border-bottom: 2px solid var(--el-color-primary-light-5);
   display: inline-block;
+  padding: 2px 0 4px;
+  border-bottom: 2px solid var(--el-color-primary-light-5);
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--el-color-primary);
+  line-height: 1.15;
+  letter-spacing: 0.5px;
 }
-.card-row { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; display: flex; gap: 6px; }
-.card-row-label { color: #999; }
-.card-badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; margin-top: 6px; }
-.card-badge.ok { background: #eaf3de; color: #3b6d11; }
-.card-badge.disabled { background: #f1efef; color: #888; }
-.card-disabled-tag { position: absolute; bottom: 8px; right: 10px; font-size: 11px; color: #b00; }
+.card-row {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.7;
+}
+.card-row-label {
+  color: var(--el-text-color-placeholder);
+}
+.card-badge {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+}
+.card-badge.ok {
+  background: #eaf3de;
+  color: #3b6d11;
+}
+.card-badge.disabled {
+  background: var(--el-fill-color-light, #f1efef);
+  color: var(--el-text-color-placeholder);
+}
+.card-disabled-tag {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  font-size: 11px;
+  color: #b00;
+}
 /* scheme: bordered */
-.selector-grid.scheme-bordered .card { border-radius: 4px; padding: 10px; }
-.selector-grid.scheme-bordered .card-title { font-size: 18px; }
+.selector-grid.scheme-bordered .card {
+  padding: 10px;
+  border-radius: 4px;
+}
+.selector-grid.scheme-bordered .card-title {
+  font-size: 18px;
+}
 /* scheme: compact */
-.selector-grid.scheme-compact { gap: 8px; }
-.selector-grid.scheme-compact .card { padding: 8px; border-radius: 6px; }
-.selector-grid.scheme-compact .card-title { font-size: 16px; margin-bottom: 2px; }
-.selector-grid.scheme-compact .card-row { line-height: 1.4; }
-.selector-grid.scheme-compact .card-badge { display: none; }
-.grid-hint { text-align: center; padding: 12px; color: var(--el-text-color-secondary); }
+.selector-grid.scheme-compact {
+  gap: 8px;
+}
+.selector-grid.scheme-compact .card {
+  padding: 8px;
+  border-radius: 6px;
+}
+.selector-grid.scheme-compact .card-title {
+  margin-bottom: 2px;
+  font-size: 16px;
+}
+.selector-grid.scheme-compact .card-row {
+  line-height: 1.4;
+}
+.selector-grid.scheme-compact .card-badge {
+  display: none;
+}
+.grid-hint {
+  padding: 12px;
+  text-align: center;
+  color: var(--el-text-color-secondary);
+}
 </style>
 
 <style>
@@ -721,5 +947,22 @@ function toggleCard(row: any) {
 
 .form-selector-dialog .el-dialog__body {
   padding: 0;
+}
+
+.form-selector-dialog.el-dialog {
+  display: flex;
+  flex-direction: column;
+  height: 90vh;
+  max-height: 90vh;
+}
+
+.form-selector-dialog .form-data-list-wrapper .form-data-list {
+  flex: 1;
+  min-height: 0;
+}
+
+.form-selector-dialog .form-data-split-layout,
+.form-selector-dialog .fu-page-container {
+  min-height: 0;
 }
 </style>

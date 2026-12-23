@@ -113,9 +113,16 @@ export const useAppContextStore = defineStore('app-context', () => {
   }
 
   /**
+   * 子应用开发模式入口（表单管理）
+   */
+  function getSubAppDevelopUrl(code: string): string {
+    return `${getSubAppUrl(code, true)}/online-dev/form-manager`;
+  }
+
+  /**
    * 获取当前上下文的路由路径
    * 在子应用模式下会自动添加 /app/{code} 或 /app-dev/{code} 前缀
-   * @param path 原始路由路径（如 /ai-platform/workflow/editor/123）
+   * @param path 原始路由路径（如 /logic-engine/workflow/editor/123）
    */
   function getContextPath(path: string): string {
     if (!appCode.value) {
@@ -145,6 +152,7 @@ export const useAppContextStore = defineStore('app-context', () => {
     setAppCode,
     clear,
     getSubAppUrl,
+    getSubAppDevelopUrl,
     getContextPath,
     $reset,
   };

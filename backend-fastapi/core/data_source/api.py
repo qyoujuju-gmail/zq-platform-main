@@ -124,6 +124,10 @@ async def ai_generate_sql(
     try:
         # 将表关系转换为字典格式
         table_relations = [rel.model_dump() for rel in body.table_relations] if body.table_relations else []
+        conversation_history = [
+            {'role': item.role, 'content': item.content}
+            for item in (body.conversation_history or [])
+        ]
         
         result = await DataSourceService.ai_generate_sql(
             db=db,
@@ -136,6 +140,10 @@ async def ai_generate_sql(
             table_relations=table_relations,
             include_table_relations=body.include_table_relations,
             model_id=body.model_id,
+            conversation_history=conversation_history,
+            current_sql=body.current_sql,
+            enable_thinking=body.enable_thinking,
+            sql_type=body.sql_type,
         )
         return result
     except ValueError as e:
@@ -143,6 +151,59 @@ async def ai_generate_sql(
     except Exception as e:
         logger.error(f"AI 生成 SQL 失败: {str(e)}")
         raise HTTPException(status_code=500, detail=f"生成失败: {str(e)}")
+
+
+@router.post(
+    "/ai/generate-sql/stream",
+    summary="AI 生成 SQL（流式）",
+)
+async def ai_generate_sql_stream(
+    body: AIGenerateSqlRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """流式返回 AI 思考过程与 SQL 内容（SSE）"""
+    import json
+
+    table_relations = [rel.model_dump() for rel in body.table_relations] if body.table_relations else []
+    conversation_history = [
+        {'role': item.role, 'content': item.content}
+        for item in (body.conversation_history or [])
+    ]
+
+    async def generate():
+        try:
+            async for event in DataSourceService.ai_generate_sql_stream(
+                db,
+                user_question=body.user_question,
+                db_connection=body.db_connection,
+                database=body.database,
+                schema_name=body.schema_name,
+                selected_tables=body.selected_tables,
+                table_fields=body.table_fields,
+                table_relations=table_relations,
+                include_table_relations=body.include_table_relations,
+                model_id=body.model_id,
+                conversation_history=conversation_history,
+                current_sql=body.current_sql,
+                enable_thinking=body.enable_thinking,
+                sql_type=body.sql_type,
+            ):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        except ValueError as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)}, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            logger.error("AI 流式生成 SQL 失败: %s", str(e))
+            yield f"data: {json.dumps({'type': 'error', 'message': f'生成失败: {str(e)}'}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 @router.post("/test", summary="测试数据源配置")
@@ -180,13 +241,19 @@ async def test_data_source(
             'result_type': body.result_type,
             'list_config': body.list_config,
             'tree_config': body.tree_config,
+            'page_config': body.page_config,
             'field_mapping': body.field_mapping,
             'chart_config': body.chart_config,
         }
 
         data = await DataSourceService.execute_temp(db, config, body.params)
 
-        total = len(data) if isinstance(data, list) else 1
+        if isinstance(data, dict) and 'items' in data and 'total' in data:
+            total = data.get('total') or 0
+        elif isinstance(data, list):
+            total = len(data)
+        else:
+            total = 1
 
         return {
             'data': data,
@@ -375,9 +442,16 @@ async def preview_data_source(
         if isinstance(data, list) and len(data) > body.limit:
             data = data[:body.limit]
 
+        if isinstance(data, dict) and 'items' in data and 'total' in data:
+            total = data.get('total') or 0
+        elif isinstance(data, list):
+            total = len(data)
+        else:
+            total = 1
+
         return {
             'data': data,
-            'total': len(data) if isinstance(data, list) else 1,
+            'total': total,
             'limited': body.limit
         }
     except ValueError as e:

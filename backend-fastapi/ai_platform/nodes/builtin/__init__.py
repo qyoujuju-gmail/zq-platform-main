@@ -34,7 +34,15 @@ from .dashboard_publish_node import DashboardPublishNode
 from .system_summary_node import SystemSummaryNode
 from .subflow_node import SubflowNode
 from .text_to_sql_node import TextToSqlNode
+from .text_to_schema_node import TextToSchemaNode
+from .text_to_form_ui_node import TextToFormUINode
+from .text_to_custom_block_script_node import TextToCustomBlockScriptNode
+from .text_to_form_script_node import TextToFormScriptNode
+from .text_to_workflow_code_node import TextToWorkflowCodeNode
 from .knowledge_retrieval_node import KnowledgeRetrievalNode
+from .message_push_node import MessagePushNode
+from .excel_parse_node import ExcelParseNode
+from .word_generate_node import WordGenerateNode
 from .form_data_node import (
     FormDataCreateNode,
     FormDataReadNode,
@@ -96,6 +104,12 @@ __all__ = [
     'SubflowNode',
     # Text-to-SQL 节点
     'TextToSqlNode',
+    # Text-to-Schema 节点
+    'TextToSchemaNode',
+    'TextToFormUINode',
+    'TextToCustomBlockScriptNode',
+    'TextToFormScriptNode',
+    'TextToWorkflowCodeNode',
     # 表单数据节点
     'FormDataCreateNode',
     'FormDataReadNode',
@@ -105,4 +119,10 @@ __all__ = [
     'FormSchemaToLLMNode',
     # 知识库节点
     'KnowledgeRetrievalNode',
+    # 消息推送节点
+    'MessagePushNode',
+    # Excel 解析节点
+    'ExcelParseNode',
+    # Word 生成节点
+    'WordGenerateNode',
 ]

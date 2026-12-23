@@ -64,6 +64,7 @@ export const INDEX_DEFAULT_VALUE_TYPES = new Set([
   'checkbox',
   'radio',
   'select',
+  'transfer',
 ]);
 
 export function supportsIndexDefaultValue(type?: string): boolean {
@@ -128,7 +129,7 @@ export function isMultipleOptionComponent(item: {
   props?: { multiple?: boolean };
   type?: string;
 }): boolean {
-  if (item.type === 'checkbox') return true;
+  if (item.type === 'checkbox' || item.type === 'transfer') return true;
   return item.type === 'select' && !!item.props?.multiple;
 }
 
@@ -198,7 +199,10 @@ export function resolveItemDefaultValue(
     return resolveIndexDefaultValue(item, options);
   }
 
-  if (item.type === 'checkbox' && !Array.isArray(item.defaultValue)) {
+  if (
+    (item.type === 'checkbox' || item.type === 'transfer') &&
+    !Array.isArray(item.defaultValue)
+  ) {
     return [item.defaultValue];
   }
 

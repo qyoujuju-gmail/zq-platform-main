@@ -1,0 +1,31 @@
+/* ElDialog append-to-body 会 teleport 到 body，样式必须全局 */
+.js-script-editor-dialog.el-dialog.is-fullscreen {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  max-height: 100vh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.js-script-editor-dialog.el-dialog.is-fullscreen .js-script-editor-dialog__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  height: 0;
+  padding: 0 !important;
+  overflow: hidden;
+  background-color: hsl(var(--background-deep));
+}
+
+.js-script-editor-dialog__shell {
+  height: 100%;
+  min-height: 0;
+}
+
+.js-script-editor-dialog__content {
+  height: 100%;
+  min-height: 0;
+}

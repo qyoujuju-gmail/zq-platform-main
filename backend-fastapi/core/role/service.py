@@ -28,6 +28,7 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
         role_data = data.model_dump(exclude={'menu_ids', 'permission_ids', 'dept_ids'})
         
         role = Role(**role_data)
+        cls.apply_create_audit_fields(role)
         db.add(role)
         await db.flush()
         
@@ -70,6 +71,8 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
         
         for field, value in update_data.items():
             setattr(role, field, value)
+
+        cls.apply_update_audit_fields(role)
         
         # 更新多对多关系
         menu_or_permission_updated = False
@@ -420,8 +423,8 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
         
         增量更新策略：
         - 菜单：全量替换（前端始终加载完整菜单树）
-        - 权限：只替换 loaded_menu_ids 对应菜单下的权限，保留未加载菜单的原有权限
-          如果 loaded_menu_ids 为空列表或 None，则全量替换权限（兼容旧逻辑）
+        - 权限：与菜单勾选相互独立。仅当 loaded_menu_ids 非空时，替换对应菜单下的权限，
+          保留未加载菜单的原有权限；为空时不更新权限（仅更新菜单，避免误清空）。
         """
         role = await cls.get_by_id_with_relations(db, role_id)
         if not role:
@@ -438,13 +441,13 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
         if loaded_menu_ids:
             # 增量更新：只替换已加载菜单下的权限
             loaded_menu_set = set(loaded_menu_ids)
-            
+
             # 保留未加载菜单下的原有权限
             kept_permissions = [
                 p for p in (role.permissions or [])
                 if p.menu_id not in loaded_menu_set
             ]
-            
+
             # 获取前端提交的权限（已加载菜单下用户选择的权限）
             new_permissions = []
             if permission_ids:
@@ -452,19 +455,9 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
                     select(Permission).where(Permission.id.in_(permission_ids))
                 )
                 new_permissions = list(result.scalars().all())
-            
-            # 合并：未加载菜单的旧权限 + 已加载菜单的新权限
+
+            # 合并：未加载菜单的旧权限 + 已加载菜单的新权限（不依赖菜单是否勾选）
             role.permissions = kept_permissions + new_permissions
-        else:
-            # 兼容旧逻辑：全量替换
-            if permission_ids:
-                result = await db.execute(
-                    select(Permission).where(Permission.id.in_(permission_ids))
-                )
-                permissions = list(result.scalars().all())
-            else:
-                permissions = []
-            role.permissions = permissions
         
         await db.commit()
         
@@ -497,8 +490,8 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
             priority=source_role.priority,
             description=source_role.description,
             remark=f"复制自角色: {source_role.name}",
-            sys_creator_id=creator_id
         )
+        cls.apply_create_audit_fields(new_role, current_user_id=creator_id)
         db.add(new_role)
         await db.flush()
         
@@ -536,14 +529,46 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
         return True
     
     @classmethod
+    async def _get_assignable_menus(
+        cls,
+        db: AsyncSession,
+        application_id: Optional[str] = None,
+    ):
+        """获取可分配的菜单：排除已删除/不存在应用下的应用菜单。"""
+        from core.application.model import Application
+        from core.menu.model import Menu
+
+        query = select(Menu).where(Menu.is_deleted == False)  # noqa: E712
+        if application_id:
+            # 指定应用时：系统脚手架 + 该应用菜单
+            query = query.where(
+                or_(
+                    Menu.is_system == True,  # noqa: E712
+                    Menu.application_id == application_id,
+                )
+            )
+        else:
+            # 全部应用：系统菜单 + 无应用菜单 + 仍存在且未删除的应用菜单
+            valid_app_ids = select(Application.id).where(
+                Application.is_deleted == False  # noqa: E712
+            )
+            query = query.where(
+                or_(
+                    Menu.is_system == True,  # noqa: E712
+                    Menu.application_id.is_(None),
+                    Menu.application_id.in_(valid_app_ids),
+                )
+            )
+        result = await db.execute(query.order_by(Menu.order))
+        return list(result.scalars().all())
+
+    @classmethod
     async def get_menu_permission_tree(cls, db: AsyncSession, role: Role) -> Dict[str, Any]:
         """获取角色的菜单权限树"""
-        from core.menu.model import Menu
         from core.permission.model import Permission
         
-        # 获取所有菜单
-        result = await db.execute(select(Menu).where(Menu.is_deleted == False))  # noqa: E712
-        all_menus = list(result.scalars().all())
+        # 获取可分配菜单（过滤已删除应用的孤儿菜单）
+        all_menus = await cls._get_assignable_menus(db)
         
         # 获取该角色已分配的权限ID和菜单ID
         role_permission_ids = set(p.id for p in role.permissions) if role.permissions else set()
@@ -626,18 +651,13 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
             role: 角色对象
             application_id: 应用ID，如果指定则只返回该应用的菜单
         """
-        from core.menu.model import Menu
         from core.permission.model import Permission
         
         # 获取该角色已选中的菜单ID
         role_menu_ids = set(m.id for m in role.menus) if role.menus else set()
         
-        # 获取菜单，支持按应用过滤
-        query = select(Menu).where(Menu.is_deleted == False)  # noqa: E712
-        if application_id:
-            query = query.where(Menu.application_id == application_id)
-        result = await db.execute(query)
-        all_menus = list(result.scalars().all())
+        # 获取可分配菜单（过滤已删除应用的孤儿菜单）
+        all_menus = await cls._get_assignable_menus(db, application_id=application_id)
         
         # 统计每个菜单的权限数量
         permission_counts = {}
@@ -662,6 +682,7 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
                 'name': menu.name,
                 'parent_id': menu.parent_id,
                 'application_id': menu.application_id,
+                'is_system': bool(menu.is_system),
                 'checked': menu.id in role_menu_ids,
                 'permission_count': permission_counts.get(menu.id, 0),
                 'children': [],
@@ -690,14 +711,6 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
         # 获取该角色已选中的权限ID
         role_permission_ids = set(p.id for p in role.permissions) if role.permissions else set()
         
-        # 权限类型映射
-        PERMISSION_TYPE_MAP = {
-            0: '按钮权限',
-            1: 'API权限',
-            2: '数据权限',
-            3: '其他权限',
-        }
-        
         # 获取该菜单的所有权限
         result = await db.execute(
             select(Permission).where(
@@ -708,22 +721,56 @@ class RoleService(BaseService[Role, RoleCreate, RoleUpdate]):
         )
         permissions = list(result.scalars().all())
         
-        permission_list = []
-        for perm in permissions:
-            permission_type = perm.permission_type if perm.permission_type is not None else 3
-            permission_type_display = PERMISSION_TYPE_MAP.get(permission_type, '其他权限')
-            
-            permission_list.append({
-                'id': perm.id,
-                'label': perm.name,
-                'name': perm.name,
-                'code': perm.code,
-                'permission_type': permission_type,
-                'permission_type_display': permission_type_display,
-                'checked': perm.id in role_permission_ids,
-            })
-        
         return {
             'menu_id': menu_id,
-            'permissions': permission_list,
+            'permissions': [
+                cls._serialize_permission(perm, role_permission_ids)
+                for perm in permissions
+            ],
+        }
+
+    PERMISSION_TYPE_MAP = {
+        0: '按钮权限',
+        1: 'API权限',
+        2: '数据权限',
+        3: '其他权限',
+    }
+
+    @classmethod
+    def _serialize_permission(cls, perm, role_permission_ids: set) -> Dict[str, Any]:
+        permission_type = perm.permission_type if perm.permission_type is not None else 3
+        return {
+            'id': perm.id,
+            'label': perm.name,
+            'name': perm.name,
+            'code': perm.code,
+            'menu_id': perm.menu_id,
+            'api_path': perm.api_path,
+            'http_method': perm.http_method,
+            'http_method_display': perm.get_http_method_display() if perm.api_path else None,
+            'permission_type': permission_type,
+            'permission_type_display': cls.PERMISSION_TYPE_MAP.get(permission_type, '其他权限'),
+            'checked': perm.id in role_permission_ids,
+        }
+
+    @classmethod
+    async def get_all_permissions(cls, db: AsyncSession, role: Role) -> Dict[str, Any]:
+        """获取角色可分配的全部权限列表（含勾选状态）"""
+        from core.permission.model import Permission
+
+        role_permission_ids = set(p.id for p in role.permissions) if role.permissions else set()
+
+        result = await db.execute(
+            select(Permission).where(
+                Permission.is_active == True,  # noqa: E712
+                Permission.is_deleted == False,  # noqa: E712
+            )
+        )
+        permissions = list(result.scalars().all())
+
+        return {
+            'permissions': [
+                cls._serialize_permission(perm, role_permission_ids)
+                for perm in permissions
+            ],
         }

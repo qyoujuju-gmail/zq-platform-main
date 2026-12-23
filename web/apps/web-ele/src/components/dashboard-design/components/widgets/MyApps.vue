@@ -3,6 +3,7 @@ import type { DashboardWidget } from '#/components/dashboard-design';
 import type { ApplicationListItem } from '#/api/core/application';
 
 import { computed, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { AppWindow, ChevronRight, IconifyIcon } from '@vben/icons';
 import { $t } from '@vben/locales';
@@ -14,6 +15,8 @@ import { getApplicationListApi } from '#/api/core/application';
 const props = defineProps<{
   widget: DashboardWidget;
 }>();
+
+const router = useRouter();
 
 // 应用列表
 const appList = ref<ApplicationListItem[]>([]);
@@ -44,12 +47,12 @@ const loadApps = async () => {
 
 // 点击应用
 const handleClick = (app: ApplicationListItem) => {
-  window.open(`${window.location.origin}/app/${app.code}`, '_blank');
+  void router.push(`/app/${app.code}`);
 };
 
 // 点击更多
 const handleMore = () => {
-  window.open(`${window.location.origin}/application`, '_blank');
+  void router.push('/application');
 };
 
 onMounted(() => {

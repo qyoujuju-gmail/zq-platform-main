@@ -10,8 +10,14 @@ import { TinyColor } from '@ctrl/tinycolor';
  */
 function convertToHsl(color: string): string {
   const { a, h, l, s } = new TinyColor(color).toHsl();
-  const hsl = `hsl(${Math.round(h)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%)`;
-  return a < 1 ? `${hsl} ${a}` : hsl;
+  const hRound = Math.round(h);
+  const sRound = Math.round(s * 100);
+  const lRound = Math.round(l * 100);
+  // 带透明度时使用 hsla，保证 TinyColor 可正确回读；不透明用现代 hsl 语法
+  if (a < 1) {
+    return `hsla(${hRound}, ${sRound}%, ${lRound}%, ${a})`;
+  }
+  return `hsl(${hRound} ${sRound}% ${lRound}%)`;
 }
 
 /**

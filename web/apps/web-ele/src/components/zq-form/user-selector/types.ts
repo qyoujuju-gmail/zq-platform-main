@@ -31,6 +31,8 @@ export interface UserSelectorProps extends Partial<
   readonly?: boolean; // 只读模式（显示值但不可修改）
   selectionScope?: SelectionScopeConfig;
   formData?: Record<string, any>;
+  /** 候选用户 ID 白名单（不传=不限制；传空数组=不允许选人） */
+  allowedUserIds?: string[];
 }
 
 export interface UserSelectorEmits {

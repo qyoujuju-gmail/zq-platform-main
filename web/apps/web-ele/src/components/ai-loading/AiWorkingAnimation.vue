@@ -166,7 +166,8 @@ onUnmounted(() => {
     </div>
 
     <!-- 工作场景 -->
-    <div class="workspace">
+    <div class="workspace-scale">
+      <div class="workspace">
       <!-- 数据流连接线 -->
       <svg class="data-flow" viewBox="0 0 300 200">
         <path class="flow-path path-1" d="M0,100 Q75,50 150,100 T300,100" />
@@ -348,6 +349,7 @@ onUnmounted(() => {
         <span class="code-snippet" style="--x: 12%; --y: 45%; --d: 3.2s">await fetch</span>
         <span class="code-snippet" style="--x: 75%; --y: 85%; --d: 4s">.then(res)</span>
       </div>
+      </div>
     </div>
 
     <!-- 文字区域 -->
@@ -377,11 +379,13 @@ onUnmounted(() => {
 <style scoped>
 .ai-working-container {
   position: relative;
+  container-type: inline-size;
+  container-name: ai-working;
   width: 100%;
   height: 100%;
-  min-height: 400px;
-  overflow: hidden;
-  background: hsl(var(--card));
+  min-height: clamp(200px, 52cqw, 400px);
+  /* 避免天线/头顶被裁切；横向溢出仍由外层 chatbox 控制 */
+  overflow: visible;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -538,13 +542,32 @@ onUnmounted(() => {
   }
 }
 
+/* 工作场景外层：按容器宽度缩放，避免窄面板里机器人过大 */
+.workspace-scale {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 100%;
+  height: 260px;
+  /* 给天线 / 信号波留出顶部空间，防止缩放后头顶被裁 */
+  padding-top: 28px;
+  box-sizing: border-box;
+  margin-bottom: 16px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
 /* 工作场景 */
 .workspace {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-bottom: 30px;
+  margin-bottom: 0;
+  transform: scale(1);
+  transform-origin: center bottom;
+  transition: transform 0.2s ease;
 }
 
 /* 数据流 SVG */
@@ -1659,6 +1682,93 @@ onUnmounted(() => {
   }
   50% {
     box-shadow: 0 0 12px hsl(var(--primary));
+  }
+}
+
+/* 按容器宽度适配机器人尺寸（悬浮窗 ~400px / 中等 / 宽屏） */
+@container ai-working (max-width: 420px) {
+  .workspace-scale {
+    height: 200px;
+    padding-top: 24px;
+    margin-bottom: 8px;
+  }
+
+  .workspace {
+    transform: scale(0.68);
+  }
+
+  .flying-code,
+  .floating,
+  .particles {
+    display: none;
+  }
+
+  .thought-bubble {
+    right: -36px;
+    top: -36px;
+    padding: 4px 8px;
+    font-size: 10px;
+  }
+
+  .title {
+    font-size: 1.15rem;
+  }
+
+  .subtitle {
+    font-size: 0.8rem;
+    padding: 0 8px;
+  }
+}
+
+@container ai-working (max-width: 360px) {
+  .workspace-scale {
+    height: 172px;
+    padding-top: 20px;
+    margin-bottom: 4px;
+  }
+
+  .workspace {
+    transform: scale(0.55);
+  }
+
+  .thought-bubble {
+    display: none;
+  }
+
+  .data-flow {
+    opacity: 0.05;
+  }
+}
+
+@container ai-working (min-width: 421px) and (max-width: 640px) {
+  .workspace-scale {
+    height: 230px;
+    padding-top: 26px;
+    margin-bottom: 12px;
+  }
+
+  .workspace {
+    transform: scale(0.85);
+  }
+
+  .flying-code {
+    opacity: 0.35;
+  }
+
+  .floating .code-snippet:nth-child(n + 4) {
+    display: none;
+  }
+}
+
+@container ai-working (min-width: 900px) {
+  .workspace-scale {
+    height: 300px;
+    padding-top: 32px;
+    margin-bottom: 20px;
+  }
+
+  .workspace {
+    transform: scale(1.12);
   }
 }
 </style>

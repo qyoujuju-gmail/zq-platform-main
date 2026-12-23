@@ -1,6 +1,7 @@
 {
   "layout": {
-    "poweredBy": "Powered by ZQ-Platform"
+    "poweredBy": "Powered by ZQ-Platform",
+    "mainAppHome": "Main App Home"
   },
   "actionMessage": {
     "createSuccess": "Created successfully",

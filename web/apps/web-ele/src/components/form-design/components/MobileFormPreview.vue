@@ -3,6 +3,9 @@ import type { FormItemSchema } from '../store/formDesignStore';
 
 import { computed, ref } from 'vue';
 
+import { IconifyIcon } from '@vben/icons';
+import { $t } from '@vben/locales';
+
 defineOptions({ name: 'MobileFormPreview' });
 const props = defineProps<{ isNested?: boolean; items: FormItemSchema[] }>();
 
@@ -21,12 +24,15 @@ const SKIP_TYPES = new Set([
 const STANDALONE_TYPES = new Set([
   'alert',
   'collapse',
+  'custom-block',
   'qrcode-generator',
   'barcode-generator',
   'signature-pad',
   'steps',
   'sub-table',
   'tabs',
+  'zq-collapse',
+  'zq-tabs',
   'title',
 ]);
 const TAG_SELECTOR_TYPES = new Set([
@@ -37,6 +43,7 @@ const TAG_SELECTOR_TYPES = new Set([
   'table-selector',
   'user-selector',
 ]);
+const WEB_UNSUPPORTED_TYPES = new Set(['transfer']);
 const PICKER_TYPES = new Set([
   'cascader',
   'date',
@@ -48,10 +55,19 @@ const PICKER_TYPES = new Set([
   'tree-select',
 ]);
 
+function shouldSkipMobilePreviewItem(item: FormItemSchema) {
+  if (SKIP_TYPES.has(item.type)) return true;
+  // 仅作嵌套列定义的子表：移动端预览也不展示
+  if (item.type === 'sub-table' && (item as any).props?.nestHostOnly) {
+    return true;
+  }
+  return false;
+}
+
 function flattenItems(items: FormItemSchema[]): FormItemSchema[] {
   const r: FormItemSchema[] = [];
   for (const item of items) {
-    if (SKIP_TYPES.has(item.type)) continue;
+    if (shouldSkipMobilePreviewItem(item)) continue;
     if (item.type === 'grid') {
       // 按行渲染：先遍历行索引，再遍历列
       const columns = item.columns || [];
@@ -59,7 +75,7 @@ function flattenItems(items: FormItemSchema[]): FormItemSchema[] {
       for (let rowIndex = 0; rowIndex < maxRows; rowIndex++) {
         for (const col of columns) {
           const child = (col.children || [])[rowIndex];
-          if (child && !SKIP_TYPES.has(child.type)) {
+          if (child && !shouldSkipMobilePreviewItem(child)) {
             r.push(child);
           }
         }
@@ -107,12 +123,16 @@ function getStep(id: string) {
   if (stepMap.value[id] === undefined) stepMap.value[id] = 0;
   return stepMap.value[id];
 }
-function colOpen(id: string, i: number) {
-  if (!colMap.value[id]) colMap.value[id] = new Set([0]);
+function colOpen(id: string, i: number, defaultOpen = true) {
+  if (!colMap.value[id]) {
+    colMap.value[id] = defaultOpen ? new Set([0]) : new Set();
+  }
   return colMap.value[id].has(i);
 }
-function togCol(id: string, i: number) {
-  if (!colMap.value[id]) colMap.value[id] = new Set([0]);
+function togCol(id: string, i: number, defaultOpen = true) {
+  if (!colMap.value[id]) {
+    colMap.value[id] = defaultOpen ? new Set([0]) : new Set();
+  }
   const s = colMap.value[id];
   if (s.has(i)) s.delete(i);
   else s.add(i);
@@ -182,6 +202,31 @@ function isLast(items: FormItemSchema[], idx: number) {
           </div>
         </div>
         <div
+          v-else-if="group.item.type === 'custom-block'"
+          class="mp-alert mp-alert--warning"
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            style="flex-shrink: 0; margin-top: 1px"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </svg>
+          <div class="mp-alert-title">
+            {{
+              group.item.label ||
+              $t('form-design.material.components.customBlock')
+            }}
+            · {{ $t('form-design.mobileUnsupported') }}
+          </div>
+        </div>
+        <div
           v-else-if="group.item.type === 'tabs'"
           class="mp-card mp-tabs-wrap"
         >
@@ -214,6 +259,35 @@ function isLast(items: FormItemSchema[], idx: number) {
                 left: `${(100 / Math.max((group.item.items || []).length, 1)) * getTab(group.item.id)}%`,
               }"
             ></div>
+          </div>
+          <div class="mp-tabs-content">
+            <MobileFormPreview
+              :items="
+                (group.item.items || [])[getTab(group.item.id)]?.children || []
+              "
+              :is-nested="true"
+            />
+          </div>
+        </div>
+        <div
+          v-else-if="group.item.type === 'zq-tabs'"
+          class="mp-card mp-tabs-wrap"
+        >
+          <div class="mp-tabs-nav mp-tabs-nav--card">
+            <div
+              v-for="(tab, ti) in group.item.items || []"
+              :key="ti"
+              class="mp-tab"
+              :class="{ 'mp-tab--active': getTab(group.item.id) === ti }"
+              @click="setTab(group.item.id, ti)"
+            >
+              <IconifyIcon
+                v-if="tab.icon"
+                :icon="tab.icon"
+                class="mr-1 inline-block size-3.5 align-middle"
+              />
+              {{ tab.label }}
+            </div>
           </div>
           <div class="mp-tabs-content">
             <MobileFormPreview
@@ -322,6 +396,58 @@ function isLast(items: FormItemSchema[], idx: number) {
             </div>
           </div>
         </div>
+        <div v-else-if="group.item.type === 'zq-collapse'" class="mp-card">
+          <div class="mp-collapse-item mp-collapse-item--last">
+            <div
+              class="mp-collapse-header"
+              @click="
+                togCol(
+                  group.item.id,
+                  0,
+                  group.item.props?.defaultExpanded !== false,
+                )
+              "
+            >
+              <span class="mp-collapse-title">{{
+                group.item.props?.title ||
+                $t('form-design.material.components.zqCollapse')
+              }}</span>
+              <svg
+                class="mp-collapse-arrow mp-collapse-arrow-svg"
+                :class="{
+                  'mp-collapse-arrow--up': colOpen(
+                    group.item.id,
+                    0,
+                    group.item.props?.defaultExpanded !== false,
+                  ),
+                }"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </div>
+            <div
+              class="mp-collapse-body"
+              :class="{
+                'mp-collapse-body--open': colOpen(
+                  group.item.id,
+                  0,
+                  group.item.props?.defaultExpanded !== false,
+                ),
+              }"
+            >
+              <MobileFormPreview
+                :items="group.item.children || []"
+                :is-nested="true"
+              />
+            </div>
+          </div>
+        </div>
         <div
           v-else-if="group.item.type === 'sub-table'"
           class="mp-subtable"
@@ -375,6 +501,18 @@ function isLast(items: FormItemSchema[], idx: number) {
                   <div v-else-if="child.type==='textarea'" class="mp-cell mp-cell--col" :class="{'mp-row-last':ci===(group.item.children||[]).slice(0,4).length-1}">
                     <div class="mp-cell-lr"><span v-if="req(child)" class="mp-req">*</span><span class="mp-label">{{child.label}}</span></div>
                     <div class="mp-textarea-body">{{ph(child)}}</div>
+                  </div>
+                  <div v-else-if="child.type==='code-editor'" class="mp-cell mp-cell--col" :class="{'mp-row-last':ci===(group.item.children||[]).slice(0,4).length-1}">
+                    <div class="mp-cell-lr"><span v-if="req(child)" class="mp-req">*</span><span class="mp-label">{{child.label}}</span></div>
+                    <div class="mp-richtext mp-code-editor">{{ph(child) || (child.props?.language || 'javascript')}}</div>
+                  </div>
+                  <div v-else-if="child.type==='json-visual-editor'" class="mp-cell mp-cell--col" :class="{'mp-row-last':ci===(group.item.children||[]).slice(0,4).length-1}">
+                    <div class="mp-cell-lr"><span v-if="req(child)" class="mp-req">*</span><span class="mp-label">{{child.label}}</span></div>
+                    <div class="mp-richtext mp-code-editor">{{ph(child) || 'JSON'}}</div>
+                  </div>
+                  <div v-else-if="child.type==='zq-mark'" class="mp-cell mp-cell--col" :class="{'mp-row-last':ci===(group.item.children||[]).slice(0,4).length-1}">
+                    <div class="mp-cell-lr"><span v-if="req(child)" class="mp-req">*</span><span class="mp-label">{{child.label}}</span></div>
+                    <div class="mp-richtext">{{ph(child)}}</div>
                   </div>
                   <div v-else-if="child.type==='radio'" class="mp-cell mp-cell--col" :class="{'mp-row-last':ci===(group.item.children||[]).slice(0,4).length-1}">
                     <div class="mp-cell-lr"><span v-if="req(child)" class="mp-req">*</span><span class="mp-label">{{child.label}}</span></div>
@@ -502,7 +640,20 @@ function isLast(items: FormItemSchema[], idx: number) {
       <div v-else class="mp-card">
         <template v-for="(item, ii) in group.items" :key="item.id">
           <div
-            v-if="TAG_SELECTOR_TYPES.has(item.type)"
+            v-if="WEB_UNSUPPORTED_TYPES.has(item.type)"
+            class="mp-cell mp-cell--col mp-web-unsupported"
+            :class="{ 'mp-row-last': isLast(group.items, ii) }"
+          >
+            <div class="mp-cell-lr">
+              <span v-if="req(item)" class="mp-req">*</span
+              ><span class="mp-label">{{ item.label }}</span>
+            </div>
+            <div class="mp-web-unsupported__tip">
+              {{ $t('form-design.mobilePreviewTransferUnsupported') }}
+            </div>
+          </div>
+          <div
+            v-else-if="TAG_SELECTOR_TYPES.has(item.type)"
             class="mp-tag-sel"
             :class="{ 'mp-row-last': isLast(group.items, ii) }"
           >
@@ -636,9 +787,7 @@ function isLast(items: FormItemSchema[], idx: number) {
           </div>
           <div
             v-else-if="
-              item.type === 'image-selector' ||
-              item.type === 'file-selector' ||
-              item.type === 'image-compress-upload'
+              item.type === 'image-selector' || item.type === 'file-selector' || item.type === 'image-compress-upload'
             "
             class="mp-cell mp-cell--col"
             :class="{ 'mp-row-last': isLast(group.items, ii) }"
@@ -693,6 +842,39 @@ function isLast(items: FormItemSchema[], idx: number) {
           </div>
           <div
             v-else-if="item.type === 'rich-text'"
+            class="mp-cell mp-cell--col"
+            :class="{ 'mp-row-last': isLast(group.items, ii) }"
+          >
+            <div class="mp-cell-lr">
+              <span v-if="req(item)" class="mp-req">*</span
+              ><span class="mp-label">{{ item.label }}</span>
+            </div>
+            <div class="mp-richtext">{{ ph(item) }}</div>
+          </div>
+          <div
+            v-else-if="item.type === 'code-editor'"
+            class="mp-cell mp-cell--col"
+            :class="{ 'mp-row-last': isLast(group.items, ii) }"
+          >
+            <div class="mp-cell-lr">
+              <span v-if="req(item)" class="mp-req">*</span
+              ><span class="mp-label">{{ item.label }}</span>
+            </div>
+            <div class="mp-richtext mp-code-editor">{{ ph(item) || (item.props?.language || 'javascript') }}</div>
+          </div>
+          <div
+            v-else-if="item.type === 'json-visual-editor'"
+            class="mp-cell mp-cell--col"
+            :class="{ 'mp-row-last': isLast(group.items, ii) }"
+          >
+            <div class="mp-cell-lr">
+              <span v-if="req(item)" class="mp-req">*</span
+              ><span class="mp-label">{{ item.label }}</span>
+            </div>
+            <div class="mp-richtext mp-code-editor">{{ ph(item) || 'JSON' }}</div>
+          </div>
+          <div
+            v-else-if="item.type === 'zq-mark'"
             class="mp-cell mp-cell--col"
             :class="{ 'mp-row-last': isLast(group.items, ii) }"
           >
@@ -939,6 +1121,16 @@ function isLast(items: FormItemSchema[], idx: number) {
   flex-shrink: 0;
   margin-left: 4px;
   color: var(--el-text-color-placeholder);
+}
+
+.mp-web-unsupported__tip {
+  margin-top: 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--el-color-warning);
 }
 
 /* title */
@@ -1263,6 +1455,11 @@ function isLast(items: FormItemSchema[], idx: number) {
   padding: 8px;
   width: 100%;
   box-sizing: border-box;
+}
+.mp-code-editor {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 /* signature - standalone card */

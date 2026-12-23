@@ -35,7 +35,7 @@ class DataSource(BaseModel):
     api_method = Column(String(10), default='GET', comment="请求方法: GET/POST/PUT/DELETE/PATCH")
     api_headers = Column(JSON, default=dict, comment="请求头配置")
     api_query_params = Column(JSON, default=list, comment="Query参数列表 [{key, value, description, enabled}]")
-    api_body_type = Column(String(20), default='none', comment="请求体类型: none/json/form-data/x-www-form-urlencoded/raw")
+    api_body_type = Column(String(50), default='none', comment="请求体类型: none/json/form-data/x-www-form-urlencoded/raw")
     api_body = Column(JSON, default=dict, comment="请求体模板")
     api_content_type = Column(String(50), default='', comment="Content-Type，raw模式时使用")
     api_timeout = Column(Integer, default=30, comment="请求超时时间（秒）")
@@ -58,6 +58,7 @@ class DataSource(BaseModel):
     db_connection = Column(String(50), default='default', comment="数据库连接名称")
     db_database = Column(String(100), default='', comment="SQL执行目标库/catalog")
     db_schema = Column(String(100), default='', comment="SQL执行目标模式/schema")
+    sql_ai_config = Column(JSON, default=dict, comment="SQL AI助手上下文：选表/字段/关系")
 
     # ===== 静态数据 =====
     static_data = Column(JSON, default=list, comment="静态数据（JSON 数组）")
@@ -66,9 +67,10 @@ class DataSource(BaseModel):
     params = Column(JSON, default=list, comment="参数定义列表")
 
     # ===== 结果处理 =====
-    result_type = Column(String(20), default='list', comment="结果类型: list/tree/object/value/chart-*")
+    result_type = Column(String(20), default='list', comment="结果类型: list/tree/object/value/paged/chart-*/chart-table")
     list_config = Column(JSON, default=dict, comment="数据预处理: sort_field/sort_order/limit")
     tree_config = Column(JSON, default=dict, comment="树形转换配置")
+    page_config = Column(JSON, default=dict, comment="分页配置: page_param/page_size_param/list_path/total_path/count_sql")
     field_mapping = Column(JSON, default=dict, comment="字段映射配置")
     chart_config = Column(JSON, default=dict, comment="图表配置")
 

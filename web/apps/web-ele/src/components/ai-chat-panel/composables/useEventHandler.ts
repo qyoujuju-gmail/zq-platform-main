@@ -9,11 +9,120 @@ import type { Ref } from 'vue';
 import type {
   AiChatPanelEmits,
   AiChatPanelProps,
+  Attachment,
   ChatMessage,
   DesignPreviewData,
   ReasoningStep,
   StreamEvent,
 } from '../types';
+
+import { $t } from '@vben/locales';
+
+import {
+  attachCitationsToReasoningSteps,
+  buildCitationsFromWorkflowOutput,
+  mergeCompletionReasoningSteps,
+} from '#/components/ChatBox/citation-utils';
+
+/** 从 word_generate 节点输出中提取可展示附件 */
+function extractWordGenerateAttachments(outputs: any): Attachment[] {
+  if (!outputs || typeof outputs !== 'object') return [];
+
+  const candidates: any[] = [];
+  if (outputs.output && typeof outputs.output === 'object') {
+    candidates.push(outputs.output);
+  }
+  const vars = outputs.output_variables;
+  if (vars && typeof vars === 'object') {
+    for (const value of Object.values(vars)) {
+      if (value && typeof value === 'object') {
+        candidates.push(value);
+      }
+    }
+  }
+  // 兼容直接把 payload 放在 outputs 根上
+  if (outputs.file_id) {
+    candidates.push(outputs);
+  }
+
+  const seen = new Set<string>();
+  const attachments: Attachment[] = [];
+  for (const item of candidates) {
+    const fileId = String(item?.file_id || '').trim();
+    if (!fileId || seen.has(fileId)) continue;
+    const fileName = String(item?.file_name || item?.name || 'document.docx');
+    const mime = String(item?.mime_type || '');
+    const lower = fileName.toLowerCase();
+    const looksLikeWord =
+      item?.generate_mode != null ||
+      lower.endsWith('.docx') ||
+      lower.endsWith('.doc') ||
+      mime.includes('wordprocessingml') ||
+      mime.includes('msword');
+    if (!looksLikeWord) continue;
+    seen.add(fileId);
+    attachments.push({
+      id: fileId,
+      file_id: fileId,
+      type: 'file',
+      name: fileName,
+      url: item?.file_url || item?.url || '',
+      size: Number(item?.file_size || item?.size || 0) || undefined,
+      mime_type: mime || undefined,
+    });
+  }
+  return attachments;
+}
+
+/** 合并 Word 附件到消息（去重） */
+function mergeWordAttachments(
+  existing: Attachment[] | undefined,
+  incoming: Attachment[],
+): Attachment[] {
+  if (!incoming.length) return existing || [];
+  const mergedIds = new Set(
+    (existing || [])
+      .map((att) => att.file_id || att.id)
+      .filter(Boolean) as string[],
+  );
+  return [
+    ...(existing || []),
+    ...incoming.filter((att) => att.file_id && !mergedIds.has(att.file_id)),
+  ];
+}
+
+/** 从 reasoning_steps / 事件 attachments 兜底提取 Word 附件 */
+function collectWordAttachmentsFallback(
+  msg: ChatMessage | undefined,
+  event: StreamEvent,
+): Attachment[] {
+  const fromEvent = Array.isArray((event as any).attachments)
+    ? ((event as any).attachments as any[])
+        .map((att) => {
+          const fileId = String(att?.file_id || att?.id || '').trim();
+          if (!fileId) return null;
+          return {
+            id: fileId,
+            file_id: fileId,
+            type: 'file' as const,
+            name: att?.name || att?.file_name || 'document.docx',
+            url: att?.url || att?.file_url || '',
+            size: Number(att?.size || att?.file_size || 0) || undefined,
+            mime_type: att?.mime_type || undefined,
+          };
+        })
+        .filter(Boolean)
+    : [];
+
+  const fromSteps: Attachment[] = [];
+  const steps = (msg?.reasoning_steps || []) as ReasoningStep[];
+  for (const step of steps) {
+    if (step.node_type !== 'word_generate') continue;
+    fromSteps.push(...extractWordGenerateAttachments(step.output));
+  }
+
+  return mergeWordAttachments(fromEvent as Attachment[], fromSteps);
+}
 
 /** 事件处理器配置 */
 interface EventHandlerConfig {
@@ -45,12 +154,41 @@ export function useEventHandler(config: EventHandlerConfig) {
     messages,
     currentSteps,
     currentRunId,
-    // currentAssistantMsgId 保留用于未来扩展
+    currentAssistantMsgId,
     waitingForInput,
     waitingConfig,
     running,
     onDesignPreview,
   } = config;
+
+  /** chat 模式下主回答走 assistant_message，避免与 llm_chunk 重复更新 */
+  let primaryStreamViaAssistantMessage = false;
+
+  const appendKnowledgeRetrievalStep = (
+    msgId: string,
+    step: ReasoningStep,
+  ) => {
+    const existingIndex = currentSteps.value.findIndex(
+      (item) =>
+        item.type === step.type &&
+        item.node_id === step.node_id &&
+        item.query === step.query &&
+        item.loop_iteration === step.loop_iteration,
+    );
+
+    if (existingIndex === -1) {
+      currentSteps.value.push(step);
+    } else {
+      currentSteps.value[existingIndex] = {
+        ...currentSteps.value[existingIndex]!,
+        ...step,
+      };
+    }
+
+    updateAssistantMessage(msgId, {
+      reasoning_steps: [...currentSteps.value],
+    });
+  };
 
   /** 更新助手消息 */
   const updateAssistantMessage = (
@@ -156,12 +294,40 @@ export function useEventHandler(config: EventHandlerConfig) {
     nodeType?: string,
     fallbackLabel?: string,
   ) => {
-    if (!nodeId) return fallbackLabel || nodeType || '';
-    if (props.nodes?.length) {
+    if (nodeId && props.nodes?.length) {
       const node = props.nodes.find((n) => n.id === nodeId);
-      if (node?.data?.label) return node.data.label as string;
+      const dataLabel = node?.data?.label;
+      if (typeof dataLabel === 'string' && dataLabel.trim()) {
+        return dataLabel.trim();
+      }
+      const topLabel = (node as { label?: string })?.label;
+      if (typeof topLabel === 'string' && topLabel.trim()) {
+        return topLabel.trim();
+      }
+    }
+    if (fallbackLabel && fallbackLabel.trim() && fallbackLabel !== nodeType) {
+      return fallbackLabel.trim();
     }
     return fallbackLabel || nodeType || '';
+  };
+
+  const resolveNodeStepLabel = (
+    nodeId?: string,
+    nodeType?: string,
+    fallbackLabel?: string,
+    existingContent?: string,
+  ) => {
+    const candidates = [
+      getNodeLabel(nodeId, nodeType, fallbackLabel),
+      existingContent,
+      fallbackLabel,
+    ]
+      .map((value) => String(value || '').trim())
+      .filter((value) => value && value !== nodeType);
+    if (candidates.length > 0) {
+      return candidates[0]!;
+    }
+    return getNodeLabel(nodeId, nodeType, fallbackLabel);
   };
 
   /** 处理流式事件 */
@@ -171,9 +337,10 @@ export function useEventHandler(config: EventHandlerConfig) {
       case 'action': {
         currentSteps.value.push({
           type: 'action',
-          content: '',
+          content: String(event.content || event.tool || ''),
           tool: event.tool,
           params: event.params,
+          status: 'completed',
           timestamp: new Date().toISOString(),
         });
         updateAssistantMessage(msgId, {
@@ -182,18 +349,91 @@ export function useEventHandler(config: EventHandlerConfig) {
         break;
       }
 
+      case 'tool_start': {
+        currentSteps.value.push({
+          type: 'tool_call',
+          content: String(event.content || event.tool || ''),
+          tool: event.tool || event.content,
+          params: event.arguments || event.params,
+          arguments: event.arguments || event.params,
+          status: 'running',
+          timestamp: new Date().toISOString(),
+        });
+        updateAssistantMessage(msgId, {
+          reasoning_steps: [...currentSteps.value],
+        });
+        break;
+      }
+
+      case 'tool_result': {
+        const toolName = String(event.tool || event.content || '');
+        const lastIdx = [...currentSteps.value]
+          .map((s, i) => ({ s, i }))
+          .reverse()
+          .find(
+            ({ s }) =>
+              s.type === 'tool_call' &&
+              (s.tool === toolName || s.content === toolName) &&
+              s.status === 'running',
+          )?.i;
+        if (lastIdx != null) {
+          currentSteps.value[lastIdx] = {
+            ...currentSteps.value[lastIdx]!,
+            result: event.result,
+            status: 'completed',
+          };
+        } else {
+          currentSteps.value.push({
+            type: 'tool_call',
+            content: toolName,
+            tool: toolName,
+            result: event.result,
+            status: 'completed',
+            timestamp: new Date().toISOString(),
+          });
+        }
+        updateAssistantMessage(msgId, {
+          reasoning_steps: [...currentSteps.value],
+        });
+        break;
+      }
+
+      case 'annotation_reply':
+      case 'knowledge_retrieval': {
+        appendKnowledgeRetrievalStep(msgId, {
+          type: event.type,
+          content: event.content || '',
+          query: event.query,
+          results: event.results,
+          status: 'completed',
+          timestamp: new Date().toISOString(),
+        });
+        break;
+      }
+
       case 'answer': {
         const initialMsg = messages.value.find((m) => m.id === msgId);
+        const answerContent = event.content || '';
         if (initialMsg && !initialMsg.content?.trim()) {
           updateAssistantMessage(msgId, {
             status: 'completed',
-            content: event.content || '',
+            content: answerContent,
+          });
+        } else if (
+          initialMsg &&
+          initialMsg.content?.trim() &&
+          answerContent.trim() === initialMsg.content.trim()
+        ) {
+          // 结束节点/消息节点重复输出与流式内容相同，更新现有消息即可
+          updateAssistantMessage(msgId, {
+            status: 'completed',
+            content: initialMsg.content,
           });
         } else {
           const answerMsg: ChatMessage = {
             id: generateId(),
             role: 'assistant',
-            content: event.content || '',
+            content: answerContent,
             timestamp: new Date(),
             status: 'completed',
           };
@@ -203,25 +443,69 @@ export function useEventHandler(config: EventHandlerConfig) {
       }
 
       case 'complete': {
+        const chatMode = Boolean((event as any).chat_mode);
         let endOutput = '';
         if (
+          !chatMode &&
           event.outputs &&
           typeof event.outputs.output === 'string' &&
           event.outputs.output.trim()
         ) {
           endOutput = event.outputs.output;
+        } else if (
+          chatMode &&
+          typeof (event as any).streamed_content === 'string' &&
+          (event as any).streamed_content.trim()
+        ) {
+          endOutput = (event as any).streamed_content;
         }
 
         const initialMsg = messages.value.find((m) => m.id === msgId);
+        const fallbackWordFiles = collectWordAttachmentsFallback(
+          initialMsg,
+          event,
+        );
+        const mergedAttachments = mergeWordAttachments(
+          initialMsg?.attachments,
+          fallbackWordFiles,
+        );
         const initialMsgHasContent = initialMsg?.content?.trim();
+        const answerContent = endOutput || initialMsg?.content || '';
+        const completionExtras: Partial<ChatMessage> = {};
+        if (mergedAttachments.length > 0) {
+          completionExtras.attachments = mergedAttachments;
+          if (!initialMsgHasContent && !endOutput) {
+            completionExtras.content = $t(
+              'ai-platform.workflow.panels.word_generate.chatGeneratedHint',
+            );
+          }
+        }
 
-        if (endOutput) {
-          if (initialMsg && !initialMsgHasContent) {
+        const baseSteps = mergeCompletionReasoningSteps(
+          currentSteps.value,
+          Array.isArray(event.reasoning_steps)
+            ? (event.reasoning_steps as ReasoningStep[])
+            : undefined,
+        );
+
+        if (baseSteps.length > 0) {
+          const stepsWithCitations = attachCitationsToReasoningSteps(
+            baseSteps,
+            answerContent || String(completionExtras.content || ''),
+          );
+          completionExtras.reasoning_steps = stepsWithCitations;
+          currentSteps.value = stepsWithCitations;
+        }
+
+        if (endOutput && !chatMode) {
+          if (initialMsg) {
+            // 流式已有内容时，结束节点输出通常是同一结果，避免重复消息
             updateAssistantMessage(msgId, {
               status: 'completed',
-              content: endOutput,
+              content: initialMsgHasContent ? initialMsg.content : endOutput,
               elapsed_time: event.elapsed_time,
               tokens_used: event.tokens_used || event.total_tokens,
+              ...completionExtras,
             });
           } else {
             const endMsg: ChatMessage = {
@@ -232,10 +516,22 @@ export function useEventHandler(config: EventHandlerConfig) {
               status: 'completed',
               elapsed_time: event.elapsed_time,
               tokens_used: event.tokens_used || event.total_tokens,
+              ...completionExtras,
             };
             messages.value.push(endMsg);
           }
-        } else if (!initialMsgHasContent) {
+        } else if (chatMode && initialMsg) {
+          const updates: Partial<ChatMessage> = {
+            status: 'completed',
+            elapsed_time: event.elapsed_time,
+            tokens_used: event.tokens_used || event.total_tokens,
+            ...completionExtras,
+          };
+          if (endOutput && !initialMsgHasContent) {
+            updates.content = endOutput;
+          }
+          updateAssistantMessage(msgId, updates);
+        } else if (!initialMsgHasContent && mergedAttachments.length === 0) {
           const otherAssistantMessages = messages.value.filter(
             (m) =>
               m.role === 'assistant' && m.id !== msgId && m.content?.trim(),
@@ -253,6 +549,7 @@ export function useEventHandler(config: EventHandlerConfig) {
               elapsed_time: event.elapsed_time,
               tokens_used: event.tokens_used || event.total_tokens,
               content: '工作流执行完成',
+              ...completionExtras,
             });
           }
         } else if (initialMsg) {
@@ -261,6 +558,7 @@ export function useEventHandler(config: EventHandlerConfig) {
             status: 'completed',
             elapsed_time: event.elapsed_time,
             tokens_used: event.tokens_used || event.total_tokens,
+            ...completionExtras,
           });
         }
 
@@ -280,7 +578,65 @@ export function useEventHandler(config: EventHandlerConfig) {
         break;
       }
 
+      case 'assistant_message': {
+        const streamContent = event.accumulated_content || event.content || '';
+        const isIntermediate = event.source === 'intermediate';
+        const isFinished = event.node_is_finish !== false;
+
+        if (!isIntermediate && event.source === 'primary') {
+          primaryStreamViaAssistantMessage = true;
+        }
+
+        if (isIntermediate) {
+          const intermediateMsg: ChatMessage = {
+            id: generateId(),
+            role: 'assistant',
+            content: streamContent,
+            timestamp: new Date(),
+            status: 'completed',
+          };
+          messages.value.push(intermediateMsg);
+          break;
+        }
+
+        const initialMsg = messages.value.find((m) => m.id === msgId);
+        if (initialMsg) {
+          updateAssistantMessage(msgId, {
+            content: streamContent,
+            status: isFinished ? 'completed' : 'streaming',
+          });
+        } else {
+          const streamMsg: ChatMessage = {
+            id: msgId,
+            role: 'assistant',
+            content: streamContent,
+            timestamp: new Date(),
+            status: isFinished ? 'completed' : 'streaming',
+          };
+          messages.value.push(streamMsg);
+        }
+
+        if (props.enableNodeEvents) {
+          emit('node-streaming', {
+            node_id: event.node_id,
+            content: event.content,
+            accumulated_content: event.accumulated_content,
+          });
+        }
+        break;
+      }
+
       case 'llm_chunk': {
+        if (primaryStreamViaAssistantMessage) {
+          if (props.enableNodeEvents) {
+            emit('node-streaming', {
+              node_id: event.node_id,
+              content: event.content,
+              accumulated_content: event.accumulated_content,
+            });
+          }
+          break;
+        }
         // 更新助手消息内容（流式输出）
         const initialMsg = messages.value.find((m) => m.id === msgId);
         if (initialMsg) {
@@ -378,10 +734,13 @@ export function useEventHandler(config: EventHandlerConfig) {
         const existingIndex = currentSteps.value.findIndex(
           (s) => s.node_id === event.node_id && s.type === 'node_start',
         );
-        const completeLabel = getNodeLabel(
+        const existingContent =
+          existingIndex >= 0 ? currentSteps.value[existingIndex]?.content : '';
+        const completeLabel = resolveNodeStepLabel(
           event.node_id,
           event.node_type,
           event.node_label,
+          existingContent,
         );
         if (existingIndex === -1) {
           currentSteps.value.push({
@@ -389,6 +748,7 @@ export function useEventHandler(config: EventHandlerConfig) {
             content: completeLabel,
             node_id: event.node_id,
             node_type: event.node_type,
+            node_label: completeLabel,
             output: event.outputs,
             status: 'completed',
             timestamp: new Date().toISOString(),
@@ -398,6 +758,7 @@ export function useEventHandler(config: EventHandlerConfig) {
             ...currentSteps.value[existingIndex]!,
             type: 'node_complete',
             content: completeLabel,
+            node_label: completeLabel,
             output: event.outputs,
             status: 'completed',
           };
@@ -405,6 +766,44 @@ export function useEventHandler(config: EventHandlerConfig) {
         updateAssistantMessage(msgId, {
           reasoning_steps: [...currentSteps.value],
         });
+
+        if (event.node_type === 'knowledge_retrieval') {
+          const nodeOutput = event.outputs?.output || event.outputs;
+          const citations = buildCitationsFromWorkflowOutput(nodeOutput);
+          if (citations.length > 0) {
+            appendKnowledgeRetrievalStep(msgId, {
+              type: 'knowledge_retrieval',
+              content: $t('ai-platform.agent.citation.retrievalStep'),
+              query: nodeOutput?.query || '',
+              results: citations,
+              node_id: event.node_id,
+              node_type: event.node_type,
+              node_label: completeLabel,
+              loop_iteration: event.loop_iteration,
+              status: 'completed',
+              timestamp: new Date().toISOString(),
+            });
+          }
+        }
+
+        if (event.node_type === 'word_generate' && event.status !== 'failed') {
+          const wordFiles = extractWordGenerateAttachments(event.outputs);
+          if (wordFiles.length > 0) {
+            const currentMsg = messages.value.find((m) => m.id === msgId);
+            const merged = mergeWordAttachments(
+              currentMsg?.attachments,
+              wordFiles,
+            );
+            const updates: Partial<ChatMessage> = { attachments: merged };
+            // 无正文时给一句提示，避免气泡只剩执行过程
+            if (!currentMsg?.content?.trim()) {
+              updates.content = $t(
+                'ai-platform.workflow.panels.word_generate.chatGeneratedHint',
+              );
+            }
+            updateAssistantMessage(msgId, updates);
+          }
+        }
 
         if (props.enableNodeEvents) {
           emit('node-complete', {
@@ -427,16 +826,26 @@ export function useEventHandler(config: EventHandlerConfig) {
         const nodeEvent = event.event;
         if (nodeEvent?.type === 'message') {
           const initialMsg = messages.value.find((m) => m.id === msgId);
+          const messageContent = nodeEvent.content || '';
           if (initialMsg && !initialMsg.content?.trim()) {
             updateAssistantMessage(msgId, {
               status: 'completed',
-              content: nodeEvent.content || '',
+              content: messageContent,
+            });
+          } else if (
+            initialMsg &&
+            initialMsg.content?.trim() &&
+            messageContent.trim() === initialMsg.content.trim()
+          ) {
+            updateAssistantMessage(msgId, {
+              status: 'completed',
+              content: initialMsg.content,
             });
           } else {
             const newMsg: ChatMessage = {
               id: generateId(),
               role: 'assistant',
-              content: nodeEvent.content || '',
+              content: messageContent,
               timestamp: new Date(),
               status: 'completed',
             };
@@ -451,16 +860,18 @@ export function useEventHandler(config: EventHandlerConfig) {
         const existingIndex = currentSteps.value.findIndex(
           (s) => s.node_id === event.node_id,
         );
+        const startLabel = resolveNodeStepLabel(
+          event.node_id,
+          event.node_type,
+          event.node_label,
+        );
         if (existingIndex === -1) {
           currentSteps.value.push({
             type: 'node_start',
-            content: getNodeLabel(
-              event.node_id,
-              event.node_type,
-              event.node_label,
-            ),
+            content: startLabel,
             node_id: event.node_id,
             node_type: event.node_type,
+            node_label: startLabel,
             status: 'running',
             timestamp: new Date().toISOString(),
           });
@@ -482,8 +893,27 @@ export function useEventHandler(config: EventHandlerConfig) {
       }
 
       // ========== 通用事件 ==========
+      case 'resume': {
+        primaryStreamViaAssistantMessage = false;
+        if (event.run_id) {
+          currentRunId.value = event.run_id;
+        }
+        break;
+      }
+
       case 'start': {
+        primaryStreamViaAssistantMessage = false;
         currentRunId.value = event.run_id || '';
+        if (event.message_id) {
+          const msgIndex = messages.value.findIndex((m) => m.id === msgId);
+          if (msgIndex !== -1 && messages.value[msgIndex]?.id !== event.message_id) {
+            messages.value[msgIndex] = {
+              ...messages.value[msgIndex]!,
+              id: event.message_id,
+            };
+            currentAssistantMsgId.value = event.message_id;
+          }
+        }
         break;
       }
 

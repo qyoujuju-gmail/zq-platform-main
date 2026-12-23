@@ -1,3 +1,19 @@
 {
-  "passwordLengthHint": "密碼長度為 6-20 個字符"
+  "passwordLengthHint": "密碼長度為 6-64 個字元",
+  "passwordLengthHintBasic": "密碼長度為 {0}-{1} 個字元",
+  "passwordHintLength": "長度 {0}-{1} 位",
+  "passwordHintLowercase": "含小寫字母",
+  "passwordHintUppercase": "含大寫字母",
+  "passwordHintDigit": "含數字",
+  "passwordHintSpecial": "含特殊字元",
+  "passwordHintNoUsername": "不能包含使用者名稱",
+  "passwordErrorMinLength": "密碼長度不能少於 {0} 位",
+  "passwordErrorMaxLength": "密碼長度不能超過 {0} 位",
+  "passwordErrorLowercase": "密碼須包含小寫字母",
+  "passwordErrorUppercase": "密碼須包含大寫字母",
+  "passwordErrorDigit": "密碼須包含數字",
+  "passwordErrorSpecial": "密碼須包含特殊字元",
+  "passwordErrorUsername": "密碼不能包含使用者名稱",
+  "passwordErrorBcryptBytes": "密碼過長（儲存加密有效長度限制），請縮短後重試",
+  "passwordErrorEncryptBytes": "密碼過長，無法加密傳輸登入，請縮短後重試"
 }

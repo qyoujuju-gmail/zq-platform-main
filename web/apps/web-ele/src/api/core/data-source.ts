@@ -1,4 +1,8 @@
 import { requestClient } from '#/api/request';
+import {
+  streamRequest,
+  type StreamEventHandler,
+} from '#/api/stream-request';
 
 /**
  * 数据源类型定义
@@ -11,8 +15,10 @@ export type ResultType =
   | 'chart-pie'
   | 'chart-radar'
   | 'chart-scatter'
+  | 'chart-table'
   | 'list'
   | 'object'
+  | 'paged'
   | 'tree'
   | 'value';
 export type HttpMethod = 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
@@ -85,6 +91,28 @@ export interface TreeConfig {
 }
 
 /**
+ * 分页结果配置
+ */
+export interface PageConfig {
+  /** 页码参数名，默认 page */
+  page_param?: string;
+  /** 每页条数参数名，默认 pageSize */
+  page_size_param?: string;
+  /** 默认每页条数 */
+  default_page_size?: number;
+  /** API 响应中列表字段路径，如 data.records */
+  list_path?: string;
+  /** API 响应中总数字段路径，如 data.total */
+  total_path?: string;
+  /** 自定义 COUNT SQL；留空且 SQL 含分页变量时自动包一层 COUNT */
+  count_sql?: string;
+  /** SQL 含分页占位符时是否自动 COUNT，默认 true */
+  auto_count?: boolean;
+  /** 有 total 时是否仍对 items 做内存切片 */
+  auto_slice?: boolean;
+}
+
+/**
  * 图表配置
  */
 export interface ChartConfig {
@@ -103,6 +131,10 @@ export interface ChartConfig {
   // chart-scatter（散点图）配置
   y_field?: string; // Y坐标字段
   size_field?: string; // 大小字段（气泡图）
+  // chart-table（滚动表格）配置
+  column_fields?: string[]; // 列字段（按顺序）
+  column_labels?: string[]; // 列显示名（表头）
+  include_header?: boolean; // 是否生成 header
 }
 
 /**
@@ -145,6 +177,8 @@ export interface DataSource {
   db_database?: string;
   /** SQL 执行目标模式/schema */
   db_schema?: string;
+  /** SQL AI 助手上下文（选表/字段/关系） */
+  sql_ai_config?: SqlAiConfig;
   // 静态数据
   static_data?: any[];
   // 参数定义
@@ -153,6 +187,7 @@ export interface DataSource {
   result_type?: ResultType;
   list_config?: ListConfig;
   tree_config?: TreeConfig;
+  page_config?: PageConfig;
   field_mapping?: Record<string, string>;
   chart_config?: ChartConfig;
   // 缓存配置
@@ -214,6 +249,7 @@ export interface DataSourceInput {
   db_database?: string;
   /** SQL 执行目标模式/schema */
   db_schema?: string;
+  sql_ai_config?: SqlAiConfig;
   // 静态数据
   static_data?: any[];
   // 参数定义
@@ -222,6 +258,7 @@ export interface DataSourceInput {
   result_type?: ResultType;
   list_config?: ListConfig;
   tree_config?: TreeConfig;
+  page_config?: PageConfig;
   field_mapping?: Record<string, string>;
   chart_config?: ChartConfig;
   // 缓存配置
@@ -301,6 +338,7 @@ export interface TestRequest {
   result_type?: ResultType;
   list_config?: ListConfig;
   tree_config?: TreeConfig;
+  page_config?: PageConfig;
   field_mapping?: Record<string, string>;
   chart_config?: ChartConfig;
 }
@@ -517,6 +555,24 @@ export interface TableFieldInfo {
 }
 
 /**
+ * SQL AI 助手持久化上下文
+ */
+export interface SqlAiConfig {
+  selected_tables?: string[];
+  table_fields?: Record<string, TableFieldInfo[]>;
+  table_relations?: TableRelation[];
+  include_table_relations?: boolean;
+}
+
+/**
+ * AI 对话消息
+ */
+export interface AIChatMessage {
+  role: 'assistant' | 'user';
+  content: string;
+}
+
+/**
  * AI 生成 SQL 请求
  */
 export interface AIGenerateSqlRequest {
@@ -529,6 +585,11 @@ export interface AIGenerateSqlRequest {
   table_relations?: TableRelation[];
   include_table_relations?: boolean;
   model_id: string;
+  conversation_history?: AIChatMessage[];
+  current_sql?: string;
+  enable_thinking?: boolean;
+  /** query=只读查询；execute=允许 DML（流程 SQL 执行节点） */
+  sql_type?: 'execute' | 'query';
 }
 
 /**
@@ -538,6 +599,22 @@ export interface AIGenerateSqlResponse {
   sql: string;
   thought: string;
   params: ParamDefinition[];
+  intent?: 'chat' | 'code';
+  edit_mode?: 'replace' | 'write' | null;
+  replacements?: Array<{ old_string: string; new_string: string }>;
+}
+
+export interface DataSourceSqlStreamEvent {
+  type: 'complete' | 'content' | 'error' | 'thought';
+  content?: string;
+  message?: string;
+  thought?: string;
+  reasoning?: string;
+  sql?: string;
+  params?: ParamDefinition[];
+  intent?: 'chat' | 'code';
+  edit_mode?: 'replace' | 'write' | null;
+  replacements?: Array<{ old_string: string; new_string: string }>;
 }
 
 /**
@@ -547,5 +624,21 @@ export async function aiGenerateSqlApi(data: AIGenerateSqlRequest) {
   return requestClient.post<AIGenerateSqlResponse>(
     '/api/core/data-source/ai/generate-sql',
     data,
+  );
+}
+
+/** AI 生成 SQL（流式） */
+export function aiGenerateSqlStreamApi(
+  data: AIGenerateSqlRequest,
+  handlers: StreamEventHandler<DataSourceSqlStreamEvent>,
+) {
+  return streamRequest<DataSourceSqlStreamEvent>(
+    `${import.meta.env.VITE_GLOB_API_URL}/api/core/data-source/ai/generate-sql/stream`,
+    {
+      method: 'POST',
+      body: data,
+      timeout: 120_000,
+    },
+    handlers,
   );
 }

@@ -137,8 +137,9 @@ const asideRef = shallowRef<HTMLDivElement | null>();
 const hiddenSideStyle = computed((): CSSProperties => calcMenuWidthStyle(true));
 
 const style = computed((): CSSProperties => {
-  const { isSidebarMixed, marginTop, paddingTop, zIndex } = props;
+  const { isSidebarMixed, marginTop, paddingTop, width, zIndex } = props;
   return {
+    '--layout-sidebar-rail-width': `${width}px`,
     '--scroll-shadow': 'var(--sidebar)',
     ...calcMenuWidthStyle(false),
     height: `calc(100% - ${marginTop + 12}px)`,
@@ -151,10 +152,14 @@ const style = computed((): CSSProperties => {
 });
 
 const extraStyle = computed((): CSSProperties => {
-  const { extraWidth, show, width, zIndex } = props;
+  const { extraWidth, marginTop, show, width, zIndex } = props;
 
+  // 与第一列对齐：第一列 left:12px / marginTop / height: calc(100% - marginTop - 12px)
+  // 第二列紧贴第一列右侧，不再用 --layout-sidebar-extra-gap（该变量在毛玻璃下为 0 会导致重叠与高度错位）
   return {
-    left: `${width + 12}px`,
+    height: `calc(100% - ${marginTop + 12}px)`,
+    left: `calc(12px + ${width}px)`,
+    top: `${marginTop}px`,
     width: extraVisible.value && show ? `${extraWidth}px` : 0,
     zIndex,
   };
@@ -343,7 +348,7 @@ function handleMouseleave() {
       },
     ]"
     :style="style"
-    class="fixed left-0 top-0 h-full rounded-lg transition-all duration-150"
+    class="layout-sidebar fixed left-0 top-0 h-full rounded-lg transition-all duration-150"
     @mouseenter="handleMouseenter"
     @mouseleave="handleMouseleave"
   >
@@ -418,8 +423,7 @@ function handleMouseleave() {
         // 'border-l': extraVisible,
       }"
       :style="extraStyle"
-      class="border-border bg-sidebar fixed overflow-hidden rounded-lg transition-all duration-200"
-      style="top: 12px; height: calc(100% - 24px)"
+      class="layout-sidebar-extra border-border bg-sidebar fixed overflow-hidden rounded-lg transition-all duration-200"
     >
       <SidebarCollapseButton
         v-if="isSidebarMixed && expandOnHover"

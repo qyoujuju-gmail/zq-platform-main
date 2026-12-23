@@ -1,5 +1,9 @@
 """
 工作流数据库节点：连接解析与方言 SQL 构建
+
+业务 SQL（default 与第三方）均经 AsyncDatabaseManagerService 执行。
+`is_external` / `DbTarget.is_external` 仅表示连接 code 是否为 default（用于写操作 warning），
+不再表示执行通道分叉。
 """
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
+from app.db_dialect import is_oracle_like
 from core.database_manager.sql_utils import quote_identifier, quote_table
 
 DEFAULT_CONNECTION_CODE = "default"
@@ -40,10 +45,12 @@ class DbTarget:
 
     @property
     def is_external(self) -> bool:
+        """连接 code 是否为非 default（仅用于写操作 warning，不影响执行通道）。"""
         return is_external_connection(self.db_name)
 
 
 def is_external_connection(db_name: Optional[str]) -> bool:
+    """是否为非 default 连接 code（非「是否走 database_manager」）。"""
     code = (db_name or DEFAULT_CONNECTION_CODE).strip() or DEFAULT_CONNECTION_CODE
     return code != DEFAULT_CONNECTION_CODE
 
@@ -63,6 +70,57 @@ def resolve_db_target(config: Optional[Dict[str, Any]]) -> DbTarget:
     )
 
 
+def enrich_db_target(db_service, target: DbTarget) -> DbTarget:
+    """用已解析连接的服务实例同步 db_type，并补全未配置的 database。"""
+    resolved_type = (getattr(db_service, "db_type", None) or target.db_type or "postgresql").lower()
+    database = target.database
+    if not database and hasattr(db_service, "database"):
+        database = (getattr(db_service, "database", None) or "") or ""
+    return DbTarget(
+        db_name=target.db_name,
+        db_type=resolved_type,
+        database=database,
+        schema=target.schema,
+    )
+
+
+async def prepare_db_target(db_service, target: DbTarget) -> DbTarget:
+    """同步 db_type/database，并补全未配置的 schema（供 SQL 生成与 handler 使用）。"""
+    target = enrich_db_target(db_service, target)
+    schema_name = resolve_handler_schema_name(db_service, target)
+    if schema_name and not target.schema:
+        return DbTarget(
+            db_name=target.db_name,
+            db_type=target.db_type,
+            database=target.database,
+            schema=schema_name,
+        )
+    return target
+
+
+def build_manager_sql_exec_kwargs(db_service, target: DbTarget) -> Dict[str, Optional[str]]:
+    """构建 execute_sql / insert_data / update_data / delete_data 的 database / schema_name 参数。"""
+    from core.database_manager.sql_runtime import normalize_sql_target, resolve_effective_schema_name
+
+    default_schema = db_service._default_schema() if hasattr(db_service, "_default_schema") else ""
+    schema_name = resolve_effective_schema_name(
+        db_service.db_type,
+        target.schema,
+        default_schema,
+        configured_database=target.database,
+    )
+    exec_database, _ = normalize_sql_target(
+        db_service.db_type,
+        target.database,
+        target.schema,
+        getattr(db_service, "database", None) or "",
+    )
+    return {
+        "database": exec_database or None,
+        "schema_name": schema_name or None,
+    }
+
+
 def default_connection_write_warnings(operation: str, target: DbTarget) -> List[str]:
     """default 连接写操作返回运行时警告码"""
     if target.is_external:
@@ -75,24 +133,24 @@ def default_connection_write_warnings(operation: str, target: DbTarget) -> List[
 
 def resolve_schema_for_handler(db_type: str, schema: str, default_schema: str = "") -> str:
     """解析 handler 使用的 schema/database 参数"""
-    db = (db_type or "postgresql").lower()
-    if db == "mysql":
-        return schema or default_schema or ""
-    if not schema or (schema == "public" and db != "postgresql"):
-        return default_schema or schema or ""
-    return schema
+    from core.database_manager.sql_runtime import resolve_effective_schema_name
+
+    return resolve_effective_schema_name(db_type, schema, default_schema)
 
 
-async def resolve_handler_schema_name(db_service, target: DbTarget) -> str:
+def resolve_handler_schema_name(db_service, target: DbTarget) -> str:
     """结合 AsyncDatabaseManagerService 解析 schema"""
-    db_type = (db_service.db_type or "postgresql").lower()
-    if db_type == "mysql":
-        default_schema = db_service._default_schema() if hasattr(db_service, "_default_schema") else ""
-        return target.database or target.schema or default_schema or ""
+    from core.database_manager.sql_runtime import resolve_effective_schema_name
+
     default_schema = ""
     if hasattr(db_service, "_default_schema"):
         default_schema = db_service._default_schema() or ""
-    return resolve_schema_for_handler(db_type, target.schema, default_schema)
+    return resolve_effective_schema_name(
+        db_service.db_type,
+        target.schema,
+        default_schema,
+        configured_database=target.database,
+    )
 
 
 def format_sql_literal(value: Any, db_type: str) -> str:
@@ -236,7 +294,7 @@ def format_select_sql(
 
     if db == "sqlserver":
         sql += f" OFFSET 0 ROWS FETCH NEXT {int(limit)} ROWS ONLY"
-    elif db == "oracle":
+    elif is_oracle_like(db):
         sql += f" FETCH FIRST {int(limit)} ROWS ONLY"
     else:
         sql += f" LIMIT {int(limit)}"
@@ -248,7 +306,7 @@ def format_limit_clause(db_type: str, limit: int = 1) -> str:
     db = (db_type or "postgresql").lower()
     if db == "sqlserver":
         return f" ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT {int(limit)} ROWS ONLY"
-    if db == "oracle":
+    if is_oracle_like(db):
         return f" FETCH FIRST {int(limit)} ROWS ONLY"
     return f" LIMIT {int(limit)}"
 

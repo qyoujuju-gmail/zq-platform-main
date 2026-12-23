@@ -14,8 +14,8 @@ from app.base_schema import CSTDatetime
 class PermissionBase(BaseModel):
     """权限基础Schema"""
     menu_id: str = Field(..., description="菜单ID")
-    name: str = Field(..., min_length=1, max_length=64, description="权限名称")
-    code: str = Field(..., min_length=1, max_length=64, description="权限编码")
+    name: str = Field(..., min_length=1, max_length=225, description="权限名称")
+    code: str = Field(..., min_length=1, max_length=225, description="权限编码")
     permission_type: int = Field(default=0, description="权限类型（0-按钮权限, 1-API权限, 3-其他权限）")
     api_path: Optional[str] = Field(None, max_length=200, description="API路径")
     http_method: int = Field(default=0, description="HTTP方法（0-GET, 1-POST, 2-PUT, 3-DELETE, 4-PATCH, 5-ALL）")
@@ -29,7 +29,7 @@ class PermissionBase(BaseModel):
         """验证权限编码格式"""
         if not v:
             raise ValueError("权限编码不能为空")
-        if not all(c.isalnum() or c in '_:' for c in v):
+        if not all(c.isalnum() or c in '_:{}' for c in v):
             raise ValueError("权限编码只能包含字母、数字、下划线和冒号")
         return v
     
@@ -58,8 +58,8 @@ class PermissionCreate(PermissionBase):
 class PermissionUpdate(BaseModel):
     """权限更新Schema - 所有字段可选"""
     menu_id: Optional[str] = Field(None, description="菜单ID")
-    name: Optional[str] = Field(None, min_length=1, max_length=64, description="权限名称")
-    code: Optional[str] = Field(None, min_length=1, max_length=64, description="权限编码")
+    name: Optional[str] = Field(None, min_length=1, max_length=225, description="权限名称")
+    code: Optional[str] = Field(None, min_length=1, max_length=225, description="权限编码")
     permission_type: Optional[int] = Field(None, description="权限类型")
     api_path: Optional[str] = Field(None, max_length=200, description="API路径")
     http_method: Optional[int] = Field(None, description="HTTP方法")
@@ -74,7 +74,7 @@ class PermissionUpdate(BaseModel):
         if v is not None:
             if not v:
                 raise ValueError("权限编码不能为空")
-            if not all(c.isalnum() or c in '_:' for c in v):
+            if not all(c.isalnum() or c in '_:{}' for c in v):
                 raise ValueError("权限编码只能包含字母、数字、下划线和冒号")
         return v
     
@@ -156,10 +156,10 @@ class PermissionSearchRequest(BaseModel):
 
 class PermissionRouteItem(BaseModel):
     """单个路由权限项"""
-    path: str = Field(..., description="API路径")
-    method: str = Field(..., description="HTTP方法")
-    name: str = Field(..., description="权限名称")
-    code: str = Field(..., description="权限编码")
+    path: str = Field(..., min_length=1, description="API路径")
+    method: str = Field(..., min_length=1, description="HTTP方法")
+    name: str = Field(..., min_length=1, max_length=225, description="权限名称")
+    code: str = Field(..., min_length=1, max_length=225, description="权限编码")
     summary: Optional[str] = Field(None, description="权限描述")
     permission_type: int = Field(default=1, description="权限类型")
     http_method: int = Field(..., description="HTTP方法编码")

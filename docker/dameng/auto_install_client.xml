@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<DATABASE>
+  <!-- Docker 构建：仅安装 DM8 客户端（不初始化本地实例） -->
+  <LANGUAGE>en</LANGUAGE>
+  <TIME_ZONE>+08:00</TIME_ZONE>
+  <KEY></KEY>
+  <!-- 0=全部 1=服务器 2=客户端 -->
+  <INSTALL_TYPE>2</INSTALL_TYPE>
+  <INSTALL_PATH>/opt/dmdbms</INSTALL_PATH>
+  <INIT_DB>N</INIT_DB>
+</DATABASE>

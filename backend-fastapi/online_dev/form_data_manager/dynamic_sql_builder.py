@@ -12,14 +12,18 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.timezone import APP_TIMEZONE
 from core.database_manager.sql_utils import quote_identifier as _quote_identifier
 from core.database_manager.sql_utils import quote_table as _quote_table
+from core.database_manager.sql_utils import build_like_filter_expr
+from core.database_manager.named_where_builder import build_named_where_clause
 
 
 def _normalize_db_type(db_type: str) -> str:
-    normalized = (db_type or "postgresql").lower()
-    if normalized in ("mssql",):
+    normalized = (db_type or "postgresql").lower().strip()
+    if normalized in ("mssql", "sql server", "azure_sql", "azuresql", "azure sql"):
         return "sqlserver"
     if normalized in ("postgres", "psql"):
         return "postgresql"
+    if normalized in ("dm", "dameng", "dm8"):
+        return "dameng"
     return normalized
 
 
@@ -40,6 +44,9 @@ class DynamicSQLBuilder:
         """
         self.db_type = _normalize_db_type(db_type)
         self.default_database = (default_database or "").strip()
+
+    def _is_oracle_like(self) -> bool:
+        return self.db_type in ("oracle", "dameng")
 
     def _uses_postgres_like(self) -> bool:
         return self.db_type == "postgresql"
@@ -149,14 +156,14 @@ class DynamicSQLBuilder:
         """SQL Server / Oracle 使用 OFFSET/FETCH 时必须带 ORDER BY。"""
         if self.db_type == "sqlserver":
             return "(SELECT NULL)"
-        if self.db_type == "oracle":
+        if self.db_type == "oracle" or self.db_type == "dameng":
             return "1"
         return ""
 
     def _append_order_by_for_paging(self, sql: str, order_by: Optional[str]) -> str:
         if order_by:
             return f"{sql} ORDER BY {order_by}"
-        if self.db_type in ("sqlserver", "oracle"):
+        if self.db_type in ("sqlserver", "oracle", "dameng"):
             placeholder = self._default_paging_order_by()
             if placeholder:
                 return f"{sql} ORDER BY {placeholder}"
@@ -171,7 +178,7 @@ class DynamicSQLBuilder:
         off = offset or 0
         if self.db_type == "sqlserver":
             return f"{sql} OFFSET {off} ROWS FETCH NEXT {limit} ROWS ONLY"
-        if self.db_type == "oracle":
+        if self.db_type == "oracle" or self.db_type == "dameng":
             if off:
                 return f"{sql} OFFSET {off} ROWS FETCH NEXT {limit} ROWS ONLY"
             return f"{sql} FETCH FIRST {limit} ROWS ONLY"
@@ -222,22 +229,8 @@ class DynamicSQLBuilder:
         return value
 
     def _build_like_expr(self, quoted_field: str, case_sensitive: bool) -> str:
-        """根据数据库类型和大小写敏感标志构建 LIKE 表达式
-        
-        Args:
-            quoted_field: 已引用的字段名
-            case_sensitive: True=大小写敏感, False=大小写不敏感
-        
-        Returns:
-            如: "CAST(name AS TEXT) LIKE :p" 或 "CAST(name AS TEXT) ILIKE :p"
-        """
-        if self._uses_postgres_like():
-            if case_sensitive:
-                return f"CAST({quoted_field} AS TEXT) LIKE :{{}}"
-            return f"CAST({quoted_field} AS TEXT) ILIKE :{{}}"
-        if case_sensitive:
-            return f"CAST({quoted_field} AS VARCHAR(4000)) LIKE :{{}}"
-        return f"LOWER(CAST({quoted_field} AS VARCHAR(4000))) LIKE LOWER(:{{}})"
+        """根据数据库类型和大小写敏感标志构建 LIKE 表达式"""
+        return build_like_filter_expr(quoted_field, case_sensitive, self.db_type)
 
     # ============ SELECT 构建 ============
 
@@ -421,7 +414,7 @@ class DynamicSQLBuilder:
         if not fields_with_values:
             return "", {}
 
-        if self.db_type in ("sqlserver", "oracle"):
+        if self.db_type in ("sqlserver", "oracle", "dameng"):
             return self._build_cursor_where_lexographic(
                 fields_with_values, cursor_values, direction
             )
@@ -451,9 +444,16 @@ class DynamicSQLBuilder:
             data: Dict[str, Any],
             schema: Optional[str] = None,
             database: Optional[str] = None,
-            return_id: bool = True
+            return_id: bool = True,
+            pk_field: str = "id",
     ) -> Tuple[str, Dict[str, Any]]:
-        """构建 INSERT 语句，返回 SQL 和命名参数字典"""
+        """构建 INSERT 语句，返回 SQL 和命名参数字典。
+
+        return_id=True 时按方言附加取回主键：
+        - PostgreSQL: RETURNING {pk_field}
+        - SQL Server: OUTPUT INSERTED.{pk_field}
+        - MySQL 等：由调用方另行 LAST_INSERT_ID()
+        """
         full_table = self.build_table_name(table, schema, database)
         
         # 清理字段名中的空格，并转换数据类型
@@ -471,11 +471,19 @@ class DynamicSQLBuilder:
         # 使用命名参数 :param_name（使用清理后的字段名）
         placeholders = ", ".join(f":{col}" for col in columns)
 
-        sql = f"INSERT INTO {full_table} ({cols}) VALUES ({placeholders})"
+        db_type = (self.db_type or "").lower()
+        quoted_pk = self.quote_identifier(pk_field)
 
-        # 返回自增 ID
-        if return_id and self.db_type == "postgresql":
-            sql += " RETURNING id"
+        if return_id and db_type in ("sqlserver", "mssql"):
+            sql = (
+                f"INSERT INTO {full_table} ({cols}) "
+                f"OUTPUT INSERTED.{quoted_pk} "
+                f"VALUES ({placeholders})"
+            )
+        else:
+            sql = f"INSERT INTO {full_table} ({cols}) VALUES ({placeholders})"
+            if return_id and db_type in ("postgresql", "postgres"):
+                sql += f" RETURNING {quoted_pk}"
 
         return sql, cleaned_data
 
@@ -636,234 +644,7 @@ class DynamicSQLBuilder:
 
     def _build_where_named(self, conditions: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         """构建 WHERE 子句（使用命名参数）"""
-        clauses = []
-        params = {}
-        param_counter = 0
-
-        for field, condition in conditions.items():
-            if condition is None:
-                continue
-
-            # 处理默认过滤 SQL 片段
-            if field == '__filter_sql__' and isinstance(condition, dict):
-                fragment = (condition.get('fragment') or '').strip()
-                sql_params = condition.get('params') or {}
-                if fragment:
-                    clause = fragment
-                    for pk, pv in sql_params.items():
-                        new_pk = f"fs_{param_counter}_{pk}"
-                        clause = re.sub(rf':{re.escape(pk)}\b', f':{new_pk}', clause)
-                        params[new_pk] = pv
-                        param_counter += 1
-                    clauses.append(f"({clause})")
-                continue
-
-            # 处理默认过滤条件组（AND / OR 关系）
-            if field == '__filter_group__' and isinstance(condition, dict):
-                logic = str(condition.get('logic', 'and')).upper()
-                if logic not in ('AND', 'OR'):
-                    logic = 'AND'
-                group_clauses = []
-                for group_idx, sub in enumerate(condition.get('conditions', [])):
-                    if not isinstance(sub, dict):
-                        continue
-                    sub_field = sub.get('field')
-                    sub_type = sub.get('type')
-                    if not sub_field or not sub_type:
-                        continue
-                    sub_cond: Dict[str, Any] = {'type': sub_type}
-                    if sub_type not in ('null', 'not_null'):
-                        sub_val = sub.get('value')
-                        if sub_val is None or sub_val == '':
-                            continue
-                        sub_cond['value'] = sub_val
-                    sub_where, sub_params = self._build_where_named({sub_field: sub_cond})
-                    if not sub_where:
-                        continue
-                    for pk, pv in sub_params.items():
-                        new_pk = f"{pk}_g{group_idx}"
-                        sub_where = sub_where.replace(f":{pk}", f":{new_pk}")
-                        params[new_pk] = pv
-                    group_clauses.append(f"({sub_where})")
-                if group_clauses:
-                    joiner = f' {logic} '
-                    clauses.append(f"({joiner.join(group_clauses)})")
-                continue
-
-            # 处理多字段搜索（OR 关系）
-            if field == '__search__' and isinstance(condition, dict):
-                keyword = condition.get('keyword')
-                search_fields = condition.get('fields', [])
-                if keyword and search_fields:
-                    search_clauses = []
-                    for search_field in search_fields:
-                        quoted_search_field = self.quote_identifier(search_field)
-                        param_name = f"search_param_{param_counter}"
-                        # 使用 ILIKE（PostgreSQL）或 LIKE（其他数据库）进行不区分大小写的模糊搜索
-                        if self._uses_postgres_like():
-                            search_clauses.append(
-                                f"CAST({quoted_search_field} AS TEXT) ILIKE :{param_name}"
-                            )
-                        else:
-                            search_clauses.append(
-                                f"LOWER(CAST({quoted_search_field} AS VARCHAR(4000))) "
-                                f"LIKE LOWER(:{param_name})"
-                            )
-                        params[param_name] = f"%{keyword}%"
-                        param_counter += 1
-                    if search_clauses:
-                        clauses.append(f"({' OR '.join(search_clauses)})")
-                continue
-
-            quoted_field = self.quote_identifier(field)
-
-            if isinstance(condition, dict):
-                cond_type = condition.get("type", "eq")
-                value = condition.get("value")
-
-                if cond_type == "like" and value:
-                    case_sensitive = condition.get("case_sensitive", True)
-                    param_name = f"param_{param_counter}"
-                    like_expr = self._build_like_expr(quoted_field, case_sensitive)
-                    clauses.append(like_expr.format(param_name))
-                    params[param_name] = f"%{value}%"
-                    param_counter += 1
-                elif cond_type == "eq" and value is not None:
-                    param_name = f"param_{param_counter}"
-                    case_sensitive = condition.get("case_sensitive", True)
-                    if case_sensitive:
-                        clauses.append(f"{quoted_field} = :{param_name}")
-                    else:
-                        clauses.append(f"LOWER({quoted_field}) = LOWER(:{param_name})")
-                    params[param_name] = value
-                    param_counter += 1
-                elif cond_type == "ne" and value is not None:
-                    param_name = f"param_{param_counter}"
-                    clauses.append(f"{quoted_field} != :{param_name}")
-                    params[param_name] = value
-                    param_counter += 1
-                elif cond_type == "gt" and value is not None:
-                    param_name = f"param_{param_counter}"
-                    clauses.append(f"{quoted_field} > :{param_name}")
-                    params[param_name] = value
-                    param_counter += 1
-                elif cond_type == "gte" and value is not None:
-                    param_name = f"param_{param_counter}"
-                    clauses.append(f"{quoted_field} >= :{param_name}")
-                    params[param_name] = value
-                    param_counter += 1
-                elif cond_type == "lt" and value is not None:
-                    param_name = f"param_{param_counter}"
-                    clauses.append(f"{quoted_field} < :{param_name}")
-                    params[param_name] = value
-                    param_counter += 1
-                elif cond_type == "lte" and value is not None:
-                    param_name = f"param_{param_counter}"
-                    clauses.append(f"{quoted_field} <= :{param_name}")
-                    params[param_name] = value
-                    param_counter += 1
-                elif cond_type == "range" and value and isinstance(value, list) and len(value) == 2:
-                    param_name_start = f"param_{param_counter}"
-                    param_name_end = f"param_{param_counter + 1}"
-                    clauses.append(f"{quoted_field} BETWEEN :{param_name_start} AND :{param_name_end}")
-                    params[param_name_start] = value[0]
-                    params[param_name_end] = value[1]
-                    param_counter += 2
-                elif cond_type == "in" and value:
-                    # IN 条件：value 是一个列表
-                    if isinstance(value, list) and len(value) > 0:
-                        placeholders = []
-                        for v in value:
-                            param_name = f"param_{param_counter}"
-                            placeholders.append(f":{param_name}")
-                            params[param_name] = v
-                            param_counter += 1
-                        clauses.append(f"{quoted_field} IN ({', '.join(placeholders)})")
-                elif cond_type == "eq_or_null" and value is not None:
-                    # 等值 OR 字段为空（用于数据权限：字段为空时所有人可见）
-                    param_name = f"param_{param_counter}"
-                    clauses.append(f"({quoted_field} = :{param_name} OR {quoted_field} IS NULL)")
-                    params[param_name] = value
-                    param_counter += 1
-                elif cond_type == "in_or_null" and value:
-                    # IN 条件 OR 字段为空（用于数据权限：字段为空时所有人可见）
-                    if isinstance(value, list) and len(value) > 0:
-                        placeholders = []
-                        for v in value:
-                            param_name = f"param_{param_counter}"
-                            placeholders.append(f":{param_name}")
-                            params[param_name] = v
-                            param_counter += 1
-                        clauses.append(f"({quoted_field} IN ({', '.join(placeholders)}) OR {quoted_field} IS NULL)")
-                elif cond_type == "space_like_and" and value:
-                    # 空格模糊且：按空格拆分关键词，用 AND + LIKE 连接（范围逐渐缩小）
-                    case_sensitive = condition.get("case_sensitive", True)
-                    keywords = str(value).split()
-                    if keywords:
-                        keyword_clauses = []
-                        for keyword in keywords:
-                            param_name = f"param_{param_counter}"
-                            like_expr = self._build_like_expr(quoted_field, case_sensitive)
-                            keyword_clauses.append(like_expr.format(param_name))
-                            params[param_name] = f"%{keyword}%"
-                            param_counter += 1
-                        clauses.append(f"({' AND '.join(keyword_clauses)})")
-                elif cond_type == "space_like_or" and value:
-                    # 空格模糊或：按空格拆分关键词，用 OR + LIKE 连接（范围逐渐扩大）
-                    case_sensitive = condition.get("case_sensitive", True)
-                    keywords = str(value).split()
-                    if keywords:
-                        keyword_clauses = []
-                        for keyword in keywords:
-                            param_name = f"param_{param_counter}"
-                            like_expr = self._build_like_expr(quoted_field, case_sensitive)
-                            keyword_clauses.append(like_expr.format(param_name))
-                            params[param_name] = f"%{keyword}%"
-                            param_counter += 1
-                        clauses.append(f"({' OR '.join(keyword_clauses)})")
-                elif cond_type == "space_eq_and" and value:
-                    # 空格精确且：按空格拆分关键词，用 AND + = 连接（范围逐渐缩小）
-                    case_sensitive = condition.get("case_sensitive", True)
-                    keywords = str(value).split()
-                    if keywords:
-                        keyword_clauses = []
-                        for keyword in keywords:
-                            param_name = f"param_{param_counter}"
-                            if case_sensitive:
-                                keyword_clauses.append(f"{quoted_field} = :{param_name}")
-                            else:
-                                keyword_clauses.append(f"LOWER({quoted_field}) = LOWER(:{param_name})")
-                            params[param_name] = keyword
-                            param_counter += 1
-                        clauses.append(f"({' AND '.join(keyword_clauses)})")
-                elif cond_type == "space_eq_or" and value:
-                    # 空格精确或：按空格拆分关键词，用 OR + = 连接（范围逐渐扩大）
-                    case_sensitive = condition.get("case_sensitive", True)
-                    keywords = str(value).split()
-                    if keywords:
-                        keyword_clauses = []
-                        for keyword in keywords:
-                            param_name = f"param_{param_counter}"
-                            if case_sensitive:
-                                keyword_clauses.append(f"{quoted_field} = :{param_name}")
-                            else:
-                                keyword_clauses.append(f"LOWER({quoted_field}) = LOWER(:{param_name})")
-                            params[param_name] = keyword
-                            param_counter += 1
-                        clauses.append(f"({' OR '.join(keyword_clauses)})")
-                elif cond_type == "null":
-                    clauses.append(f"{quoted_field} IS NULL")
-                elif cond_type == "not_null":
-                    clauses.append(f"{quoted_field} IS NOT NULL")
-            else:
-                # 简单等值条件
-                if condition is not None and condition != "":
-                    param_name = f"param_{param_counter}"
-                    clauses.append(f"{quoted_field} = :{param_name}")
-                    params[param_name] = condition
-                    param_counter += 1
-
-        return " AND ".join(clauses), params
+        return build_named_where_clause(conditions, self.db_type)
 
     def _build_where(self, conditions: Dict[str, Any], start_index: int = 0) -> Tuple[str, List[Any], int]:
         """
@@ -904,7 +685,7 @@ class DynamicSQLBuilder:
                         clauses.append(f"CAST({quoted_field} AS TEXT) {like_op} {self.get_placeholder(param_index)}")
                     else:
                         like_op = self._like_operator(case_sensitive)
-                        cast_type = "VARCHAR(4000)" if self.db_type in ("sqlserver", "oracle") else "CHAR"
+                        cast_type = "VARCHAR(4000)" if self.db_type in ("sqlserver", "oracle", "dameng") else "CHAR"
                         clauses.append(
                             f"CAST({quoted_field} AS {cast_type}) {like_op} "
                             f"{self.get_placeholder(param_index)}"
@@ -959,7 +740,7 @@ class DynamicSQLBuilder:
                                 keyword_clauses.append(f"CAST({quoted_field} AS TEXT) {like_op} {self.get_placeholder(param_index)}")
                             else:
                                 like_op = self._like_operator(case_sensitive)
-                                cast_type = "VARCHAR(4000)" if self.db_type in ("sqlserver", "oracle") else "CHAR"
+                                cast_type = "VARCHAR(4000)" if self.db_type in ("sqlserver", "oracle", "dameng") else "CHAR"
                                 keyword_clauses.append(
                                     f"CAST({quoted_field} AS {cast_type}) {like_op} "
                                     f"{self.get_placeholder(param_index)}"
@@ -978,7 +759,7 @@ class DynamicSQLBuilder:
                                 keyword_clauses.append(f"CAST({quoted_field} AS TEXT) {like_op} {self.get_placeholder(param_index)}")
                             else:
                                 like_op = self._like_operator(case_sensitive)
-                                cast_type = "VARCHAR(4000)" if self.db_type in ("sqlserver", "oracle") else "CHAR"
+                                cast_type = "VARCHAR(4000)" if self.db_type in ("sqlserver", "oracle", "dameng") else "CHAR"
                                 keyword_clauses.append(
                                     f"CAST({quoted_field} AS {cast_type}) {like_op} "
                                     f"{self.get_placeholder(param_index)}"

@@ -13,10 +13,13 @@ import {
 } from '#/api/online-dev/page-manager';
 import DashboardDesign from '#/components/dashboard-design/index.vue';
 import { useDashboardDesignStore } from '#/components/dashboard-design/store/dashboardDesignStore';
+import { PAGE_TYPE_CUSTOM } from '#/components/custom-page-design/types';
+import { useAppContextStore } from '#/store/app-context';
 
 const route = useRoute();
 const router = useRouter();
 const dashboardDesignStore = useDashboardDesignStore();
+const appContextStore = useAppContextStore();
 
 const pageId = route.params.id as string;
 const loading = ref(false);
@@ -32,6 +35,15 @@ async function loadPageData() {
   loading.value = true;
   try {
     const page = await getPageDetailApi(pageId);
+
+    if (page.page_type === PAGE_TYPE_CUSTOM) {
+      router.replace(
+        appContextStore.getContextPath(
+          `/online-dev/page-manager/custom-editor/${pageId}`,
+        ),
+      );
+      return;
+    }
 
     pageName.value = page.name;
     pageCode.value = page.code;
@@ -72,11 +84,11 @@ async function handleSave(showMessage = true) {
   }
 }
 
-// 返回上一页
+// 返回列表
 function handleBack() {
   dashboardDesignStore.clearCanvas();
   dashboardDesignStore.setActive(null);
-  router.back();
+  router.push(appContextStore.getContextPath('/online-dev/page-manager'));
 }
 
 // 处理设计器保存事件
@@ -93,7 +105,7 @@ onMounted(() => {
   <div class="flex h-screen w-full flex-col">
     <!-- Header -->
     <header
-      class="bg-background-deep z-10 m-3 flex h-14 shrink-0 items-center justify-between rounded-[8px] px-4 shadow-sm"
+      class="bg-background-deep z-10 m-3 flex h-14 shrink-0 items-center justify-between rounded-[8px] px-4"
     >
       <div class="flex items-center gap-4">
         <ElButton link :icon="ArrowLeft" @click="handleBack" />

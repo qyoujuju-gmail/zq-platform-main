@@ -5,149 +5,40 @@ import { $t } from '@vben/locales';
 import { ElMessage } from 'element-plus';
 
 import {
-  getWorkflowDetailApi,
-  runWorkflowApi,
-} from '#/api/ai-platform/ai-platform';
-import { requestClient } from '#/api/request';
-
-import {
   resolveScriptResult,
   scriptRuntimeElMessage,
   scriptRuntimeElMessageBox,
   wrapScriptBodyAsAsync,
 } from '../utils/scriptRuntimeHelpers';
+import { executeFormScript } from '../utils/form-script-executor';
+import {
+  createButtonScriptHelpers,
+  createFieldControlHelpers,
+  createSafeProxy,
+} from '../utils/form-script-helpers';
+import {
+  createDataSourceWorkflowScriptHelpers,
+  runDataSourceByCode,
+  runWorkflowById,
+} from '#/utils/script-runner-helpers';
+import { resolvePrintPresetParams } from '#/utils/print-param-schema';
 
-const FIELD_STATES_KEY = '__fieldStates__';
+export {
+  createButtonScriptHelpers,
+  createFieldControlHelpers,
+} from '../utils/form-script-helpers';
 
 export interface ButtonActionContext {
   model: any;
   rootModel?: any;
   formCode?: string;
   editId?: string;
+  formItems?: any[] | null;
   onGenerateDocument?: (config: {
     actionAutoRefresh: boolean;
     actionTemplateIds?: string[];
   }) => void;
   setWorkflowLoading?: (loading: boolean) => void;
-}
-
-function getFieldStates(root: any) {
-  if (!root[FIELD_STATES_KEY]) {
-    root[FIELD_STATES_KEY] = {};
-  }
-  return root[FIELD_STATES_KEY];
-}
-
-export function createFieldControlHelpers(root: any) {
-  const states = getFieldStates(root);
-
-  const $show = (field: string) => {
-    if (!states[field]) states[field] = {};
-    states[field].hidden = false;
-  };
-  const $hide = (field: string) => {
-    if (!states[field]) states[field] = {};
-    states[field].hidden = true;
-  };
-  const $disable = (field: string) => {
-    if (!states[field]) states[field] = {};
-    states[field].disabled = true;
-  };
-  const $enable = (field: string) => {
-    if (!states[field]) states[field] = {};
-    states[field].disabled = false;
-  };
-
-  return { $show, $hide, $disable, $enable };
-}
-
-export function createButtonScriptHelpers(rootData: any) {
-  const $setValue = (field: string, value: any) => {
-    if (field.includes('.')) {
-      const parts = field.split('.');
-      const table = parts[0] as string;
-      const subField = parts[1] as string;
-      if (Array.isArray(rootData[table])) {
-        rootData[table].forEach((row: any) => {
-          row[subField] = value;
-        });
-      }
-    } else {
-      rootData[field] = value;
-    }
-  };
-
-  const $setValues = (obj: Record<string, any>) => {
-    for (const [field, value] of Object.entries(obj)) {
-      $setValue(field, value);
-    }
-  };
-
-  const $getValue = (field: string) => {
-    if (field.includes('.')) {
-      const parts = field.split('.');
-      const table = parts[0] as string;
-      const subField = parts[1] as string;
-      if (Array.isArray(rootData[table])) {
-        return rootData[table].map((row: any) => row[subField]);
-      }
-      return undefined;
-    }
-    return rootData[field];
-  };
-
-  const $getSubTable = (field: string) => rootData[field] || [];
-
-  const $setSubTable = (field: string, rows: any[]) => {
-    rootData[field] = rows;
-  };
-
-  const $addRow = (field: string, row: any) => {
-    if (!Array.isArray(rootData[field])) {
-      rootData[field] = [];
-    }
-    rootData[field].push({ _id: `${Date.now()}_${Math.random()}`, ...row });
-  };
-
-  const $removeRow = (field: string, index: number) => {
-    if (Array.isArray(rootData[field])) {
-      rootData[field].splice(index, 1);
-    }
-  };
-
-  const $updateRow = (field: string, index: number, data: any) => {
-    if (Array.isArray(rootData[field]) && rootData[field][index]) {
-      Object.assign(rootData[field][index], data);
-    }
-  };
-
-  const $clearSubTable = (field: string) => {
-    rootData[field] = [];
-  };
-
-  return {
-    $setValue,
-    $setValues,
-    $getValue,
-    $getSubTable,
-    $setSubTable,
-    $addRow,
-    $removeRow,
-    $updateRow,
-    $clearSubTable,
-  };
-}
-
-function createSafeProxy(obj: any) {
-  if (!obj || typeof obj !== 'object') return obj;
-  return new Proxy(obj, {
-    get(target, prop) {
-      if (typeof prop === 'symbol') return target[prop];
-      const val = target[prop];
-      if (val === null) return '';
-      return val;
-    },
-  });
 }
 
 export function evaluateWorkflowInputScript(
@@ -199,130 +90,19 @@ function buildDataSourceParams(
   return params;
 }
 
-async function runDataSourceByCode(
-  code: string,
-  params: Record<string, any> = {},
-): Promise<any> {
-  return requestClient.get(`/api/core/data-source/execute/${code}`, { params });
-}
-
-async function runWorkflowById(
-  workflowId: string,
-  inputs: Record<string, any> = {},
-) {
-  const workflow = await getWorkflowDetailApi(workflowId);
-  if (
-    workflow.status !== 'published' ||
-    !['data_process', 'automation'].includes(workflow.workflow_type)
-  ) {
-    throw new Error($t('form-design.attribute.buttonWorkflowTypeNotAllowed'));
-  }
-  return runWorkflowApi(workflowId, inputs);
-}
-
-export function createDataSourceWorkflowScriptHelpers(context: ButtonActionContext) {
-  const rootData = context.rootModel || context.model;
-
-  const $runDataSource = async (
-    code: string,
-    params: Record<string, any> = {},
-  ) => {
-    try {
-      return await runDataSourceByCode(code, params);
-    } catch (error: any) {
-      ElMessage.error(
-        error?.message || $t('form-design.attribute.buttonDataSourceFailed'),
-      );
-      throw error;
-    }
-  };
-
-  const $runWorkflow = async (
-    workflowId: string,
-    inputs: Record<string, any> = {},
-  ) => {
-    let notified = false;
-    try {
-      const run = await runWorkflowById(workflowId, inputs);
-      if (run.status === 'failed') {
-        const msg =
-          run.error_message ||
-          $t('form-design.attribute.buttonWorkflowFailed');
-        ElMessage.error(msg);
-        notified = true;
-        throw new Error(msg);
-      }
-      return run;
-    } catch (error: any) {
-      if (!notified) {
-        ElMessage.error(
-          error?.message || $t('form-design.attribute.buttonWorkflowFailed'),
-        );
-      }
-      throw error;
-    }
-  };
-
-  return { $runDataSource, $runWorkflow, rootData };
-}
-
 async function executeButtonScript(
   script: string,
   context: ButtonActionContext,
   options?: { $result?: any },
 ) {
-  const model = context.model;
-  const { $runDataSource, $runWorkflow, rootData } =
-    createDataSourceWorkflowScriptHelpers(context);
-  const helpers = createButtonScriptHelpers(rootData);
-  const fieldCtrl = createFieldControlHelpers(rootData);
-  const fn = new Function(
-    'model',
-    '$root',
-    '$result',
-    '$setValue',
-    '$setValues',
-    '$getValue',
-    '$getSubTable',
-    '$setSubTable',
-    '$addRow',
-    '$removeRow',
-    '$updateRow',
-    '$clearSubTable',
-    '$show',
-    '$hide',
-    '$disable',
-    '$enable',
-    '$runDataSource',
-    '$runWorkflow',
-    'ElMessage',
-    'ElMessageBox',
-    wrapScriptBodyAsAsync(script),
-  );
-  await resolveScriptResult(
-    fn(
-      model,
-      rootData,
-      options?.$result,
-      helpers.$setValue,
-      helpers.$setValues,
-      helpers.$getValue,
-      helpers.$getSubTable,
-      helpers.$setSubTable,
-      helpers.$addRow,
-      helpers.$removeRow,
-      helpers.$updateRow,
-      helpers.$clearSubTable,
-      fieldCtrl.$show,
-      fieldCtrl.$hide,
-      fieldCtrl.$disable,
-      fieldCtrl.$enable,
-      $runDataSource,
-      $runWorkflow,
-      scriptRuntimeElMessage,
-      scriptRuntimeElMessageBox,
-    ),
-  );
+  await executeFormScript(script, {
+    model: context.model,
+    rootModel: context.rootModel,
+    formCode: context.formCode,
+    editId: context.editId,
+    formItems: context.formItems,
+    $result: options?.$result,
+  });
 }
 
 async function executeButtonDataSource(item: any, context: ButtonActionContext) {
@@ -416,6 +196,49 @@ function handleGenerateDocumentClick(item: any, context: ButtonActionContext) {
   });
 }
 
+async function handlePrintTemplateClick(
+  item: any,
+  context: ButtonActionContext,
+) {
+  const templateIds = Array.isArray(item.props?.actionPrintTemplateIds)
+    ? item.props.actionPrintTemplateIds.filter(Boolean)
+    : [];
+  if (templateIds.length === 0) {
+    ElMessage.warning($t('form-design.attribute.buttonPrintTemplateNeedIds'));
+    return;
+  }
+  // 未保存记录无法按主键 resolve 在线表单数据
+  if (!context.editId) {
+    ElMessage.warning($t('print-manager.runtime.needFormData'));
+    return;
+  }
+  const { openPrintRuntime } = await import('#/composables/usePrintRuntime');
+  // 子表行内按钮：model 为当前行，覆盖 rootModel；仅通过预设映射解析 params
+  // 勿再传 contextRecord，避免行内通用字段同名污染打印数据源参数
+  const contextRecord = {
+    ...((context.rootModel || {}) as Record<string, unknown>),
+    ...((context.model || {}) as Record<string, unknown>),
+  };
+  const presets = resolvePrintPresetParams(
+    item.props?.actionPrintParams,
+    contextRecord,
+  );
+  // 仅当所选模板含在线表单数据集时补注主键，避免污染数据源 :id
+  const { injectFormRecordIdForTemplates } = await import(
+    '#/utils/print-form-dataset'
+  );
+  const params = await injectFormRecordIdForTemplates(
+    templateIds,
+    presets,
+    (context.rootModel || context.model) as Record<string, unknown>,
+    { pkValue: context.editId },
+  );
+  openPrintRuntime({
+    templateIds,
+    params,
+  });
+}
+
 /** 执行按钮或下拉菜单项的 action */
 export async function executeButtonAction(
   item: any,
@@ -434,6 +257,8 @@ export async function executeButtonAction(
     await executeButtonDataSource(item, context);
   } else if (actionType === 'generateDocument') {
     handleGenerateDocumentClick(item, context);
+  } else if (actionType === 'printTemplate') {
+    await handlePrintTemplateClick(item, context);
   } else if (actionType === 'workflow') {
     await executeButtonWorkflow(item, context);
   }
@@ -468,3 +293,5 @@ export function useButtonWorkflowLoading() {
     setWorkflowLoading,
   };
 }
+
+export { createDataSourceWorkflowScriptHelpers, createScriptRequestHelper } from '#/utils/script-runner-helpers';

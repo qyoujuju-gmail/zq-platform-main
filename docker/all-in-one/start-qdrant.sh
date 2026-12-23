@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+
+DATA_DIR="${QDRANT_STORAGE_PATH:-/data/qdrant}"
+mkdir -p "${DATA_DIR}"
+
+export QDRANT__STORAGE__STORAGE_PATH="${DATA_DIR}"
+export QDRANT__SERVICE__HOST="${QDRANT__SERVICE__HOST:-127.0.0.1}"
+export QDRANT__SERVICE__HTTP_PORT="${QDRANT__SERVICE__HTTP_PORT:-6333}"
+export QDRANT__SERVICE__GRPC_PORT="${QDRANT__SERVICE__GRPC_PORT:-6334}"
+export QDRANT__TELEMETRY_DISABLED="${QDRANT__TELEMETRY_DISABLED:-true}"
+
+exec /opt/qdrant/qdrant

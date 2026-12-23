@@ -1,13 +1,16 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { User } from '#/api/core';
 
 import { computed, ref } from 'vue';
 
+import { Copy } from '@vben/icons';
 import { $t } from '@vben/locales';
+
+import { ElButton, ElMessage } from 'element-plus';
 
 import { useVbenForm } from '#/adapter/form';
 import { createUserApi, updateUserApi } from '#/api/core';
-import { ZqDrawer } from '#/components/zq-drawer';
 
 import { getFormSchema } from '../data';
 
@@ -19,7 +22,12 @@ const formData = ref<User>();
 const visible = ref(false);
 const confirmLoading = ref(false);
 
+const resultVisible = ref(false);
+const resultPassword = ref('');
+const resultUsername = ref('');
+
 const [Form, formApi] = useVbenForm({
+  layout: 'vertical',
   commonConfig: {
     colon: true,
     componentProps: {
@@ -28,16 +36,14 @@ const [Form, formApi] = useVbenForm({
   },
   schema: getFormSchema(),
   showDefaultActions: false,
-  wrapperClass: 'grid-cols-1 gap-x-4',
+  wrapperClass: 'grid-cols-2 gap-x-6 gap-y-1',
 });
 
 async function open(data?: User) {
   visible.value = true;
-  // 先重置表单，确保从默认值开始
   await formApi.resetForm();
   if (data) {
     formData.value = data;
-    // 使用 filterFields: false 确保所有字段都被设置
     await formApi.setValues(formData.value, false);
   } else {
     formData.value = undefined;
@@ -48,7 +54,7 @@ defineExpose({
   open,
 });
 
-const getDrawerTitle = computed(() =>
+const getDialogTitle = computed(() =>
   formData.value?.id
     ? $t('ui.actionTitle.edit', [$t('user.name')])
     : $t('ui.actionTitle.create', [$t('user.name')]),
@@ -60,26 +66,78 @@ async function onSubmit() {
     confirmLoading.value = true;
     const data = await formApi.getValues<Omit<User, 'id'>>();
     try {
-      await (formData.value?.id
-        ? updateUserApi(formData.value.id, data)
-        : createUserApi(data));
-      visible.value = false;
-      emit('success');
+      if (formData.value?.id) {
+        await updateUserApi(formData.value.id, data);
+        visible.value = false;
+        emit('success');
+      } else {
+        const created = await createUserApi(data);
+        visible.value = false;
+        emit('success');
+        if (created?.initialPassword) {
+          resultUsername.value = created.name || created.username || '';
+          resultPassword.value = created.initialPassword;
+          resultVisible.value = true;
+        }
+      }
     } finally {
       confirmLoading.value = false;
     }
   }
 }
+
+async function handleCopyPassword() {
+  try {
+    await navigator.clipboard.writeText(resultPassword.value);
+    ElMessage.success($t('common.copied'));
+  } catch {
+    ElMessage.error($t('user.resetPasswordCopyError'));
+  }
+}
+
+function handleResultClosed() {
+  resultPassword.value = '';
+  resultUsername.value = '';
+}
 </script>
 
 <template>
-  <ZqDrawer
+  <ZqDialog
     v-model="visible"
-    :title="getDrawerTitle"
+    :title="getDialogTitle"
     :confirm-loading="confirmLoading"
-    size="700px"
+    width="920px"
+    destroy-on-close
     @confirm="onSubmit"
   >
     <Form class="mx-4" />
-  </ZqDrawer>
+  </ZqDialog>
+
+  <ZqDialog
+    v-model="resultVisible"
+    :title="$t('user.initialPasswordTitle')"
+    width="440px"
+    :confirm-text="$t('common.confirm')"
+    :show-cancel-button="false"
+    :show-fullscreen-button="false"
+    destroy-on-close
+    @confirm="resultVisible = false"
+    @closed="handleResultClosed"
+  >
+    <p class="mb-3 text-sm text-[var(--el-text-color-secondary)]">
+      {{ $t('user.initialPasswordHint', [resultUsername]) }}
+    </p>
+    <div
+      class="flex items-center gap-2 rounded-lg bg-[var(--el-fill-color-light)] px-3 py-2.5"
+    >
+      <code
+        class="min-w-0 flex-1 break-all font-mono text-base text-[var(--el-text-color-primary)]"
+      >
+        {{ resultPassword }}
+      </code>
+      <ElButton :icon="Copy" size="small" @click="handleCopyPassword">
+        {{ $t('common.copy') }}
+      </ElButton>
+    </div>
+  </ZqDialog>
 </template>

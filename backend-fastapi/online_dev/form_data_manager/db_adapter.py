@@ -1,11 +1,11 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""表单数据数据库执行适配层：平台库 vs 第三方连接"""
+"""表单数据数据库执行适配层：业务库经 database_manager，平台元数据经 AsyncSession"""
 from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,21 +19,26 @@ from online_dev.form_data_manager.exceptions import (
 )
 from utils.sql_param_compile import compile_sql_with_named_params
 
+from app.db_dialect import normalize_platform_db_type
+
 logger = logging.getLogger(__name__)
 
-PLATFORM_DB_TYPE = "postgresql"
-PLATFORM_SCHEMA = "public"
+AdapterKind = Literal["business", "platform"]
+
+
+def get_platform_db_type() -> str:
+    return normalize_platform_db_type()
 
 
 class FormDataWriteForbidden(FormDataException):
-    """系统连接不允许表单业务数据写入"""
+    """业务连接不允许写入（只读连接等场景）"""
 
     error_code = "FORM_WRITE_FORBIDDEN"
     http_status = 403
 
     def __init__(self, db_config: str = ""):
         super().__init__(
-            "系统数据库连接不允许写入表单业务数据，请使用第三方数据库连接",
+            "当前数据库连接不允许写入表单业务数据",
             context={"db_config": db_config},
         )
 
@@ -43,8 +48,7 @@ class FormDataDbAdapter:
 
     db_type: str
     db_config: str
-    is_system: bool
-    is_external: bool
+    adapter_kind: AdapterKind
 
     async def execute_query(
         self,
@@ -65,16 +69,25 @@ class FormDataDbAdapter:
         raise NotImplementedError
 
     def ensure_write_allowed(self) -> None:
-        """写操作前校验（系统连接禁止写业务表）"""
+        """写操作前校验"""
 
     @asynccontextmanager
     async def transaction(self, database: Optional[str] = None):
-        """请求级事务；平台库由 API Session 提交，第三方由 handler 事务域。"""
+        """业务库事务域（database_manager Handler）。"""
         yield
+
+    async def create_savepoint(self, name: str) -> None:
+        raise NotImplementedError("Savepoint 仅业务库 ManagerConnectionAdapter 支持")
+
+    async def release_savepoint(self, name: str) -> None:
+        raise NotImplementedError("Savepoint 仅业务库 ManagerConnectionAdapter 支持")
+
+    async def rollback_to_savepoint(self, name: str) -> None:
+        raise NotImplementedError("Savepoint 仅业务库 ManagerConnectionAdapter 支持")
 
 
 class PlatformSessionAdapter(FormDataDbAdapter):
-    """平台 AsyncSession（db_config=default）"""
+    """平台 AsyncSession：仅用于 core_* 等元数据查询"""
 
     def __init__(
         self,
@@ -87,8 +100,7 @@ class PlatformSessionAdapter(FormDataDbAdapter):
         self.db_type = db_type
         self.db_config = db_config
         self.default_database = (default_database or "").strip()
-        self.is_system = db_config == "default"
-        self.is_external = False
+        self.adapter_kind = "platform"
 
     def ensure_write_allowed(self) -> None:
         return
@@ -103,7 +115,10 @@ class PlatformSessionAdapter(FormDataDbAdapter):
         result = await self._db.execute(text(sql), params or {})
         rows = result.fetchall()
         columns = result.keys()
-        return [dict(zip(columns, row)) for row in rows]
+        out = [dict(zip(columns, row)) for row in rows]
+        if self.db_type == "dameng":
+            return [{str(k).lower(): v for k, v in row.items()} for row in out]
+        return out
 
     async def execute_command(
         self,
@@ -120,28 +135,25 @@ class PlatformSessionAdapter(FormDataDbAdapter):
         yield
 
 
-class ExternalConnectionAdapter(FormDataDbAdapter):
-    """第三方连接：经 ConnectionResolver + database_manager 执行"""
+class ManagerConnectionAdapter(FormDataDbAdapter):
+    """表单业务库：统一经 ConnectionResolver + database_manager 执行"""
 
     def __init__(
         self,
         platform_db: AsyncSession,
         db_config: str,
         db_type: str,
-        is_system: bool,
         default_database: str = "",
     ):
         self._platform_db = platform_db
         self.db_config = db_config
         self.db_type = db_type
         self.default_database = (default_database or "").strip()
-        self.is_system = is_system
-        self.is_external = True
+        self.adapter_kind = "business"
         self._manager_service = None
 
     def ensure_write_allowed(self) -> None:
-        if self.is_system:
-            raise FormDataWriteForbidden(self.db_config)
+        return
 
     async def _get_manager_service(self):
         if self._manager_service is None:
@@ -167,7 +179,7 @@ class ExternalConnectionAdapter(FormDataDbAdapter):
         if not result_data.get("success"):
             msg = result_data.get("message", "查询失败")
             logger.error(
-                "External form query failed [%s] db_type=%s: %s | SQL: %s",
+                "Form business query failed [%s] db_type=%s: %s | SQL: %s",
                 self.db_config,
                 self.db_type,
                 msg,
@@ -192,7 +204,7 @@ class ExternalConnectionAdapter(FormDataDbAdapter):
         if not result_data.get("success"):
             msg = result_data.get("message", "执行失败")
             logger.error(
-                "External form command failed [%s] db_type=%s: %s | SQL: %s",
+                "Form business command failed [%s] db_type=%s: %s | SQL: %s",
                 self.db_config,
                 self.db_type,
                 msg,
@@ -227,6 +239,10 @@ class ExternalConnectionAdapter(FormDataDbAdapter):
         await service.rollback_to_savepoint(name)
 
 
+# 向后兼容别名
+ExternalConnectionAdapter = ManagerConnectionAdapter
+
+
 async def create_platform_adapter(platform_db: AsyncSession) -> PlatformSessionAdapter:
     """平台库适配器（固定 default，用于 core_* 元数据查询）。"""
     from core.database_connection.resolver import ConnectionResolver
@@ -234,7 +250,7 @@ async def create_platform_adapter(platform_db: AsyncSession) -> PlatformSessionA
     info = await ConnectionResolver.resolve("default", platform_db)
     return PlatformSessionAdapter(
         platform_db,
-        PLATFORM_DB_TYPE,
+        info.db_type or get_platform_db_type(),
         "default",
         default_database=info.database or "",
     )
@@ -244,7 +260,7 @@ async def create_form_data_adapter(
     db_config: str,
     platform_db: AsyncSession,
 ) -> FormDataDbAdapter:
-    """按表单 db_config 创建业务库执行适配器"""
+    """按表单 db_config 创建业务库执行适配器（含 default，统一走 database_manager）"""
     from core.database_connection.resolver import ConnectionResolver
 
     code = (db_config or "default").strip() or "default"
@@ -253,25 +269,16 @@ async def create_form_data_adapter(
     except ValueError as e:
         raise FormDataConnectionError(detail=str(e)) from e
 
-    if code == "default":
-        return PlatformSessionAdapter(
-            platform_db,
-            info.db_type,
-            code,
-            default_database=info.database or "",
-        )
-
-    return ExternalConnectionAdapter(
+    return ManagerConnectionAdapter(
         platform_db,
         code,
         info.db_type,
-        info.is_system,
         default_database=info.database or "",
     )
 
 
 def create_platform_sql_builder() -> DynamicSQLBuilder:
-    return DynamicSQLBuilder(PLATFORM_DB_TYPE)
+    return DynamicSQLBuilder(get_platform_db_type())
 
 
 def create_sql_builder_for_adapter(adapter: FormDataDbAdapter) -> DynamicSQLBuilder:

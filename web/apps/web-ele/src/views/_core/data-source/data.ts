@@ -21,6 +21,11 @@ export const getResultTypeOptions = () => [
     description: $t('data-source.resultTypeListDesc'),
   },
   {
+    label: $t('data-source.resultTypePaged'),
+    value: 'paged',
+    description: $t('data-source.resultTypePagedDesc'),
+  },
+  {
     label: $t('data-source.resultTypeTree'),
     value: 'tree',
     description: $t('data-source.resultTypeTreeDesc'),
@@ -64,6 +69,11 @@ export const getResultTypeOptions = () => [
     label: $t('data-source.resultTypeHeatmap'),
     value: 'chart-heatmap',
     description: $t('data-source.resultTypeChartHeatmapDesc'),
+  },
+  {
+    label: $t('data-source.resultTypeScrollTable'),
+    value: 'chart-table',
+    description: $t('data-source.resultTypeChartTableDesc'),
   },
 ];
 
@@ -153,6 +163,7 @@ export const defaultDataSource: Partial<DataSource> = {
   db_connection: 'default',
   db_database: '',
   db_schema: '',
+  sql_ai_config: {},
   // 静态数据
   static_data: [],
   // 参数
@@ -165,6 +176,15 @@ export const defaultDataSource: Partial<DataSource> = {
     limit: 0,
   },
   tree_config: {},
+  page_config: {
+    page_param: 'page',
+    page_size_param: 'pageSize',
+    default_page_size: 20,
+    list_path: '',
+    total_path: '',
+    count_sql: '',
+    auto_count: true,
+  },
   field_mapping: {},
   chart_config: {},
   // 缓存

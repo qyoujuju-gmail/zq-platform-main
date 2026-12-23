@@ -236,6 +236,7 @@ class DingtalkCallbackHandler:
         email = detail.get("email", "")
         unionid = detail.get("unionid")
         job_number = detail.get("job_number", "")
+        title = detail.get("title", "")
         active = detail.get("active", True)
         dept_ids = detail.get("dept_id_list", [])
 
@@ -274,6 +275,7 @@ class DingtalkCallbackHandler:
 
         if local_user:
             local_user.name = name
+            local_user.title = title or None
             if mobile:
                 local_user.mobile = mobile
             if email:
@@ -300,6 +302,7 @@ class DingtalkCallbackHandler:
                 name=name,
                 mobile=mobile or None,
                 email=email or None,
+                title=title or None,
                 dept_id=local_dept_id,
                 dingtalk_userid=dt_userid,
                 dingtalk_unionid=unionid or None,

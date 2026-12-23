@@ -66,6 +66,46 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
     def verify_password(cls, plain_password: str, hashed_password: str) -> bool:
         """验证密码"""
         return _verify_password(plain_password, hashed_password)
+
+    @classmethod
+    def resolve_initial_password(cls) -> str:
+        """
+        新建/导入用户的初始密码：优先 123456；若开启复杂度则选用能通过策略的默认值。
+        """
+        import secrets
+        import string
+
+        from core.auth.password_config_service import PasswordConfigService
+        from core.auth.password_policy_service import PasswordPolicyService
+
+        config = PasswordConfigService.get_runtime_config()
+        candidates = ("123456", "Abcd1234", "Abc@123456", "Abcdef12!")
+        for candidate in candidates:
+            if not PasswordPolicyService.collect_errors(candidate, config):
+                return candidate
+
+        if not config.enable_password_complexity:
+            return "123456"
+
+        required: list[str] = []
+        if config.require_lowercase:
+            required.append("a")
+        if config.require_uppercase:
+            required.append("A")
+        if config.require_digit:
+            required.append("1")
+        if config.require_special_char:
+            required.append("@")
+        alphabet = string.ascii_letters + string.digits + "!@#$%^*"
+        target_len = max(config.min_length, 12, len(required) + 4)
+        for _ in range(32):
+            fill_len = max(0, target_len - len(required))
+            body = "".join(secrets.choice(alphabet) for _ in range(fill_len))
+            pwd = "".join(required) + body
+            if not PasswordPolicyService.collect_errors(pwd, config):
+                return pwd
+        return "".join(required) + "xY9!" * 4
+
     
     @classmethod
     async def get_user_role_ids(cls, db: AsyncSession, user_id: str) -> List[str]:
@@ -107,7 +147,12 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         }
     
     @classmethod
-    def _import_processor(cls, row: Dict[str, Any]) -> Optional[User]:
+    def _import_processor(
+        cls,
+        row: Dict[str, Any],
+        *,
+        initial_password: Optional[str] = None,
+    ) -> Optional[User]:
         """导入数据处理器"""
         username = row.get("username")
         if not username:
@@ -127,10 +172,12 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         status_map = {"禁用": 0, "正常": 1, "锁定": 2}
         status_str = row.get("user_status", "正常")
         user_status = status_map.get(status_str, 1)
+
+        plain_password = initial_password or cls.resolve_initial_password()
         
         return User(
             username=str(username),
-            password=cls.hash_password("123456"),  # 默认密码
+            password=cls.hash_password(plain_password),
             name=str(row.get("name") or "") or None,
             email=str(row.get("email") or "") or None,
             mobile=str(row.get("mobile") or "") or None,
@@ -154,23 +201,37 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         db: AsyncSession,
         file_content: bytes,
         row_processor: Any = None
-    ) -> Tuple[int, int]:
-        """从Excel导入"""
-        return await super().import_from_excel(db, file_content, cls._import_processor)
+    ) -> Tuple[int, int, str]:
+        """从Excel导入。同一批次共用一个初始密码，并回传明文便于管理员告知用户。"""
+        initial_password = cls.resolve_initial_password()
+
+        def processor(row: Dict[str, Any]) -> Optional[User]:
+            return cls._import_processor(row, initial_password=initial_password)
+
+        success, fail = await super().import_from_excel(db, file_content, processor)
+        return success, fail, initial_password
     
     @classmethod
-    async def create(cls, db: AsyncSession, data: UserCreate) -> User:
+    async def create(cls, db: AsyncSession, data: UserCreate) -> Tuple[User, str]:
         """
         创建用户，自动加密密码，并处理角色关联
+        
+        :return: (用户, 明文初始密码) — 明文仅此时返回一次，供管理员告知用户
         """
         user_data = data.model_dump()
         # 提取 role_ids
         role_ids = user_data.pop('role_ids', None)
         
-        # 加密密码
-        user_data["password"] = cls.hash_password('123456')
+        initial_password = cls.resolve_initial_password()
+        user_data["password"] = cls.hash_password(initial_password)
         
         db_obj = User(**user_data)
+
+        cls.apply_create_audit_fields(
+            db_obj,
+            dept_id=db_obj.dept_id,
+        )
+
         db.add(db_obj)
         await db.flush()  # 先 flush 获取 user id
         
@@ -183,7 +244,7 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         
         await db.commit()
         await db.refresh(db_obj)
-        return db_obj
+        return db_obj, initial_password
     
     @classmethod
     async def get_by_username(cls, db: AsyncSession, username: str) -> Optional[User]:
@@ -253,12 +314,31 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         
         :return: (是否成功, 消息)
         """
+        from core.auth.password_policy_service import PasswordPolicyService
+
         user = await cls.get_by_id(db, user_id)
         if not user:
             return False, "用户不存在"
         
+        if not user.password:
+            return False, "该账号未设置密码，请使用管理员重置密码"
+
         if not cls.verify_password(old_password, user.password):
             return False, "原密码错误"
+
+        if cls.verify_password(new_password, user.password):
+            return False, "新密码不能与旧密码相同"
+
+        from core.auth.password_config_service import PasswordConfigService
+
+        config = await PasswordConfigService.get_runtime_config_async()
+        errors = PasswordPolicyService.collect_errors(
+            new_password,
+            config,
+            username=user.username,
+        )
+        if errors:
+            return False, "；".join(errors)
         
         user.password = cls.hash_password(new_password)
         await db.commit()
@@ -270,17 +350,31 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         db: AsyncSession,
         user_id: str,
         new_password: str
-    ) -> bool:
+    ) -> Tuple[bool, str]:
         """
         重置密码（管理员操作）
+        
+        :return: (是否成功, 消息)
         """
+        from core.auth.password_config_service import PasswordConfigService
+        from core.auth.password_policy_service import PasswordPolicyService
+
         user = await cls.get_by_id(db, user_id)
         if not user:
-            return False
+            return False, "用户不存在"
+
+        config = await PasswordConfigService.get_runtime_config_async()
+        errors = PasswordPolicyService.collect_errors(
+            new_password,
+            config,
+            username=user.username,
+        )
+        if errors:
+            return False, "；".join(errors)
         
         user.password = cls.hash_password(new_password)
         await db.commit()
-        return True
+        return True, "密码重置成功"
     
     @classmethod
     async def update(cls, db: AsyncSession, record_id: str, data: UserUpdate) -> Optional[User]:
@@ -298,6 +392,11 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         
         for key, value in user_data.items():
             setattr(user, key, value)
+
+        if 'dept_id' in user_data and user_data['dept_id']:
+            user.sys_dept_id = user_data['dept_id']
+
+        cls.apply_update_audit_fields(user)
         
         # 更新用户角色关联
         if role_ids is not None:  # 只有当传递了 role_ids 时才更新
@@ -317,8 +416,8 @@ class UserService(BaseService[User, UserCreate, UserUpdate]):
         await db.commit()
         await db.refresh(user)
         
-        # 角色变更后清除缓存，使权限立即生效
-        if role_ids is not None:
+        # 角色或超级管理员标识变更后清除缓存，使权限立即生效
+        if role_ids is not None or 'is_superuser' in user_data:
             await cls._invalidate_user_permission_cache(record_id)
         
         return user

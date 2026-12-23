@@ -74,6 +74,8 @@ interface Props {
   showSelectedTags?: boolean; // 是否显示已选中的标签
   scopeDeptIds?: string[];
   scopeIncludeChildren?: boolean;
+  /** 候选用户 ID 白名单（form 的 user-selector 按数据源动态传入；不传=不限制） */
+  allowedUserIds?: string[];
 }
 
 // 内部状态
@@ -98,8 +100,12 @@ const hasMoreData = computed(() => {
   return totalLoaded < totalUsers.value;
 });
 
+const hasAllowedWhitelist = computed(() =>
+  Array.isArray(props.allowedUserIds),
+);
+
 const isScopeLimited = computed(
-  () => (props.scopeDeptIds?.length || 0) > 0,
+  () => !hasAllowedWhitelist.value && (props.scopeDeptIds?.length || 0) > 0,
 );
 
 const filteredScopedUsers = computed(() => {
@@ -185,6 +191,17 @@ async function loadUsers(isLoadMore = false) {
       pageSize: pageSize.value,
       name: searchText.value || undefined,
     };
+
+    if (hasAllowedWhitelist.value) {
+      const allowedIds = (props.allowedUserIds || []).filter(Boolean);
+      if (allowedIds.length === 0) {
+        users.value = [];
+        totalUsers.value = 0;
+        return;
+      }
+      // 白名单：带 ids 调用户列表接口（服务端按 id IN 过滤，分页/搜索仍正常）
+      params.ids = allowedIds.join(',');
+    }
 
     // 根据数据源类型调用不同的API
     if (props.dataSource === 'dept' && props.sourceId) {
@@ -310,7 +327,13 @@ watch(searchText, () => {
 
 // 监听数据源变化
 watch(
-  () => [props.dataSource, props.sourceId, props.scopeDeptIds, props.scopeIncludeChildren],
+  () => [
+    props.dataSource,
+    props.sourceId,
+    props.scopeDeptIds,
+    props.scopeIncludeChildren,
+    props.allowedUserIds,
+  ],
   () => {
     reload();
   },

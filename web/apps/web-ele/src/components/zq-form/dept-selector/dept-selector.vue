@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { DeptSelectorEmits, DeptSelectorProps } from './types';
 
 import type { DeptTreeNode } from '#/api/core/dept';
@@ -28,7 +29,6 @@ import {
   isDeptInScope,
   resolveSelectionScope,
 } from '#/components/form-design/utils/selectionScope';
-import { ZqDialog } from '#/components/zq-dialog';
 
 defineOptions({
   name: 'DeptSelector',
@@ -685,7 +685,7 @@ defineExpose({
     gap: 0;
     height: 500px;
     overflow: hidden;
-    background-color: hsl(var(--background));
+    // background-color: hsl(var(--background));
     box-shadow: 0 1px 3px hsl(var(--border) / 12%);
   }
 

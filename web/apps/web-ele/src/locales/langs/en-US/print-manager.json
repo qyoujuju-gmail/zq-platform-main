@@ -1,0 +1,227 @@
+{
+  "title": "Print Templates",
+  "addTemplate": "New Template",
+  "editTemplate": "Edit Template",
+  "editInfo": "Edit info",
+  "copy": "Copy",
+  "copyTemplate": "Copy Template",
+  "copyTitle": "Copy Template",
+  "copyCodePlaceholder": "Enter a new template code",
+  "templateName": "Name",
+  "templateCode": "Code",
+  "codePattern": "Must start with a letter; only letters, digits, underscore",
+  "category": "Category",
+  "description": "Description",
+  "basicInfo": "Basic Info",
+  "templateDesign": "Design",
+  "design": "Design",
+  "publish": "Publish",
+  "unpublish": "Unpublish",
+  "publishSuccess": "Published",
+  "unpublishSuccess": "Unpublished \"{name}\"",
+  "unpublishFailed": "Failed to unpublish",
+  "confirmUnpublish": "Unpublish this template?",
+  "unpublishConfirmTitle": "Unpublish",
+  "publishConfirm": "Publish this print template? Alias conflicts (including form sub-table virtual aliases) are checked first. Use $printTemplate in scripts after publishing.",
+  "publishConfirmTitle": "Publish",
+  "deleteConfirm": "Delete template \"{name}\"?",
+  "deleteConfirmTitle": "Confirm delete",
+  "deleteSuccess": "Deleted \"{name}\"",
+  "saveSuccess": "Saved",
+  "createSuccess": "Created",
+  "copySuccess": "Copied",
+  "statusDraft": "Draft",
+  "statusPublished": "Published",
+  "searchPlaceholder": "Search name/code",
+  "allStatus": "All status",
+  "categoryOther": "Other",
+  "loadFailed": "Load failed",
+  "placeholder": {
+    "name": "Enter template name",
+    "code": "Enter template code",
+    "description": "Enter description"
+  },
+  "editor": {
+    "autoSave": {
+      "saving": "Saving...",
+      "saved": "Saved",
+      "unsaved": "Unsaved"
+    },
+    "helpTooltip": "User guide"
+  },
+  "help": {
+    "title": "Print template guide",
+    "example": "Example",
+    "overview": {
+      "title": "Overview",
+      "body": "Print templates define mail-merge layouts. Bind a data source, online form, or workflow context, place text/table/image elements on the canvas, map fields with double-brace variables, then publish for use from form buttons, approvals, or scripts."
+    },
+    "quickStart": {
+      "title": "Quick start",
+      "step1": "In Datasets, add a data source, online form, or workflow context and set an alias (e.g. order, approval).",
+      "step2": "Drag text, table, image, barcode, and other elements onto the canvas.",
+      "step3": "Bind field paths in the property panel or variable picker (e.g. order.customer_name).",
+      "step4": "Fill print parameters and click Apply to preview with real data.",
+      "step5": "Save, return to the list, and publish. The template is then available at runtime."
+    },
+    "dataset": {
+      "title": "Datasets",
+      "intro": "Each dataset has a unique alias. Binding paths are rooted at the alias (alias.field). Avoid alias collisions, including form sub-table virtual aliases (alias_subTable).",
+      "dataSource": {
+        "title": "Data source",
+        "body": "Bind a configured SQL/API data source. List results suit table rowsBinding; object results suit header fields. Parameters are collected into Print parameters automatically."
+      },
+      "onlineForm": {
+        "title": "Online form",
+        "body": "Loads main and sub tables by formRecordId (or a custom PK param). Main fields are alias.field; sub lists use alias_subTable for rowsBinding. Approval entry points usually inject formRecordId."
+      },
+      "workflow": {
+        "title": "Workflow context",
+        "body": "Loads the instance and approval/handle logs by workflowInstanceId. Also emits alias_logs, alias_approvals, alias_handles, alias_by_node, and alias_by_node_id for signature slots and trails."
+      }
+    },
+    "binding": {
+      "title": "Variable binding",
+      "intro": "Text uses double-brace syntax. Images/barcodes/QR codes take a binding path in properties (no braces).",
+      "text": "Text:",
+      "image": "Image / seal: bind a reachable image URL (http(s), relative /, or data:). Raw file IDs are not auto-converted to images.",
+      "system": "System tokens:"
+    },
+    "table": {
+      "title": "Tables",
+      "body": "Tables can be free-form or bound lists. To rename a header day-to-day, edit the Column name under Columns (synced for single-row headers). Use Multi-level header (advanced) only for merged/multi-row headers.",
+      "staticItem": "Static / single fields: leave Rows binding empty, click Add body row under Body, and put text or {'{{'}alias.field{'}}'} in cells.",
+      "bindingItem": "Detail lists: set Rows binding to a list alias (rowsBinding); column keys map to row fields and rows expand from data at runtime.",
+      "hint": "Form sub tables often use alias_subTable; approval lists use alias_approvals / alias_handles."
+    },
+    "workflow": {
+      "title": "Approval signature slots",
+      "intro": "After adding a Workflow context dataset (alias often approval), bind by index for fixed slots, or by node name / node id. For countersign, scalars are last-wins; operator_names joins all operators.",
+      "index": {
+        "title": "By approval/handle order (index)",
+        "body": "Pick the Nth completed record in time order (0-based). Good for fixed “1st / 2nd approver” boxes."
+      },
+      "byNode": {
+        "title": "By node name / node id",
+        "body": "Node names may be Unicode, but must not contain “.”. Approval and handle nodes that share a name merge into one by_node slot—prefer node id when unsure."
+      },
+      "fields": {
+        "title": "Common fields",
+        "body": "operator_name, operator_id, comment, created_at, node_name, action, signature_file_id; node slots also expose operator_names, operator_ids, items."
+      }
+    },
+    "preview": {
+      "title": "Preview & parameters",
+      "item1": "The parameter panel lists required params (formRecordId, workflowInstanceId, filters, etc.).",
+      "item2": "After changing params, click Apply to refresh preview; View data shows the resolved JSON.",
+      "item3": "Missing required params prevent loading. Business entry points usually inject primary keys for you."
+    },
+    "publish": {
+      "title": "Publish & invoke",
+      "body": "Only Published templates work at runtime. Open preview from form buttons, list actions, or scripts.",
+      "workflowHint": "Workflow definitions can bind print_template_ids; the approval UI injects formRecordId and workflowInstanceId before opening print."
+    },
+    "notes": {
+      "title": "Notes",
+      "item1": "Aliases are globally unique: form sub tables claim alias_subTable—do not collide with other datasets.",
+      "item2": "Do not insert object/array roots into text (shows [object Object]); bind leaf fields or use rowsBinding.",
+      "item3": "Node names used in by_node paths must not contain “.”.",
+      "item4": "Completion logs without a resolvable task_type are excluded from approvals/handles (no guessing).",
+      "item5": "The designer auto-saves; verify preview before publishing."
+    }
+  },
+  "dataset": {
+    "title": "Datasets",
+    "selectSource": "Select data source",
+    "selectForm": "Select online form",
+    "sourceTypeDataSource": "Data source",
+    "sourceTypeOnlineForm": "Online form",
+    "sourceTypeWorkflowContext": "Approval context",
+    "workflowContext": "Approval context",
+    "workflowContextHint": "Adds instance fields, approval/handle lists (by index), and by-node maps (requires workflowInstanceId)",
+    "approvalLogs": "All logs",
+    "approvalsList": "Approval records",
+    "handlesList": "Handle records",
+    "byNodeHint": "Bind by node name: {'{{'}{alias}_by_node.Manager.operator_name{'}}'}",
+    "byNodeIdHint": "Bind by node id: {'{{'}{alias}_by_node_id.nodeXxx.operator_name{'}}'}",
+    "workflowBindHint": "Index: {alias}_approvals.0.operator_name; by name: {'{{'}{alias}_by_node.Manager.operator_name{'}}'}; by id: {'{{'}{alias}_by_node_id.nodeId.operator_name{'}}'}",
+    "onlineForm": "online form",
+    "subTable": "sub-table",
+    "empty": "No datasets yet. Add one above.",
+    "noFields": "No fields",
+    "loadingFields": "Loading fields…",
+    "loadFieldsFailed": "Failed to load dataset fields",
+    "fieldMapping": "Field mapping",
+    "alreadyAdded": "This data source is already added",
+    "aliasDuplicated": "Duplicate dataset alias: {alias}",
+    "arrayKind": "detail list",
+    "columnKey": "table column key"
+  },
+  "params": {
+    "title": "Print parameters",
+    "listTitle": "Template parameters (from bound data sources / online forms)",
+    "empty": "No parameters on this template",
+    "required": "Required",
+    "system": "System",
+    "sources": "Sources",
+    "datasetAlias": "Dataset",
+    "groupShared": "Shared across datasets",
+    "groupSharedTag": "Shared",
+    "groupOther": "Ungrouped",
+    "paramCode": "Parameter code",
+    "typeString": "String",
+    "typeInteger": "Integer",
+    "typeFloat": "Float",
+    "typeBoolean": "Boolean",
+    "typeDate": "Date",
+    "typeDatetime": "Date time",
+    "buttonDefaultsTitle": "Default parameters",
+    "buttonDefaultsHint": "Same as workflow: set a fixed value or map a form/row field; resolved when opening print, still editable at runtime",
+    "buttonDefaultsEmpty": "Selected templates have no fillable parameters",
+    "schemaLoadFailed": "Failed to load print parameter definitions; existing defaults were kept. Please retry later",
+    "schemaPartialFailed": "{count} template(s) failed to load parameter definitions; merged from successful ones",
+    "apply": "Apply",
+    "reset": "Reset",
+    "viewData": "View data",
+    "viewDataTitle": "Dataset preview",
+    "viewDataCount": "{count} row(s) (up to 100 previewed)",
+    "viewDataFailed": "Failed to load dataset data",
+    "viewDataDatasetMissing": "Dataset not found: {alias}",
+    "missingRequired": "Please fill required parameters: {names}",
+    "refreshHint": "Apply after changing parameters to refresh preview data",
+    "autoInjectHint": "Without params, values are auto-injected from form/row by parameter name"
+  },
+  "publishDialog": {
+    "title": "Publish Template",
+    "success": "Published successfully",
+    "failed": "Publish failed"
+  },
+  "runtime": {
+    "title": "Print",
+    "selectTemplate": "Select template",
+    "noTemplates": "No print templates",
+    "preview": "Preview",
+    "print": "Print",
+    "exportPdf": "Export PDF",
+    "exportPng": "Export PNG",
+    "loading": "Loading…",
+    "printSuccess": "Sent to printer",
+    "exportSuccess": "Exported",
+    "needFormData": "Save the form before printing",
+    "needFormCode": "Form code is required for printing",
+    "needRowPk": "Row primary key is missing",
+    "emptyBindData": "Data sources returned no rows; check print params (e.g. dept id) or configure field mappings on the button",
+    "hostNotReady": "Print host is not ready; refresh and try again",
+    "needTemplateId": "templateId or templateIds is required",
+    "templatesNotPublished": "Selected print template is not published",
+    "someTemplatesNotPublished": "Some selected templates are not published and were skipped",
+    "loadTemplatesFailed": "Failed to load print templates",
+    "someTemplatesLoadFailed": "Some print templates failed to load",
+    "invalidTemplateContent": "Template content is invalid",
+    "resolveDataFailed": "Failed to resolve print data; check data sources and params",
+    "failed": "Print failed"
+  },
+  "action": {
+    "printTemplate": "Open print preview. Pass templateId/templateIds, params (fetch via bound data sources), or data (override bind data; online-form detail / objects with sub_tables are auto-expanded by dataset aliases). Without params, form/row fields matching parameter names are auto-injected (autoParams, default true)."
+  }
+}

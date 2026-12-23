@@ -15,6 +15,10 @@ import {
   markAllAsReadApi,
   markAsReadApi,
 } from '#/api/core/message';
+import {
+  isWorkflowMessageLink,
+  notifyWorkflowUnavailable,
+} from '#/utils/community-edition';
 
 const props = defineProps<{
   widget: DashboardWidget;
@@ -64,18 +68,8 @@ const getTypeConfig = (type: string) => {
 const handleGoToLink = (message: Message) => {
   if (!message.link_type || !message.link_id) return;
 
-  // 根据 link_type 跳转到不同页面
-  let url = '';
-  if (message.link_type === 'workflow_task') {
-    // 跳转到待办任务页面，带上任务ID
-    url = `/app/workflow_center/workflow/pending?id=${message.link_id}`;
-  } else if (message.link_type === 'workflow_instance') {
-    // 跳转到我发起的页面，带上实例ID
-    url = `/app/workflow_center/workflow/initiated?id=${message.link_id}`;
-  }
-
-  if (url) {
-    window.open(url, '_blank');
+  if (isWorkflowMessageLink(message.link_type)) {
+    notifyWorkflowUnavailable();
   }
 };
 

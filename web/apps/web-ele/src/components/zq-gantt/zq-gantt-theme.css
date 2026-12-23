@@ -1,0 +1,256 @@
+/* frappe-gantt 主题覆盖：使用系统 CSS 变量，适配 light / dark */
+
+.zq-frappe-gantt-root {
+  --g-arrow-color: hsl(var(--muted-foreground));
+  --g-bar-color: hsl(var(--primary) / 0.75);
+  --g-bar-border: hsl(var(--primary));
+  --g-progress-color: hsl(var(--primary));
+  --g-handle-color: hsl(var(--background));
+  --g-handle-border: hsl(var(--primary));
+  --g-tick-color: hsl(var(--border));
+  --g-today-highlight: hsl(var(--destructive) / 0.35);
+  --g-weekend-highlight-color: hsl(var(--muted) / 0.6);
+  --g-text-muted: hsl(var(--muted-foreground));
+  --g-text-light: hsl(var(--foreground));
+  --g-text-dark: hsl(var(--foreground));
+  --g-header-background: hsl(var(--card));
+  --g-row-color: hsl(var(--background));
+  --g-row-border-color: hsl(var(--border));
+  --g-actions-background: hsl(var(--card));
+  --g-border-color: hsl(var(--border));
+  --g-popup-background: hsl(var(--popover));
+  --g-popup-color: hsl(var(--popover-foreground));
+  --g-popup-shadow: 0 8px 24px hsl(var(--foreground) / 0.12);
+
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: hsl(var(--background));
+}
+
+.zq-frappe-gantt-root .gantt-container {
+  height: 100% !important;
+  background: hsl(var(--background));
+  border: none;
+  border-radius: 0;
+}
+
+.zq-frappe-gantt-root .grid-header {
+  fill: hsl(var(--muted) / 0.4);
+  stroke: hsl(var(--border));
+}
+
+.zq-frappe-gantt-root .grid-row {
+  fill: hsl(var(--background));
+}
+
+.zq-frappe-gantt-root .grid-row:nth-child(even) {
+  fill: hsl(var(--muted) / 0.25);
+}
+
+.zq-frappe-gantt-root .lower-text,
+.zq-frappe-gantt-root .upper-text {
+  fill: hsl(var(--muted-foreground));
+}
+
+.zq-frappe-gantt-root .bar {
+  fill: hsl(var(--primary) / 0.28);
+  stroke: hsl(var(--primary) / 0.52);
+}
+
+.zq-frappe-gantt-root .bar-progress {
+  fill: hsl(var(--primary));
+  stroke: hsl(var(--primary));
+}
+
+.zq-frappe-gantt-root .bar-label {
+  fill: hsl(var(--primary-foreground));
+}
+
+.zq-frappe-gantt-root .bar-label.big {
+  fill: hsl(var(--foreground));
+}
+
+/* 左侧自定义任务列表开启时，隐藏条上名称，避免重复 */
+.zq-frappe-gantt-root.zq-gantt-hide-bar-label .bar-label {
+  display: none;
+}
+
+.zq-frappe-gantt-root .today-highlight,
+.zq-frappe-gantt-root .current-highlight {
+  fill: hsl(var(--destructive) / 0.2);
+}
+
+.zq-frappe-gantt-root .tick {
+  stroke: hsl(var(--border));
+}
+
+.zq-frappe-gantt-root .arrow {
+  stroke: hsl(var(--muted-foreground));
+}
+
+.zq-frappe-gantt-root .handle {
+  fill: hsl(var(--background));
+  stroke: hsl(var(--primary));
+}
+
+.zq-frappe-gantt-root .popup-wrapper {
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  border: 1px solid hsl(var(--border));
+  box-shadow: 0 8px 24px hsl(var(--foreground) / 0.12);
+}
+
+/* —— 里程碑 —— */
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone .bar,
+.zq-frappe-gantt-root .bar-wrapper[class*='bar-milestone-'] .bar {
+  fill: hsl(var(--warning, 38 92% 50%));
+  stroke: hsl(var(--warning, 38 92% 50%));
+}
+
+/* —— 语义状态色 —— */
+.zq-frappe-gantt-root .bar-wrapper.bar-status-done .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-done .bar {
+  fill: hsl(var(--success, 142 71% 45%) / 0.28);
+  stroke: hsl(var(--success, 142 71% 45%) / 0.52);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-done .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-done .bar-progress {
+  fill: hsl(var(--success, 142 71% 45%));
+  stroke: hsl(var(--success, 142 71% 45%));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-doing .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-doing .bar {
+  fill: hsl(var(--primary) / 0.28);
+  stroke: hsl(var(--primary) / 0.52);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-doing .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-doing .bar-progress {
+  fill: hsl(var(--primary));
+  stroke: hsl(var(--primary));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-pending .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-pending .bar {
+  fill: hsl(var(--muted-foreground) / 0.22);
+  stroke: hsl(var(--muted-foreground) / 0.45);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-pending .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-pending .bar-progress {
+  fill: hsl(var(--muted-foreground) / 0.75);
+  stroke: hsl(var(--muted-foreground));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-blocked .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-blocked .bar {
+  fill: hsl(var(--destructive) / 0.24);
+  stroke: hsl(var(--destructive) / 0.5);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-blocked .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-blocked .bar-progress {
+  fill: hsl(var(--destructive));
+  stroke: hsl(var(--destructive));
+}
+
+/* —— 未知状态：基于主题语义色的 8 色调色板（hash） —— */
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t0 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t0 .bar {
+  fill: hsl(var(--primary) / 0.28);
+  stroke: hsl(var(--primary) / 0.52);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t0 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t0 .bar-progress {
+  fill: hsl(var(--primary));
+  stroke: hsl(var(--primary));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t1 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t1 .bar {
+  fill: hsl(var(--success, var(--primary)) / 0.28);
+  stroke: hsl(var(--success, var(--primary)) / 0.52);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t1 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t1 .bar-progress {
+  fill: hsl(var(--success, var(--primary)));
+  stroke: hsl(var(--success, var(--primary)));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t2 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t2 .bar {
+  fill: hsl(var(--warning, var(--primary)) / 0.28);
+  stroke: hsl(var(--warning, var(--primary)) / 0.52);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t2 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t2 .bar-progress {
+  fill: hsl(var(--warning, var(--primary)));
+  stroke: hsl(var(--warning, var(--primary)));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t3 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t3 .bar {
+  fill: hsl(var(--destructive) / 0.24);
+  stroke: hsl(var(--destructive) / 0.5);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t3 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t3 .bar-progress {
+  fill: hsl(var(--destructive));
+  stroke: hsl(var(--destructive));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t4 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t4 .bar {
+  fill: hsl(var(--info, var(--primary)) / 0.28);
+  stroke: hsl(var(--info, var(--primary)) / 0.52);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t4 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t4 .bar-progress {
+  fill: hsl(var(--info, var(--primary)));
+  stroke: hsl(var(--info, var(--primary)));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t5 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t5 .bar {
+  fill: hsl(var(--accent-foreground, var(--foreground)) / 0.2);
+  stroke: hsl(var(--accent-foreground, var(--foreground)) / 0.42);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t5 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t5 .bar-progress {
+  fill: hsl(var(--accent-foreground, var(--foreground)) / 0.65);
+  stroke: hsl(var(--accent-foreground, var(--foreground)) / 0.75);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t6 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t6 .bar {
+  fill: hsl(var(--muted-foreground) / 0.22);
+  stroke: hsl(var(--muted-foreground) / 0.45);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t6 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t6 .bar-progress {
+  fill: hsl(var(--muted-foreground) / 0.75);
+  stroke: hsl(var(--muted-foreground));
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t7 .bar,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t7 .bar {
+  fill: hsl(var(--secondary-foreground, var(--foreground)) / 0.18);
+  stroke: hsl(var(--secondary-foreground, var(--foreground)) / 0.4);
+}
+
+.zq-frappe-gantt-root .bar-wrapper.bar-status-t7 .bar-progress,
+.zq-frappe-gantt-root .bar-wrapper.bar-milestone-t7 .bar-progress {
+  fill: hsl(var(--secondary-foreground, var(--foreground)) / 0.62);
+  stroke: hsl(var(--secondary-foreground, var(--foreground)) / 0.7);
+}

@@ -29,6 +29,21 @@ class LLMService:
     def __init__(self, db: Optional[AsyncSession] = None):
         self._provider_cache: Dict[str, BaseLLMProvider] = {}
         self._db = db
+
+    @staticmethod
+    def _run_async(coro):
+        """在同步上下文中运行协程（兼容线程池与已有事件循环）"""
+        import asyncio
+        import concurrent.futures
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+
+        with concurrent.futures.ThreadPoolExecutor() as executor:
+            future = executor.submit(asyncio.run, coro)
+            return future.result()
     
     async def _get_provider_async(self, model_id: str) -> tuple:
         """
@@ -314,19 +329,11 @@ class LLMService:
         """
         import asyncio
         import concurrent.futures
-        
-        # 在同步上下文中运行异步代码获取 provider
+
         async def get_provider():
             return await self._get_provider_async(model_id)
-        
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            # 如果已有事件循环在运行，使用线程池
-            with concurrent.futures.ThreadPoolExecutor() as executor:
-                future = executor.submit(asyncio.run, get_provider())
-                provider, model_name = future.result()
-        else:
-            provider, model_name = loop.run_until_complete(get_provider())
+
+        provider, model_name = self._run_async(get_provider())
         
         # 使用获取到的 provider 进行流式调用
         yield from self.chat_stream_sync_with_provider(

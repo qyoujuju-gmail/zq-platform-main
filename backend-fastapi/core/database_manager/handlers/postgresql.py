@@ -76,12 +76,16 @@ class PostgreSQLHandler(HandlerTransactionMixin):
             if not await self.connect():
                 return []
             query = """
-                SELECT d.datname as name, pg_catalog.pg_get_userbyid(d.datdba) as owner,
-                       pg_catalog.pg_encoding_to_char(d.encoding) as encoding, d.datcollate as collation,
-                       pg_catalog.pg_size_pretty(pg_catalog.pg_database_size(d.datname)) as size,
-                       pg_catalog.pg_database_size(d.datname) as size_bytes,
-                       pg_catalog.shobj_description(d.oid, 'pg_database') as description
-                FROM pg_catalog.pg_database d WHERE d.datistemplate = false ORDER BY d.datname
+                SELECT d.datname AS name,
+                       pg_catalog.pg_get_userbyid(d.datdba) AS owner,
+                       pg_catalog.pg_encoding_to_char(d.encoding) AS encoding,
+                       d.datcollate AS collation,
+                       pg_size_pretty(pg_catalog.pg_database_size(d.oid)) AS size,
+                       pg_catalog.pg_database_size(d.oid) AS size_bytes,
+                       pg_catalog.shobj_description(d.oid, 'pg_database') AS description
+                FROM pg_catalog.pg_database d
+                WHERE d.datistemplate = false
+                ORDER BY d.datname
             """
             rows = await self.conn.fetch(query)
             return [dict(row) for row in rows]
@@ -102,6 +106,10 @@ class PostgreSQLHandler(HandlerTransactionMixin):
             await self.conn.execute(query)
             return True
         except Exception as e:
+            err = str(e).lower()
+            if 'already exists' in err or 'duplicate' in err:
+                logger.info("Database %s already exists, skip create", name)
+                return True
             logger.error(f"Failed to create database {name}: {e}")
             raise
         finally:
@@ -185,13 +193,18 @@ class PostgreSQLHandler(HandlerTransactionMixin):
 
     async def get_schemas(self, database: str = None) -> List[Dict[str, Any]]:
         try:
-            if not await self.connect(database):
+            if not await self._connect_target_database(database):
                 return []
             query = """
-                SELECT schema_name as name, schema_owner as owner,
-                       (SELECT count(*) FROM information_schema.tables WHERE table_schema = schema_name) as tables_count
-                FROM information_schema.schemata
-                WHERE schema_name NOT IN ('pg_catalog', 'information_schema', 'pg_toast') ORDER BY schema_name
+                SELECT n.nspname AS name,
+                       pg_catalog.pg_get_userbyid(n.nspowner) AS owner,
+                       (SELECT count(*)
+                        FROM pg_catalog.pg_class c
+                        WHERE c.relnamespace = n.oid
+                          AND c.relkind IN ('r', 'p')) AS tables_count
+                FROM pg_catalog.pg_namespace n
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+                ORDER BY n.nspname
             """
             rows = await self.conn.fetch(query)
             return [dict(row) for row in rows]
@@ -201,29 +214,97 @@ class PostgreSQLHandler(HandlerTransactionMixin):
         finally:
             await self.close()
 
+    async def _resolve_database_name(self, database: str) -> str:
+        """解析 database 实际名称（兼容大小写差异）。"""
+        if not database:
+            return database
+        exact = await self.conn.fetchval(
+            "SELECT datname FROM pg_catalog.pg_database WHERE datname = $1",
+            database,
+        )
+        if exact:
+            return exact
+        return await self.conn.fetchval(
+            """
+            SELECT datname
+            FROM pg_catalog.pg_database
+            WHERE lower(datname) = lower($1)
+            ORDER BY datname
+            LIMIT 1
+            """,
+            database,
+        ) or database
+
+    async def _connect_target_database(self, database: str = None) -> bool:
+        """连接目标库（经 postgres 解析库名，避免大小写导致连接失败）。"""
+        if not database:
+            return await self.connect()
+        if not await self.connect("postgres"):
+            return False
+        resolved = await self._resolve_database_name(database)
+        await self.close()
+        return await self.connect(resolved)
+
+    async def _resolve_schema_name(self, schema_name: str) -> str:
+        """解析 schema 实际名称（兼容大小写差异）。"""
+        if not schema_name:
+            return schema_name
+        exact = await self.conn.fetchval(
+            "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = $1",
+            schema_name,
+        )
+        if exact:
+            return exact
+        return await self.conn.fetchval(
+            """
+            SELECT nspname
+            FROM pg_catalog.pg_namespace
+            WHERE lower(nspname) = lower($1)
+            ORDER BY nspname
+            LIMIT 1
+            """,
+            schema_name,
+        ) or schema_name
+
     async def get_tables(self, database: str = None, schema_name: str = "public") -> List[Dict[str, Any]]:
         try:
-            if not await self.connect(database):
+            if not await self._connect_target_database(database):
                 return []
+            resolved_schema = await self._resolve_schema_name(schema_name)
+            # 使用 pg_class.oid 取大小/注释，避免表名含大写、连字符等时
+            # `schema.table` 转 regclass 失败导致整段查询返回空列表。
             query = """
-                SELECT schemaname as schema_name, tablename as table_name, 'BASE TABLE' as table_type,
-                       pg_size_pretty(pg_total_relation_size(schemaname || '.' || tablename)) as total_size,
-                       pg_total_relation_size(schemaname || '.' || tablename) as total_size_bytes,
-                       pg_size_pretty(pg_relation_size(schemaname || '.' || tablename)) as table_size,
-                       pg_relation_size(schemaname || '.' || tablename) as table_size_bytes,
-                       pg_size_pretty(pg_total_relation_size(schemaname || '.' || tablename) - pg_relation_size(schemaname || '.' || tablename)) as indexes_size,
-                       (pg_total_relation_size(schemaname || '.' || tablename) - pg_relation_size(schemaname || '.' || tablename)) as indexes_size_bytes,
-                       obj_description((schemaname || '.' || tablename)::regclass) as description
-                FROM pg_catalog.pg_tables WHERE schemaname = $1 ORDER BY tablename
+                SELECT n.nspname AS schema_name,
+                       c.relname AS table_name,
+                       'BASE TABLE' AS table_type,
+                       pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size,
+                       pg_total_relation_size(c.oid) AS total_size_bytes,
+                       pg_size_pretty(pg_relation_size(c.oid)) AS table_size,
+                       pg_relation_size(c.oid) AS table_size_bytes,
+                       pg_size_pretty(
+                           pg_total_relation_size(c.oid) - pg_relation_size(c.oid)
+                       ) AS indexes_size,
+                       (pg_total_relation_size(c.oid) - pg_relation_size(c.oid)) AS indexes_size_bytes,
+                       obj_description(c.oid, 'pg_class') AS description
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = $1
+                  AND c.relkind IN ('r', 'p')
+                ORDER BY c.relname
             """
-            rows = await self.conn.fetch(query, schema_name)
+            rows = await self.conn.fetch(query, resolved_schema)
             tables = [dict(row) for row in rows]
             for table in tables:
                 try:
-                    result = await self.conn.fetchval(f'SELECT count(*) FROM "{schema_name}"."{table["table_name"]}"')
-                    table['row_count'] = result
-                except:
-                    table['row_count'] = None
+                    qualified = (
+                        f'{quote_identifier(table["schema_name"], "postgresql")}'
+                        f'.{quote_identifier(table["table_name"], "postgresql")}'
+                    )
+                    table["row_count"] = await self.conn.fetchval(
+                        f"SELECT count(*) FROM {qualified}"
+                    )
+                except Exception:
+                    table["row_count"] = None
             return tables
         except Exception as e:
             logger.error(f"Failed to get tables: {e}")
@@ -238,8 +319,28 @@ class PostgreSQLHandler(HandlerTransactionMixin):
             query = """
                 SELECT c.column_name, c.data_type, c.is_nullable = 'YES' as is_nullable, c.column_default,
                        c.character_maximum_length, c.numeric_precision, c.numeric_scale, c.ordinal_position,
-                       EXISTS(SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND kcu.column_name = c.column_name AND tc.constraint_type = 'PRIMARY KEY') as is_primary_key,
-                       EXISTS(SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND kcu.column_name = c.column_name AND tc.constraint_type = 'UNIQUE' AND (SELECT count(*) FROM information_schema.key_column_usage k WHERE k.constraint_name = tc.constraint_name AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name) = 1) as is_unique,
+                       EXISTS(SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name AND kcu.column_name = c.column_name AND tc.constraint_type = 'PRIMARY KEY') as is_primary_key,
+                       EXISTS(
+                           SELECT 1
+                           FROM information_schema.table_constraints tc
+                           JOIN information_schema.key_column_usage kcu
+                             ON tc.constraint_schema = kcu.constraint_schema
+                            AND tc.constraint_name = kcu.constraint_name
+                            AND tc.table_schema = kcu.table_schema
+                            AND tc.table_name = kcu.table_name
+                           WHERE tc.table_schema = c.table_schema
+                             AND tc.table_name = c.table_name
+                             AND kcu.column_name = c.column_name
+                             AND tc.constraint_type = 'UNIQUE'
+                             AND (
+                                 SELECT COUNT(*)
+                                 FROM information_schema.key_column_usage kcu2
+                                 WHERE kcu2.constraint_schema = tc.constraint_schema
+                                   AND kcu2.constraint_name = tc.constraint_name
+                                   AND kcu2.table_schema = tc.table_schema
+                                   AND kcu2.table_name = tc.table_name
+                             ) = 1
+                       ) as is_unique,
                        col_description((c.table_schema || '.' || c.table_name)::regclass, c.ordinal_position) as description
                 FROM information_schema.columns c WHERE c.table_schema = $1 AND c.table_name = $2 ORDER BY c.ordinal_position
             """
@@ -473,7 +574,7 @@ class PostgreSQLHandler(HandlerTransactionMixin):
 
     async def insert_data(self, table_name: str, data: Dict[str, Any], schema_name: str = None) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema_name = schema_name or "public"
             columns = list(data.keys())
@@ -485,11 +586,12 @@ class PostgreSQLHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def update_data(self, table_name: str, data: Dict[str, Any], where: str, schema_name: str = None) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema_name = schema_name or "public"
             set_clause = ', '.join([f'{k} = ${i+1}' for i, k in enumerate(data.keys())])
@@ -500,11 +602,12 @@ class PostgreSQLHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def delete_data(self, table_name: str, where: str, schema_name: str = None) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema_name = schema_name or "public"
             query = f'DELETE FROM "{schema_name}"."{table_name}" WHERE {where}'
@@ -514,12 +617,18 @@ class PostgreSQLHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def execute_ddl(self, sql: str, database: str = None, schema_name: str = None) -> Dict[str, Any]:
         try:
             if not await self.connect(database):
-                return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
+                detail = self._last_connect_error or '未知错误'
+                return {
+                    "success": False,
+                    "message": f"数据库连接失败: {detail}",
+                    "affected_rows": 0,
+                }
             if schema_name:
                 await self.conn.execute(
                     f"SET search_path TO {quote_identifier(schema_name, 'postgresql')}, public"

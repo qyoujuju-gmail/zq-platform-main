@@ -55,6 +55,7 @@ class ModelResponse(BaseModel):
     id: str
     provider_id: str
     provider_name: str = ""
+    provider_type: str = ""
     model_name: str
     display_name: str
     model_type: str = "chat"

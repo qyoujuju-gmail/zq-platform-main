@@ -12,6 +12,8 @@ export function createDefaultButtonActionProps() {
     actionWorkflowInputs: [] as any[],
     actionTemplateIds: [] as string[],
     actionAutoRefresh: true,
+    actionPrintTemplateIds: [] as string[],
+    actionPrintParams: {} as Record<string, unknown>,
   };
 }
 

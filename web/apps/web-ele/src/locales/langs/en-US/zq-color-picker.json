@@ -1,0 +1,9 @@
+{
+  "presetDefault": "Default",
+  "presetSuccess": "Success",
+  "presetWarning": "Warning",
+  "presetInfo": "Info",
+  "presetDanger": "Danger",
+  "customColor": "Custom",
+  "clearColor": "Clear color"
+}

@@ -57,8 +57,8 @@ export interface ZqToolbarConfig {
 }
 
 export interface ZqTableGridOptions<T = any> {
-  /** 列配置 */
-  columns?: Column<T>[];
+  /** 列配置（支持 children 多级表头） */
+  columns?: Array<Column<T> & { children?: Column<T>[] }>;
   /** 数据 */
   data?: T[];
   /** 代理配置 */

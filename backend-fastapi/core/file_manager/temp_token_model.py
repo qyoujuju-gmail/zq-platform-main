@@ -19,9 +19,12 @@ class FileAccessToken(BaseModel):
     user_id = Column(String(36), nullable=True, comment="用户ID")
     ip_address = Column(String(45), nullable=True, comment="IP地址")
     user_agent = Column(String(500), nullable=True, comment="User Agent")
+    purpose = Column(String(20), default='stream', comment="用途: stream/onlyoffice/share")
+    share_link_id = Column(String(36), nullable=True, comment="关联的文件分享链接ID")
 
     __table_args__ = (
         Index('ix_file_access_token_token', 'token'),
         Index('ix_file_access_token_file_id', 'file_id'),
         Index('ix_file_access_token_expires_at', 'expires_at'),
+        Index('ix_file_access_token_share_link_id', 'share_link_id'),
     )

@@ -51,10 +51,11 @@ class SchemaInfo(BaseModel):
 
 
 class SchemaCreateIn(BaseModel):
-    """创建Schema输入（PostgreSQL）"""
+    """创建Schema输入（PostgreSQL / SQL Server / 达梦）"""
     name: str
     database: Optional[str] = None
     owner: Optional[str] = None
+    password: Optional[str] = None
 
 
 class SchemaRenameIn(BaseModel):

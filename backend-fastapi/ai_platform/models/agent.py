@@ -40,6 +40,14 @@ class Agent(BaseModel):
     enable_streaming = Column(Boolean, default=True, comment="是否启用流式输出（自主规划模式）")
     knowledge_base_ids = Column(JSON, default=list, comment="关联的知识库ID列表")
     knowledge_config = Column(JSON, default=dict, comment="知识库检索配置(top_k/score_threshold/retrieval_mode等)")
+    mcp_server_ids = Column(
+        JSON, default=list, comment="绑定的外部 MCP 服务 ID 列表"
+    )
+    tool_config = Column(
+        JSON,
+        default=dict,
+        comment="工具配置: enable_platform_tools/platform_tool_names/platform_allow_write",
+    )
     is_public = Column(Boolean, default=False, comment="是否公开")
     conversation_count = Column(Integer, default=0, comment="对话数量")
     message_count = Column(Integer, default=0, comment="消息数量")

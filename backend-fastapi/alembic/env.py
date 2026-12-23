@@ -12,6 +12,10 @@ from alembic import context
 
 from app.database import Base
 from app.config import settings
+from app.db_dialect import is_dameng, is_sqlserver, patch_mssql_unicode_compiler
+
+if is_sqlserver():
+    patch_mssql_unicode_compiler()
 
 
 def auto_import_models():
@@ -46,8 +50,11 @@ auto_import_models()
 
 config = context.config
 
-# 设置数据库URL
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# 设置数据库URL（ConfigParser 需转义 %）
+config.set_main_option(
+    "sqlalchemy.url",
+    (settings.DATABASE_URL or "").replace("%", "%%"),
+)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
@@ -92,6 +99,15 @@ async def run_async_migrations() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
+    if is_dameng() and not context.is_offline_mode():
+        import sys
+
+        print(
+            "[alembic] DB_TYPE=dameng: 跳过 Alembic 迁移（请使用 "
+            "python scripts/bootstrap_dameng_schema.py 初始化）",
+            file=sys.stderr,
+        )
+        return
     asyncio.run(run_async_migrations())
 
 

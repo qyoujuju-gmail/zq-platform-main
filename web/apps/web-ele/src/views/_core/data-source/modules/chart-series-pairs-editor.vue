@@ -12,14 +12,23 @@ const props = withDefaults(
   defineProps<{
     /** 列头：数据字段 */
     fieldColumnLabel?: string;
-    /** 列头：图例名称 */
+    /** 列头：图例名称 / 表头名称 */
     nameColumnLabel?: string;
+    /** 是否显示名称/表头列 */
+    showNameColumn?: boolean;
+    /** 自定义底部提示，不传则用默认图表系列提示 */
+    tip?: string;
+    /** 隐藏组件内置底部提示（由父级展示 tip 时） */
+    hideBuiltinTip?: boolean;
     excludeFields?: string[];
     suggestions?: string[];
   }>(),
   {
     fieldColumnLabel: undefined,
     nameColumnLabel: undefined,
+    showNameColumn: true,
+    tip: undefined,
+    hideBuiltinTip: false,
     excludeFields: () => [],
     suggestions: () => [],
   },
@@ -108,16 +117,28 @@ function removePair(index: number) {
 <template>
   <div class="paired-fields-editor w-full">
     <div
-      class="paired-fields-editor__head text-muted-foreground mb-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_32px] gap-2 text-xs"
+      class="paired-fields-editor__head text-muted-foreground mb-2 grid gap-2 text-xs"
+      :class="
+        showNameColumn
+          ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_32px]'
+          : 'grid-cols-[minmax(0,1fr)_32px]'
+      "
     >
       <span>{{ fieldColumnLabel ?? $t('data-source.seriesField') }}</span>
-      <span>{{ nameColumnLabel ?? $t('data-source.seriesName') }}</span>
+      <span v-if="showNameColumn">{{
+        nameColumnLabel ?? $t('data-source.seriesName')
+      }}</span>
       <span />
     </div>
     <div
       v-for="(pair, index) in pairs"
       :key="pair.id"
-      class="paired-fields-editor__row mb-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_32px] items-center gap-2"
+      class="paired-fields-editor__row mb-2 grid items-center gap-2"
+      :class="
+        showNameColumn
+          ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_32px]'
+          : 'grid-cols-[minmax(0,1fr)_32px]'
+      "
     >
       <ElSelect
         v-model="pair.field"
@@ -136,6 +157,7 @@ function removePair(index: number) {
         />
       </ElSelect>
       <ElInput
+        v-if="showNameColumn"
         v-model="pair.name"
         clearable
         :placeholder="$t('data-source.chartSeriesNamePlaceholder')"
@@ -159,8 +181,11 @@ function removePair(index: number) {
     >
       {{ $t('data-source.chartSeriesAdd') }}
     </ElButton>
-    <p class="paired-fields-editor__tip text-muted-foreground mt-2 text-xs">
-      {{ $t('data-source.chartSeriesPairsTip') }}
+    <p
+      v-if="!hideBuiltinTip"
+      class="paired-fields-editor__tip text-muted-foreground mt-2 text-xs"
+    >
+      {{ tip ?? $t('data-source.chartSeriesPairsTip') }}
     </p>
   </div>
 </template>

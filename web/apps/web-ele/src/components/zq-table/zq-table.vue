@@ -4,9 +4,12 @@ import type { ExtendedZqTableApi, ZqTableProps } from './types';
 import {
   computed,
   defineComponent,
+  markRaw,
   nextTick,
   onMounted,
   onUnmounted,
+  provide,
+  reactive,
   ref,
   toRaw,
   useSlots,
@@ -17,7 +20,6 @@ import { VbenHelpTooltip } from '@vben/common-ui';
 import { usePriorityValues } from '@vben/hooks';
 import {
   EmptyIcon,
-  ListFilter,
   GripVertical as LucideGripVertical,
   Pin as LucidePin,
   RotateCcw as LucideRotateCcw,
@@ -27,7 +29,6 @@ import { usePreferences } from '@vben/preferences';
 import { cn, isBoolean, isEqual, mergeWithArrayOverride } from '@vben/utils';
 
 import {
-  Filter,
   FullScreen,
   Refresh,
   Search,
@@ -36,28 +37,27 @@ import {
 import { useResizeObserver } from '@vueuse/core';
 import {
   ElButton,
-  ElCascader,
   ElCheckbox,
-  ElDatePicker,
   ElDivider,
-  ElIcon,
-  ElInput,
   ElPagination,
   ElPopover,
   ElScrollbar,
-  ElSkeletonItem,
   ElTable,
-  ElTableColumn,
   ElTooltip,
 } from 'element-plus';
 import draggable from 'vuedraggable';
 
-import { DeptSelector } from '../zq-form/dept-selector';
-import { FormSelector } from '../zq-form/form-selector';
-import { PostSelector } from '../zq-form/post-selector';
-import { TableSelector } from '../zq-form/table-selector';
-import { UserSelector } from '../zq-form/user-selector';
+import {
+  applyColumnStateToZqTree,
+  flattenZqColumns,
+  flattenZqColumnsWithPath,
+  hasNestedZqColumns,
+  isZqColumnGroup,
+} from '#/utils/list-column-tree';
+
 import { useTableForm } from './init';
+import { ZQ_TABLE_COLUMN_CTX } from './zq-table-column-ctx';
+import ZqTableColumn from './zq-table-column.vue';
 
 import './style.css';
 
@@ -68,6 +68,7 @@ interface Props extends ZqTableProps {
 interface ColumnState {
   key: string;
   title: string;
+  groupPath?: string;
   visible: boolean;
   fixed: 'left' | 'right' | false;
   originalIndex: number;
@@ -80,6 +81,7 @@ const emit = defineEmits([
   'filter-change',
   'row-click',
   'row-dblclick',
+  'cell-click',
 ]);
 const rootRef = ref<HTMLElement>();
 const tableContainerRef = ref<HTMLElement>();
@@ -322,15 +324,27 @@ const columnState = ref<ColumnState[]>([]);
 function initColumnState() {
   const cols = gridOptions.value?.columns;
   if (cols) {
-    columnState.value = cols.map((col: any, index: number) => ({
-      key: col.key || col.dataKey,
-      title: col.title || col.label || col.key || col.dataKey, // el-table uses label
-      visible: col.hidden !== true,
-      fixed: col.fixed === true ? 'left' : col.fixed || false,
-      originalIndex: index,
-    }));
+    const leaves = flattenZqColumnsWithPath(cols).filter(
+      (col: any) => col.type !== 'selection' && col.type !== 'index',
+    );
+    columnState.value = leaves.map((col: any, index: number) => {
+      const key = col.key || col.dataKey || col.prop;
+      const baseTitle = col.title || col.label || key;
+      return {
+        key,
+        title: col.groupPath ? `${col.groupPath} / ${baseTitle}` : baseTitle,
+        groupPath: col.groupPath,
+        visible: col.hidden !== true,
+        fixed: col.fixed === true ? 'left' : col.fixed || false,
+        originalIndex: index,
+      };
+    });
   }
 }
+
+const nestedColumnsEnabled = computed(() =>
+  hasNestedZqColumns(gridOptions.value?.columns),
+);
 
 watch(
   () => gridOptions.value?.columns,
@@ -407,24 +421,42 @@ const VNodeRenderer = defineComponent({
 
 // 设置弹性列（最后一个非固定、非特殊列），移除其 width 让它自动填充剩余空间
 function setFlexColumn(cols: any[]) {
-  // 从后往前找第一个非固定、非 type（selection/index）、非 actions 的列
-  for (let i = cols.length - 1; i >= 0; i--) {
-    const col = cols[i];
+  const leaves = flattenZqColumns(cols);
+  let targetIndex = -1;
+  for (let i = leaves.length - 1; i >= 0; i--) {
+    const col = leaves[i];
     if (
+      col &&
       !col.type &&
       !col.fixed &&
       col.prop !== 'actions' &&
       col.key !== 'actions'
     ) {
-      // 移除 width，保留 minWidth
-      delete col.width;
-      if (!col.minWidth) {
-        col.minWidth = 100;
-      }
+      targetIndex = i;
       break;
     }
   }
-  return cols;
+  if (targetIndex === -1) return cols;
+
+  const targetKey =
+    leaves[targetIndex].prop || leaves[targetIndex].key || leaves[targetIndex].dataKey;
+
+  const applyFlex = (items: any[]): any[] =>
+    items.map((col) => {
+      if (isZqColumnGroup(col)) {
+        return { ...col, children: applyFlex(col.children) };
+      }
+      const colKey = col.prop || col.key || col.dataKey;
+      if (colKey === targetKey) {
+        const next = { ...col };
+        delete next.width;
+        if (!next.minWidth) next.minWidth = 100;
+        return next;
+      }
+      return col;
+    });
+
+  return applyFlex(cols);
 }
 
 // Table Columns
@@ -437,19 +469,27 @@ const columns = computed(() => {
 
     return {
       ...col,
-      prop: colKey, // el-table uses prop
-      label: col.title || col.label, // el-table uses label
+      prop: colKey,
+      label: col.title || col.label,
       slotName: slotName && slots[slotName] ? slotName : undefined,
       resizable: col.resizable ?? true,
-      showOverflowTooltip: col.showOverflowTooltip ?? true, // 默认开启溢出提示
+      showOverflowTooltip: col.showOverflowTooltip ?? true,
     };
   };
 
-  // 如果没有初始化 columnState，直接返回所有列
-  if (columnState.value.length === 0) {
-    const processedCols = cols.map(processCol);
+  const processColTree = (items: any[]): any[] =>
+    items.map((col) => {
+      if (isZqColumnGroup(col)) {
+        return {
+          ...col,
+          label: col.title || col.label,
+          children: processColTree(col.children),
+        };
+      }
+      return processCol(col);
+    });
 
-    // 处理 Selection 和 Index
+  const buildPrefixCols = () => {
     const prefixCols: any[] = [];
     if (gridOptions.value?.showSelection) {
       prefixCols.push({
@@ -468,10 +508,10 @@ const columns = computed(() => {
         align: 'center',
       });
     }
+    return prefixCols;
+  };
 
-    const final = [...prefixCols, ...processedCols];
-
-    // 强制 actions 列在最后且固定右侧
+  const moveActionsToEnd = (final: any[]) => {
     const actionIndex = final.findIndex(
       (c: any) => c.prop === 'actions' || c.key === 'actions',
     );
@@ -480,34 +520,35 @@ const columns = computed(() => {
       actionCol.fixed = 'right';
       final.push(actionCol);
     }
-    return setFlexColumn(final);
+    return final;
+  };
+
+  // 多级表头：仅应用显隐/固定，保持分组树形
+  if (nestedColumnsEnabled.value && columnState.value.length > 0) {
+    const stateMap = new Map(
+      columnState.value.map((state) => [
+        state.key,
+        { visible: state.visible, fixed: state.fixed },
+      ]),
+    );
+    const processed = applyColumnStateToZqTree(processColTree(cols), stateMap);
+    const final = [...buildPrefixCols(), ...processed];
+    return setFlexColumn(moveActionsToEnd(final));
   }
 
-  const finalCols: any[] = [];
+  if (columnState.value.length === 0) {
+    const processedCols = processColTree(cols);
+    const final = [...buildPrefixCols(), ...processedCols];
+    return setFlexColumn(moveActionsToEnd(final));
+  }
 
-  // 处理 Selection 和 Index
-  if (gridOptions.value?.showSelection) {
-    finalCols.push({
-      type: 'selection',
-      width: 50,
-      fixed: 'left',
-      align: 'center',
-    });
-  }
-  if (gridOptions.value?.showIndex) {
-    finalCols.push({
-      type: 'index',
-      width: 60,
-      label: '#',
-      fixed: 'left',
-      align: 'center',
-    });
-  }
+  const finalCols: any[] = [...buildPrefixCols()];
+  const flatCols = flattenZqColumns(cols);
 
   columnState.value.forEach((state) => {
     if (!state.visible) return;
 
-    const originalCol = cols.find(
+    const originalCol = flatCols.find(
       (c) => (c.key || c.dataKey || c.prop) === state.key,
     );
     if (originalCol) {
@@ -519,21 +560,19 @@ const columns = computed(() => {
     }
   });
 
-  // 强制 actions 列在最后且固定右侧
-  const actionIndex = finalCols.findIndex(
-    (c: any) => c.prop === 'actions' || c.key === 'actions',
-  );
-  if (actionIndex !== -1) {
-    const actionCol = finalCols.splice(actionIndex, 1)[0];
-    actionCol.fixed = 'right';
-    finalCols.push(actionCol);
-  }
-
-  return setFlexColumn(finalCols);
+  return setFlexColumn(moveActionsToEnd(finalCols));
 });
 
 function handleSelectionChange(val: any[]) {
   emit('selection-change', val);
+}
+
+function handleRowClick(row: any, column: any, event: Event) {
+  emit('row-click', row, column, event);
+}
+
+function handleCellClick(row: any, column: any, cell: any, event: Event) {
+  emit('cell-click', row, column, cell, event);
 }
 
 function handleSortChange(data: any) {
@@ -669,7 +708,7 @@ async function loadFilterOptions(
   search: string = '',
 ) {
   const filterApi = getFilterApi();
-  const col = columns.value.find((c: any) => c.prop === prop);
+  const col = flattenZqColumns(columns.value).find((c: any) => c.prop === prop);
 
   // 列配置中有 options 时优先使用（如开关、下拉等已知选项的组件）
   if (col?.options && col.options.length > 0) {
@@ -947,6 +986,48 @@ function hasActiveFilter(prop: string): boolean {
   return !!(columnFilters.value[prop] && columnFilters.value[prop].length > 0);
 }
 
+provide(
+  ZQ_TABLE_COLUMN_CTX,
+  reactive({
+    slots,
+    VNodeRenderer: markRaw(VNodeRenderer),
+    setFilterIconRef,
+    hasActiveFilter,
+    handleFilterIconClick,
+    filterPopoverVisible,
+    filterIconRefs,
+    activeFilterComponentType,
+    isDialogFilterComponent,
+    isDateTimeComponent,
+    isCascaderComponent,
+    tempFilterValues,
+    tempDateRangeFilter,
+    tempDateFilter,
+    tempCascaderFilter,
+    activeFilterQueryType,
+    activeFilterShowTime,
+    filterOptions,
+    filterLoading,
+    filterHasMore,
+    filterSearch,
+    dateShortcuts,
+    handleSelectorFilterChange,
+    clearColumnFilter,
+    closeFilterPopover,
+    confirmFilter,
+    confirmDateFilter,
+    confirmCascaderFilter,
+    onFilterSearchInput,
+    toggleSelectAll,
+    toggleFilterValue,
+    loadMoreFilterOptions,
+    renderCellSlot: (name: string, params: Record<string, any>) => {
+      const fn = slots[name];
+      return fn ? fn(params) : null;
+    },
+  }),
+);
+
 // 统计类型国际化标签映射
 const summaryTypeLabels: Record<string, string> = {
   sum: '合计',
@@ -1148,11 +1229,18 @@ function getSummaryMethod(param: { columns: any[]; data: any[] }) {
             </div>
             <ElDivider class="!my-2" />
             <ElScrollbar max-height="300px">
+              <p
+                v-if="nestedColumnsEnabled"
+                class="text-muted-foreground mb-2 text-xs"
+              >
+                {{ $t('common.nestedColumnSettingTip') }}
+              </p>
               <draggable
                 v-model="columnState"
                 item-key="key"
                 handle=".drag-handle"
                 :animation="200"
+                :disabled="nestedColumnsEnabled"
               >
                 <template #item="{ element }">
                   <div
@@ -1223,403 +1311,14 @@ function getSummaryMethod(param: { columns: any[]; data: any[] }) {
           "
           @selection-change="handleSelectionChange"
           @sort-change="handleSortChange"
+          @row-click="handleRowClick"
+          @cell-click="handleCellClick"
         >
-          <ElTableColumn
+          <ZqTableColumn
             v-for="col in columns"
-            :key="col.prop || col.key || col.type"
-            v-bind="col"
-          >
-            <!-- 自定义表头：显示过滤图标 -->
-            <template v-if="!col.type && col.filterable" #header>
-              <div class="zq-table-header-cell" @click.stop>
-                <span class="zq-table-header-label">{{ col.label }}</span>
-                <ElIcon
-                  :ref="(el: any) => setFilterIconRef(col.prop, el)"
-                  class="zq-filter-icon"
-                  :class="{ 'text-primary': hasActiveFilter(col.prop) }"
-                  @click.stop="handleFilterIconClick(col.prop, col)"
-                >
-                  <ListFilter v-if="hasActiveFilter(col.prop)" />
-                  <Filter v-else />
-                </ElIcon>
-                <ElPopover
-                  :visible="filterPopoverVisible[col.prop]"
-                  placement="bottom"
-                  :width="280"
-                  trigger="click"
-                  virtual-triggering
-                  :virtual-ref="filterIconRefs[col.prop]"
-                  :teleported="true"
-                  popper-class="zq-filter-popover-wrapper"
-                >
-                  <div class="zq-filter-popover">
-                    <!-- 选择器组件过滤 -->
-                    <template
-                      v-if="
-                        activeFilterComponentType &&
-                        isDialogFilterComponent(activeFilterComponentType)
-                      "
-                    >
-                      <div class="mb-2">
-                        <UserSelector
-                          v-if="
-                            activeFilterComponentType === 'user-select' ||
-                            activeFilterComponentType === 'user-selector'
-                          "
-                          :model-value="tempFilterValues"
-                          multiple
-                          :placeholder="$t('common.select')"
-                          @change="handleSelectorFilterChange"
-                        />
-                        <DeptSelector
-                          v-else-if="
-                            activeFilterComponentType === 'dept-select' ||
-                            activeFilterComponentType === 'dept-selector' ||
-                            activeFilterComponentType === 'department-selector'
-                          "
-                          :model-value="tempFilterValues"
-                          multiple
-                          :placeholder="$t('common.select')"
-                          @change="handleSelectorFilterChange"
-                        />
-                        <PostSelector
-                          v-else-if="
-                            activeFilterComponentType === 'post-select' ||
-                            activeFilterComponentType === 'post-selector' ||
-                            activeFilterComponentType === 'position-selector'
-                          "
-                          :model-value="tempFilterValues"
-                          multiple
-                          :placeholder="$t('common.select')"
-                          @change="handleSelectorFilterChange"
-                        />
-                        <FormSelector
-                          v-else-if="
-                            activeFilterComponentType === 'form-selector'
-                          "
-                          :model-value="tempFilterValues"
-                          :form-code="col.formCode"
-                          :value-field="col.formSelectorValueField || 'id'"
-                          :label-field="col.formSelectorLabelField || 'name'"
-                          multiple
-                          :placeholder="$t('common.select')"
-                          @change="handleSelectorFilterChange"
-                        />
-                        <TableSelector
-                          v-else-if="
-                            activeFilterComponentType === 'table-selector'
-                          "
-                          :model-value="tempFilterValues"
-                          :data-source-type="col.tableSelectorDataSourceType"
-                          :form-code="col.formCode"
-                          :dict-code="col.tableSelectorDictCode"
-                          :data-source-code="col.tableSelectorDataSourceCode"
-                          :value-field="col.formSelectorValueField || 'id'"
-                          :label-field="col.formSelectorLabelField || 'name'"
-                          :columns="col.tableSelectorColumns"
-                          :search-fields="col.tableSelectorSearchFields"
-                          multiple
-                          :placeholder="$t('common.select')"
-                          @change="handleSelectorFilterChange"
-                        />
-                      </div>
-                      <!-- 操作按钮 -->
-                      <div class="mt-2 flex justify-end gap-2">
-                        <ElButton
-                          size="small"
-                          @click="clearColumnFilter(col.prop)"
-                        >
-                          {{ $t('common.reset') }}
-                        </ElButton>
-                        <ElButton size="small" @click="closeFilterPopover">
-                          {{ $t('common.cancel') }}
-                        </ElButton>
-                        <ElButton
-                          type="primary"
-                          size="small"
-                          @click="confirmFilter"
-                        >
-                          {{ $t('common.confirm') }}
-                        </ElButton>
-                      </div>
-                    </template>
-                    <!-- 日期时间组件过滤 -->
-                    <template
-                      v-else-if="
-                        activeFilterComponentType &&
-                        isDateTimeComponent(activeFilterComponentType)
-                      "
-                    >
-                      <div class="mb-2">
-                        <!-- 范围查询 -->
-                        <template v-if="activeFilterQueryType === 'range'">
-                          <ElDatePicker
-                            v-model="tempDateRangeFilter"
-                            :type="
-                              activeFilterShowTime
-                                ? 'datetimerange'
-                                : 'daterange'
-                            "
-                            :start-placeholder="$t('common.startDate')"
-                            :end-placeholder="$t('common.endDate')"
-                            :format="
-                              activeFilterShowTime
-                                ? 'YYYY-MM-DD HH:mm:ss'
-                                : 'YYYY-MM-DD'
-                            "
-                            :value-format="
-                              activeFilterShowTime
-                                ? 'YYYY-MM-DD HH:mm:ss'
-                                : 'YYYY-MM-DD'
-                            "
-                            size="small"
-                            style="width: 100%"
-                            :shortcuts="dateShortcuts"
-                          />
-                        </template>
-                        <!-- 精确匹配 -->
-                        <template v-else>
-                          <ElDatePicker
-                            v-model="tempDateFilter"
-                            :type="activeFilterShowTime ? 'datetime' : 'date'"
-                            :placeholder="$t('common.selectDate')"
-                            :format="
-                              activeFilterShowTime
-                                ? 'YYYY-MM-DD HH:mm:ss'
-                                : 'YYYY-MM-DD'
-                            "
-                            :value-format="
-                              activeFilterShowTime
-                                ? 'YYYY-MM-DD HH:mm:ss'
-                                : 'YYYY-MM-DD'
-                            "
-                            size="small"
-                            style="width: 100%"
-                          />
-                        </template>
-                      </div>
-                      <!-- 操作按钮 -->
-                      <div class="mt-2 flex justify-end gap-2">
-                        <ElButton
-                          size="small"
-                          @click="clearColumnFilter(col.prop)"
-                        >
-                          {{ $t('common.reset') }}
-                        </ElButton>
-                        <ElButton size="small" @click="closeFilterPopover">
-                          {{ $t('common.cancel') }}
-                        </ElButton>
-                        <ElButton
-                          type="primary"
-                          size="small"
-                          @click="confirmDateFilter"
-                        >
-                          {{ $t('common.confirm') }}
-                        </ElButton>
-                      </div>
-                    </template>
-                    <!-- 级联组件过滤 -->
-                    <template
-                      v-else-if="
-                        activeFilterComponentType &&
-                        isCascaderComponent(activeFilterComponentType)
-                      "
-                    >
-                      <div class="mb-2">
-                        <ElCascader
-                          v-model="tempCascaderFilter"
-                          :options="col.options || []"
-                          :props="{
-                            expandTrigger: 'hover',
-                            checkStrictly: col.cascaderProps?.checkStrictly ?? true,
-                            emitPath: col.cascaderProps?.emitPath ?? false,
-                            multiple: col.cascaderProps?.multiple ?? false,
-                            value: 'value',
-                            label: 'label',
-                            children: 'children',
-                          }"
-                          filterable
-                          clearable
-                          :placeholder="$t('common.select')"
-                          size="small"
-                          style="width: 100%"
-                          :collapse-tags="col.cascaderProps?.multiple"
-                          :collapse-tags-tooltip="col.cascaderProps?.multiple"
-                        />
-                      </div>
-                      <!-- 操作按钮 -->
-                      <div class="mt-2 flex justify-end gap-2">
-                        <ElButton
-                          size="small"
-                          @click="clearColumnFilter(col.prop)"
-                        >
-                          {{ $t('common.reset') }}
-                        </ElButton>
-                        <ElButton size="small" @click="closeFilterPopover">
-                          {{ $t('common.cancel') }}
-                        </ElButton>
-                        <ElButton
-                          type="primary"
-                          size="small"
-                          @click="confirmCascaderFilter"
-                        >
-                          {{ $t('common.confirm') }}
-                        </ElButton>
-                      </div>
-                    </template>
-                    <!-- 普通过滤选项 -->
-                    <template v-else>
-                      <!-- 搜索框 -->
-                      <div class="mb-2">
-                        <ElInput
-                          v-model="filterSearch"
-                          :placeholder="$t('common.search')"
-                          size="small"
-                          clearable
-                          :prefix-icon="Search"
-                          @input="onFilterSearchInput"
-                        />
-                      </div>
-                      <!-- 全选和重置 -->
-                      <div class="mb-2 flex items-center justify-between">
-                        <ElCheckbox
-                          :model-value="
-                            tempFilterValues.length === filterOptions.length &&
-                            tempFilterValues.length > 0
-                          "
-                          :indeterminate="
-                            tempFilterValues.length > 0 &&
-                            tempFilterValues.length < filterOptions.length
-                          "
-                          :disabled="filterLoading"
-                          @change="toggleSelectAll(col.prop)"
-                        >
-                          {{ $t('common.selectAll') }}
-                        </ElCheckbox>
-                        <ElButton
-                          link
-                          type="primary"
-                          size="small"
-                          @click="clearColumnFilter(col.prop)"
-                        >
-                          {{ $t('common.reset') }}
-                        </ElButton>
-                      </div>
-                      <!-- 选项列表 -->
-                      <ElScrollbar height="200px">
-                        <div class="min-h-[200px]">
-                          <!-- 骨架屏加载状态 -->
-                          <template
-                            v-if="filterLoading && filterOptions.length === 0"
-                          >
-                            <div
-                              v-for="i in 5"
-                              :key="i"
-                              class="flex items-center py-1"
-                            >
-                              <ElSkeletonItem
-                                variant="text"
-                                style="
-                                  width: 16px;
-                                  height: 16px;
-                                  margin-right: 8px;
-                                "
-                              />
-                              <ElSkeletonItem
-                                variant="text"
-                                style="width: 80%"
-                              />
-                            </div>
-                          </template>
-                          <!-- 选项列表 -->
-                          <template v-else>
-                            <div
-                              v-for="item in filterOptions"
-                              :key="item.value"
-                              class="flex items-center py-0.5"
-                            >
-                              <ElCheckbox
-                                :model-value="
-                                  tempFilterValues.includes(item.value)
-                                "
-                                @change="toggleFilterValue(item.value)"
-                              >
-                                <span class="truncate">{{ item.label }}</span>
-                                <span
-                                  v-if="item.count"
-                                  class="text-muted-foreground ml-1 text-xs"
-                                  >({{ item.count }})</span
-                                >
-                              </ElCheckbox>
-                            </div>
-                            <!-- 加载更多 -->
-                            <div v-if="filterHasMore" class="py-2 text-center">
-                              <ElButton
-                                v-if="!filterLoading"
-                                link
-                                type="primary"
-                                size="small"
-                                @click="loadMoreFilterOptions"
-                              >
-                                {{ $t('common.loadMore') }}
-                              </ElButton>
-                              <span v-else class="text-muted-foreground text-xs"
-                                >{{ $t('common.loading') }}...</span
-                              >
-                            </div>
-                            <!-- 无数据 -->
-                            <div
-                              v-if="
-                                !filterLoading && filterOptions.length === 0
-                              "
-                              class="text-muted-foreground py-4 text-center text-sm"
-                            >
-                              {{ $t('common.noData') }}
-                            </div>
-                          </template>
-                        </div>
-                      </ElScrollbar>
-                      <!-- 操作按钮 -->
-                      <div class="mt-2 flex justify-end gap-2">
-                        <ElButton size="small" @click="closeFilterPopover">
-                          {{ $t('common.cancel') }}
-                        </ElButton>
-                        <ElButton
-                          type="primary"
-                          size="small"
-                          @click="confirmFilter"
-                        >
-                          {{ $t('common.confirm') }}
-                        </ElButton>
-                      </div>
-                    </template>
-                  </div>
-                </ElPopover>
-              </div>
-            </template>
-            <!-- 对于 selection 和 index 类型的列，不使用自定义插槽 -->
-            <template v-if="!col.type" #default="scope">
-              <!-- 优先使用插槽 -->
-              <slot
-                v-if="col.slotName"
-                :name="col.slotName"
-                v-bind="{ row: scope.row, $index: scope.$index }"
-              ></slot>
-              <!-- 其次使用 cellRenderer (函数渲染 VNode) -->
-              <VNodeRenderer
-                v-else-if="col.cellRenderer"
-                :renderer="col.cellRenderer"
-                :params="{
-                  cellData: scope.row[col.prop],
-                  rowData: scope.row,
-                  rowIndex: scope.$index,
-                  column: col,
-                }"
-              />
-              <!-- 默认显示 -->
-              <span v-else>{{ scope.row[col.prop] }}</span>
-            </template>
-          </ElTableColumn>
+            :key="col.prop || col.key || col.type || col.label"
+            :col="col"
+          />
 
           <template #empty>
             <slot name="empty">

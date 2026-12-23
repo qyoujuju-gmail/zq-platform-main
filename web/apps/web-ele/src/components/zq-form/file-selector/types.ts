@@ -39,8 +39,6 @@ export interface FileSelectorProps extends Partial<
   source?: string;
   /** 上传弹窗是否显示左侧「最近上传」列表，默认 true */
   showRecentFiles?: boolean;
-  /** 是否显示「服务器文件」标签（NAS 文件浏览器），默认 false */
-  showServerFiles?: boolean;
   /** 是否启用文件模板下载 */
   enableFileTemplate?: boolean;
   /** 模板文件 ID */
@@ -49,6 +47,10 @@ export interface FileSelectorProps extends Partial<
   templateFileName?: string;
   /** 下载按钮自定义文字，留空使用默认文案 */
   templateDownloadText?: string;
+  /** 所属表单编码（有 recordPk 时跟随表单数据权限读附件） */
+  formCode?: string;
+  /** 所属表单记录主键 */
+  recordPk?: string;
 }
 
 export interface FileSelectorEmits {

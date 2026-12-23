@@ -19,6 +19,7 @@ import { ElBreadcrumb, ElBreadcrumbItem, ElButton, ElTag } from 'element-plus';
 import { DatabaseTypeIcon } from '#/components/database-type-icon';
 
 import { useDatabaseManagerActions } from '../composables/use-database-manager-actions';
+import { hasSchemaLayer } from '../utils/db-type-capabilities';
 
 interface Props {
   loading?: boolean;
@@ -94,9 +95,7 @@ const breadcrumbItems = computed(() => {
   const dbType = meta?.dbType?.toLowerCase();
   const showSchema =
     meta?.schema &&
-    (dbType === 'postgresql' ||
-      dbType === 'sqlserver' ||
-      dbType === 'oracle') &&
+    hasSchemaLayer(dbType) &&
     !['connection', 'database'].includes(props.node.type);
 
   if (showSchema && meta?.schema) {
@@ -161,9 +160,11 @@ function handleRefresh() {
                   ? 'primary'
                   : node.meta?.dbType === 'mysql'
                     ? 'warning'
-                    : node.meta?.dbType === 'sqlserver'
+                    : node.meta?.dbType === 'sqlserver' ||
+                        node.meta?.dbType === 'azure_sql'
                       ? 'danger'
-                      : node.meta?.dbType === 'oracle'
+                      : node.meta?.dbType === 'oracle' ||
+                          node.meta?.dbType === 'dameng'
                         ? 'success'
                         : 'info'
               "

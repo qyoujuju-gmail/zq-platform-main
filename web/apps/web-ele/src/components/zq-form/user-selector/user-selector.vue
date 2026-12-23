@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { UserSelectorEmits, UserSelectorProps } from './types';
 
 import { computed, nextTick, onMounted, ref, useAttrs, watch } from 'vue';
@@ -36,7 +37,6 @@ import {
   isUserInScope,
   resolveSelectionScope,
 } from '#/components/form-design/utils/selectionScope';
-import { ZqDialog } from '#/components/zq-dialog';
 
 defineOptions({
   name: 'UserSelector',
@@ -652,6 +652,16 @@ watch(
   { deep: true },
 );
 
+// 动态候选白名单变化（例如日报日期变化触发数据源刷新）时，重新加载用户列表
+watch(
+  () => props.allowedUserIds?.join(',') || '',
+  () => {
+    if (modalVisible.value) {
+      userListPanelRef.value?.reload();
+    }
+  },
+);
+
 // 组件挂载时：用 nextTick 确保在 modelValue watch immediate 执行完毕后再执行
 onMounted(() => {
   nextTick(() => {
@@ -821,6 +831,7 @@ defineExpose({
             :source-id="panelSourceId"
             :scope-dept-ids="panelScopeDeptIds"
             :scope-include-children="resolvedScope.includeChildren"
+            :allowed-user-ids="allowedUserIds"
             :temp-selected-users="tempSelectedUsers"
             :filterable="filterable"
             :multiple="multiple"

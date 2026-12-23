@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
   DataSourceImportCheckResult,
   DataSourceImportInput,
@@ -23,7 +24,7 @@ import {
   checkImportDataSourceApi,
   importDataSourceConfigApi,
 } from '#/api/core/data-source';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 interface Props {

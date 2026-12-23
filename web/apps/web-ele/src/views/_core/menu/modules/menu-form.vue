@@ -27,7 +27,6 @@ import {
   updateMenuApi,
 } from '#/api/core/menu';
 import { getPageListApi } from '#/api/online-dev/page-manager';
-// import { getReportListApi } from '#/api/online-dev/report-manager';
 import { componentKeys } from '#/router/routes';
 import { useAppContextStore } from '#/store/app-context';
 
@@ -84,8 +83,21 @@ async function isMenuPathExists(path: string, excludeId?: string) {
 const ONLINE_COMPONENT_MAP: Record<string, string> = {
   online_form: 'online-dev/form-render/index',
   online_page: 'online-dev/page-render/index',
-  online_report: 'online-dev/report-render/index',
 };
+
+function resolveFormCodeFromPath(path?: string): string | undefined {
+  if (!path) return undefined;
+  const match = path.match(/^\/form-render\/([^/]+)(?:\/v\/[^/]+)?$/);
+  return match?.[1];
+}
+
+function resolveOnlineFormComponent(menuData: Record<string, any>): string {
+  const path = menuData.path as string | undefined;
+  if (path && /^\/form-render\/[^/]+\/v\/[^/]+$/.test(path)) {
+    return 'online-dev/form-render/form-view-host';
+  }
+  return menuData.component || ONLINE_COMPONENT_MAP.online_form;
+}
 
 function resolvePageCode(menuData: Record<string, any>): string | undefined {
   return (
@@ -94,25 +106,15 @@ function resolvePageCode(menuData: Record<string, any>): string | undefined {
   );
 }
 
-function resolveReportCode(menuData: Record<string, any>): string | undefined {
-  return (
-    menuData.query?.reportCode ??
-    menuData.path?.match(/^\/report-render\/([^/]+)$/)?.[1]
-  );
-}
-
 function applyOnlineMenuTypeFields(menuData: Record<string, any>) {
   switch (menuData.type) {
     case 'online_form': {
-      menuData.formCode = menuData.query?.formCode;
+      menuData.formCode =
+        menuData.query?.formCode ?? resolveFormCodeFromPath(menuData.path);
       break;
     }
     case 'online_page': {
       menuData.pageCode = resolvePageCode(menuData);
-      break;
-    }
-    case 'online_report': {
-      menuData.reportCode = resolveReportCode(menuData);
       break;
     }
     // No default
@@ -253,7 +255,6 @@ function getFormSchema(
             'menu',
             'online_form',
             'online_page',
-            'online_report',
           ].includes(values.type);
         },
         triggerFields: ['type'],
@@ -337,7 +338,6 @@ function getFormSchema(
             'menu',
             'online_form',
             'online_page',
-            'online_report',
           ].includes(values.type);
         },
         triggerFields: ['type'],
@@ -360,7 +360,6 @@ function getFormSchema(
             'menu',
             'online_form',
             'online_page',
-            'online_report',
           ].includes(values.type);
         },
         triggerFields: ['type'],
@@ -423,208 +422,6 @@ function getFormSchema(
       fieldName: 'pageCode',
       label: $t('menu.pageCode'),
     },
-    // {
-    //   component: 'ApiSelect',
-    //   componentProps: {
-    //     api: async () => {
-    //       const res = await getReportListApi({
-    //         pageSize: 500,
-    //         applicationId: appContextStore.currentApp?.id,
-    //       });
-    //       return res.items.map((item) => ({
-    //         label: `${item.name} (${item.code})`,
-    //         value: item.code,
-    //       }));
-    //     },
-    //     class: 'w-full',
-    //     filterable: true,
-    //     placeholder: $t('ui.placeholder.select'),
-    //   },
-    //   dependencies: {
-    //     rules: (values) => {
-    //       return values.type === 'online_report' ? 'required' : null;
-    //     },
-    //     show: (values) => {
-    //       return values.type === 'online_report';
-    //     },
-    //     triggerFields: ['type'],
-    //   },
-    //   fieldName: 'reportCode',
-    //   label: $t('menu.reportCode'),
-    // },
-    {
-      component: 'Input',
-      componentProps: {
-        disabled: true,
-        class: 'w-full',
-      },
-      dependencies: {
-        show: (values) => {
-          return ['online_form', 'online_page', 'online_report'].includes(
-            values.type,
-          );
-        },
-        triggerFields: ['type'],
-      },
-      fieldName: 'onlineComponentPath',
-      label: $t('menu.componentPath'),
-    },
-    {
-      component: 'ApiSelect',
-      componentProps: {
-        api: async () => {
-          const res = await getApplicationListApi({
-            pageSize: 100,
-          });
-          return res.items.map((item) => ({
-            label: `${item.name} (${item.code})`,
-            value: item.id,
-          }));
-        },
-        clearable: true,
-        class: 'w-full',
-        filterable: true,
-        placeholder: $t('menu.applicationIdHelp'),
-      },
-      defaultValue: appContextStore.currentApp?.id,
-      fieldName: 'application_id',
-      help: $t('menu.applicationIdHelp'),
-      label: $t('menu.applicationId'),
-    },
-    {
-      component: 'Input',
-      componentProps: {
-        clearable: true,
-      },
-      dependencies: {
-        show: (values) => {
-          return ['embedded', 'link'].includes(values.type);
-        },
-        triggerFields: ['type'],
-      },
-      fieldName: 'linkSrc',
-      label: $t('menu.linkSrc'),
-      rules: z.string().url($t('ui.formRules.invalidURL')),
-    },
-    // {
-    //   component: 'Input',
-    //   componentProps: {
-    //     clearable: true,
-    //   },
-    //   dependencies: {
-    //     rules: (values) => {
-    //       return values.type === 'button' ? 'required' : null;
-    //     },
-    //     show: (values) => {
-    //       return [
-    //         'catalog',
-    //         'embedded',
-    //         'menu',
-    //         'online_form',
-    //         'online_page',
-    //       ].includes(values.type);
-    //     },
-    //     triggerFields: ['type'],
-    //   },
-    //   fieldName: 'authCode',
-    //   label: $t('menu.authCode'),
-    // },
-    {
-      component: 'RadioGroup',
-      componentProps: {
-        buttonStyle: 'solid',
-        options: [
-          { label: $t('common.enabled'), value: 1 },
-          { label: $t('common.disabled'), value: 0 },
-        ],
-        isButton: true,
-      },
-      defaultValue: 1,
-      fieldName: 'status',
-      label: $t('menu.status'),
-    },
-    {
-      component: 'Select',
-      componentProps: {
-        clearable: true,
-        class: 'w-full',
-        options: [
-          { label: $t('menu.badgeType.dot'), value: 'dot' },
-          { label: $t('menu.badgeType.normal'), value: 'normal' },
-        ],
-      },
-      dependencies: {
-        show: (values) => {
-          return values.type !== 'button';
-        },
-        triggerFields: ['type'],
-      },
-      fieldName: 'badgeType',
-      label: $t('menu.badgeType.title'),
-    },
-    {
-      component: 'Input',
-      componentProps: (values) => {
-        return {
-          clearable: true,
-          class: 'w-full',
-          disabled: values.badgeType !== 'normal',
-        };
-      },
-      dependencies: {
-        show: (values) => {
-          return values.type !== 'button';
-        },
-        triggerFields: ['type', 'badgeType'],
-      },
-      fieldName: 'badge',
-      label: $t('menu.badge'),
-    },
-    {
-      component: 'Select',
-      componentProps: {
-        clearable: true,
-        class: 'w-full',
-        options: BadgeVariants.map((v) => ({
-          label: v,
-          value: v,
-        })),
-      },
-      dependencies: {
-        show: (values) => {
-          return values.type !== 'button';
-        },
-        triggerFields: ['type'],
-      },
-      fieldName: 'badgeVariants',
-      label: $t('menu.badgeVariants'),
-    },
-    {
-      component: 'InputNumber',
-      componentProps: {
-        clearable: true,
-        class: 'w-full',
-      },
-      fieldName: 'order',
-      label: $t('menu.order'),
-    },
-    {
-      component: 'Divider',
-      dependencies: {
-        show: (values) => {
-          return !['link'].includes(values.type);
-        },
-        triggerFields: ['type'],
-      },
-      fieldName: 'divider1',
-      formItemClass: 'col-span-2 md:col-span-2 pb-0',
-      hideLabel: true,
-      renderComponentContent() {
-        return {
-          default: () => $t('menu.advancedSettings'),
-        };
-      },
-    },
     {
       component: 'RadioGroup',
       componentProps: {
@@ -643,7 +440,6 @@ function getFormSchema(
             'menu',
             'online_form',
             'online_page',
-            'online_report',
           ].includes(values.type);
         },
         triggerFields: ['type'],
@@ -670,7 +466,6 @@ function getFormSchema(
             'menu',
             'online_form',
             'online_page',
-            'online_report',
           ].includes(values.type);
         },
         triggerFields: ['type'],
@@ -777,7 +572,6 @@ function getFormSchema(
             'menu',
             'online_form',
             'online_page',
-            'online_report',
           ].includes(values.type);
         },
         triggerFields: ['type'],
@@ -803,7 +597,6 @@ function getFormSchema(
             'menu',
             'online_form',
             'online_page',
-            'online_report',
           ].includes(values.type);
         },
         triggerFields: ['type'],
@@ -903,8 +696,11 @@ async function onUpdate() {
           break;
         }
         case 'online_form': {
-          data.query = { formCode: data.formCode };
-          data.component = 'online-dev/form-render/index';
+          const formCode = data.formCode || resolveFormCodeFromPath(data.path);
+          if (formCode) {
+            data.query = { formCode };
+          }
+          data.component = resolveOnlineFormComponent(data);
 
           break;
         }
@@ -914,28 +710,11 @@ async function onUpdate() {
 
           break;
         }
-        case 'online_report': {
-          const prevQuery = formData.value?.query || {};
-          data.query = {
-            relationId: prevQuery.relationId ?? prevQuery.templateId,
-            moduleId: prevQuery.moduleId ?? prevQuery.templateId,
-            templateId: prevQuery.templateId ?? prevQuery.relationId,
-            reportCode: data.reportCode,
-          };
-          data.component = 'online-dev/report-render/index';
-          if (data.reportCode) {
-            data.authCode = `report:${data.reportCode}:preview`;
-            data.path = `/report-render/${data.reportCode}`;
-          }
-
-          break;
-        }
         // No default
       }
       delete data.linkSrc;
       delete data.formCode;
       delete data.pageCode;
-      delete data.reportCode;
       delete data.onlineComponentPath;
 
       // 确保 parent_id 清空时发送 null 而不是 undefined

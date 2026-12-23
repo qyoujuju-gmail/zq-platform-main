@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import { ref } from 'vue';
 
 import { Edit, Plus, Trash2 } from '@vben/icons';
@@ -13,7 +14,7 @@ import {
 
 import { useVbenForm } from '#/adapter/form';
 import { RegionApi } from '#/api/core/region';
-import ZqDialog from '#/components/zq-dialog/zq-dialog.vue';
+
 import { useZqTable } from '#/components/zq-table';
 
 defineOptions({ name: 'VillageManager' });

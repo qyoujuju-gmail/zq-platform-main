@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { VbenFormSchema } from '#/adapter/form';
 import type { Dept } from '#/api/core/dept';
 
@@ -10,7 +11,6 @@ import { ElButton } from 'element-plus';
 
 import { useVbenForm, z } from '#/adapter/form';
 import { createDeptApi, updateDeptApi } from '#/api/core/dept';
-import { ZqDialog } from '#/components/zq-dialog';
 
 const emit = defineEmits(['success']);
 const formData = ref<Dept>();

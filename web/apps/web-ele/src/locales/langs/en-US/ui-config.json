@@ -32,6 +32,7 @@
   "save": "Save",
   "saveSuccess": "Save success",
   "saveError": "Save failed",
+  "livePreviewTip": "Changes preview instantly; click Save to persist",
   "loadSuccess": "Load success",
   "loadError": "Load failed",
   "previewConfig": "Preview Config",
@@ -160,6 +161,32 @@
     "recordGetRequestsTip": "When disabled, GET API requests will be skipped",
     "excludeHighFrequency": "Exclude high-frequency APIs",
     "excludeHighFrequencyTip": "When enabled, skips chat, user info, dictionary, UI preferences and other polling APIs"
+  },
+  "passwordConfig": {
+    "title": "Password Config",
+    "sections": {
+      "transport": "Transport Security",
+      "complexity": "Password Complexity"
+    },
+    "enableLoginPasswordEncrypt": "Encrypt login password in transit",
+    "enableLoginPasswordEncryptTip": "When enabled, the login page RSA-encrypts the password before submit; when disabled, the password is sent in plaintext (for internal debugging only). Maps to LOGIN_PASSWORD_ENCRYPT_ENABLED; UI setting overrides the env default",
+    "enablePasswordComplexity": "Enforce password complexity",
+    "enablePasswordComplexityTip": "Off by default. When enabled, change/reset password must satisfy the rules below (login is unaffected)",
+    "minLength": "Minimum length",
+    "minLengthTip": "Recommended at least 8. Range 6–64",
+    "maxLength": "Maximum length",
+    "maxLengthTip": "Recommended up to 64 (aligned with common policies and bcrypt). Range 6–64",
+    "requireLowercase": "Require lowercase letter",
+    "requireLowercaseTip": "At least one a–z character",
+    "requireUppercase": "Require uppercase letter",
+    "requireUppercaseTip": "At least one A–Z character",
+    "requireDigit": "Require digit",
+    "requireDigitTip": "At least one 0–9 digit",
+    "requireSpecialChar": "Require special character",
+    "requireSpecialCharTip": "At least one symbol such as !@#$%^&*",
+    "forbidUsername": "Disallow username in password",
+    "forbidUsernameTip": "Password must not contain the account username (case-insensitive)",
+    "complexityNoCharRuleWarning": "Complexity is on but no character-type rules are selected; only length will be enforced"
   },
   "modelConfig": "Model Config",
   "model": {

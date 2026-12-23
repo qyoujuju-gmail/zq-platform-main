@@ -57,7 +57,10 @@
   "fullPathKey": "Full Path as Key",
   "fullPathKeyHelp": "When set to 'No', path parameter changes won't refresh the component (for pages with dynamic parameters)",
   "isSystem": "System Menu",
-  "isSystemHelp": "System menus are visible in all applications (main and sub-applications)",
+  "isSystemHelp": "System catalogs can act as shared scaffolds for app menus. System menus cannot hang under app menus. Dev mode (/app-dev) shows system menus; app mode (/app) shows app menus and auto-includes system ancestors.",
   "appMenu": "App Menu",
-  "systemMenu": "System Menu"
+  "systemMenu": "System Menu",
+  "systemScaffold": "System",
+  "hasAppChildren": "Has app",
+  "hasAppChildrenHint": "This catalog still has app menus (see the App Menu tab). Remove or move them before deleting."
 }

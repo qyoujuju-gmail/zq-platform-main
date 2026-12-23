@@ -54,8 +54,8 @@ class LoginLog(BaseModel):
     # 登录时长（从登录到退出，单位：秒）
     duration = Column(Integer, nullable=True, default=0, comment="登录会话时长（秒）")
 
-    # 会话ID
-    session_id = Column(String(128), nullable=True, unique=True, comment="会话ID")
+    # 会话ID（可为空；勿加 unique=True，SQL Server 对 NULL 的唯一约束只允许一条）
+    session_id = Column(String(128), nullable=True, index=True, comment="会话ID")
 
     # 备注
     remark = Column(String(255), nullable=True, comment="备注信息")

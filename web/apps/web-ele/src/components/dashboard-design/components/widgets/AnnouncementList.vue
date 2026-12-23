@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import type { DashboardWidget } from '../../store/dashboardDesignStore';
 
 import type { UserAnnouncement } from '#/api/core/announcement';
@@ -14,7 +15,6 @@ import {
   getUserAnnouncementDetailApi,
   getUserAnnouncementListApi,
 } from '#/api/core/announcement';
-import { ZqDialog } from '#/components/zq-dialog';
 
 const props = defineProps<{
   widget: DashboardWidget;

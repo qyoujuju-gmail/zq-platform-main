@@ -3,7 +3,7 @@
 """
 Permission Service - 权限服务层
 """
-from typing import Tuple, Dict, Any, Optional, List
+from typing import Tuple, Dict, Any, Optional, List, Set
 
 from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,14 +46,23 @@ class PermissionService(BaseService[Permission, PermissionCreate, PermissionUpda
         return result.scalar_one_or_none() is None
     
     @classmethod
-    async def get_by_menu(cls, db: AsyncSession, menu_id: str) -> List[Permission]:
+    async def get_by_menu(
+        cls,
+        db: AsyncSession,
+        menu_id: str,
+        active_only: bool = True,
+    ) -> List[Permission]:
         """根据菜单ID获取权限列表"""
+        filters = [
+            Permission.menu_id == menu_id,
+            Permission.is_deleted == False,  # noqa: E712
+        ]
+        if active_only:
+            filters.append(Permission.is_active == True)  # noqa: E712
         result = await db.execute(
-            select(Permission).where(
-                Permission.menu_id == menu_id,
-                Permission.is_active == True,  # noqa: E712
-                Permission.is_deleted == False  # noqa: E712
-            ).order_by(Permission.sort, Permission.sys_create_datetime)
+            select(Permission).where(*filters).order_by(
+                Permission.sort, Permission.sys_create_datetime
+            )
         )
         return list(result.scalars().all())
     
@@ -184,7 +193,7 @@ class PermissionService(BaseService[Permission, PermissionCreate, PermissionUpda
         for route in app.routes:
             # 只处理APIRoute
             if hasattr(route, 'methods') and hasattr(route, 'path'):
-                path = route.path
+                path = cls._normalize_api_path(route.path) or route.path
                 methods = route.methods or {'GET'}
                 
                 # 跳过文档路由
@@ -192,6 +201,7 @@ class PermissionService(BaseService[Permission, PermissionCreate, PermissionUpda
                     continue
                 
                 for method in methods:
+                    method = str(method).upper()
                     if method in ['HEAD', 'OPTIONS']:
                         continue
                     
@@ -220,6 +230,15 @@ class PermissionService(BaseService[Permission, PermissionCreate, PermissionUpda
         return routes
     
     @classmethod
+    def _normalize_api_path(cls, path: Optional[str]) -> str:
+        if not path:
+            return ""
+        normalized = path.strip()
+        if len(normalized) > 1 and normalized.endswith("/"):
+            return normalized[:-1]
+        return normalized
+
+    @classmethod
     async def batch_create_from_routes(
         cls,
         db: AsyncSession,
@@ -227,7 +246,10 @@ class PermissionService(BaseService[Permission, PermissionCreate, PermissionUpda
         routes: List[Dict[str, Any]]
     ) -> Tuple[int, int, int, List[str]]:
         """
-        从路由批量创建权限
+        从路由批量创建权限。
+
+        同一菜单下已存在相同权限编码，或已存在相同 api_path + http_method
+        （含 ALL 覆盖具体方法）时跳过。
         
         :return: (created, skipped, failed, errors)
         """
@@ -235,29 +257,78 @@ class PermissionService(BaseService[Permission, PermissionCreate, PermissionUpda
         skipped_count = 0
         failed_count = 0
         errors = []
+
+        existing = await cls.get_by_menu(db, menu_id, active_only=False)
+        existing_codes = {
+            (perm.code or "").strip()
+            for perm in existing
+            if (perm.code or "").strip()
+        }
+        existing_path_methods: Set[tuple[str, int]] = set()
+        all_method_paths: Set[str] = set()
+        for perm in existing:
+            path = cls._normalize_api_path(perm.api_path)
+            if not path or perm.permission_type != 1:
+                continue
+            existing_path_methods.add((path, perm.http_method or 0))
+            if perm.http_method == 5:
+                all_method_paths.add(path)
         
         for route in routes:
             try:
-                # 检查权限是否已存在
-                is_unique = await cls.check_code_unique(db, menu_id, route['code'])
-                
-                if not is_unique:
+                code = (route.get("code") or "").strip()
+                name = (route.get("name") or "").strip()
+                path = cls._normalize_api_path(route.get("path"))
+                method = route.get("http_method")
+                if method is None:
+                    method = 0
+
+                if not code:
+                    failed_count += 1
+                    errors.append("权限编码不能为空")
+                    continue
+
+                if not name:
+                    failed_count += 1
+                    errors.append(f"权限名称不能为空: {code}")
+                    continue
+
+                if not path:
+                    failed_count += 1
+                    errors.append(f"API路径不能为空: {code}")
+                    continue
+
+                if len(path) > 200:
+                    failed_count += 1
+                    errors.append(f"API路径超过200字符: {code}")
+                    continue
+
+                already_exists = (
+                    code in existing_codes
+                    or (path, method) in existing_path_methods
+                    or path in all_method_paths
+                )
+                if already_exists:
                     skipped_count += 1
                     continue
                 
-                # 创建权限
                 permission = Permission(
                     menu_id=menu_id,
-                    name=route['name'],
-                    code=route['code'],
+                    name=name,
+                    code=code,
                     permission_type=route.get('permission_type', 1),
-                    api_path=route['path'],
-                    http_method=route.get('http_method', 0),
-                    description=route.get('summary') or f"{route['name']}权限",
+                    api_path=path,
+                    http_method=method,
+                    description=route.get('summary') or f"{name}权限",
                     is_active=route.get('is_active', True),
                 )
                 db.add(permission)
                 created_count += 1
+                existing_codes.add(code)
+                if path:
+                    existing_path_methods.add((path, method))
+                    if method == 5:
+                        all_method_paths.add(path)
                 
             except Exception as e:
                 failed_count += 1

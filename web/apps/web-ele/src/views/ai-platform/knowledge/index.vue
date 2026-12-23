@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
   KnowledgeBaseCreateInput,
   KnowledgeBaseListItem,
@@ -47,7 +48,7 @@ import {
   getKnowledgeBaseListApi,
   updateKnowledgeBaseApi,
 } from '#/api/ai-platform/ai-platform';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 defineOptions({ name: 'KnowledgeBase' });
@@ -67,6 +68,7 @@ const createForm = reactive<KnowledgeBaseCreateInput & { id?: string }>({
   chunk_strategy: 'auto',
   chunk_size: 500,
   chunk_overlap: 50,
+  paragraph_size: 4096,
   retrieval_mode: 'hybrid',
   top_k: 5,
   score_threshold: 0.5,
@@ -147,10 +149,12 @@ function handleCreate() {
   createForm.chunk_strategy = 'auto';
   createForm.chunk_size = 500;
   createForm.chunk_overlap = 50;
+  createForm.paragraph_size = 4096;
   createForm.retrieval_mode = 'hybrid';
   createForm.top_k = 5;
   createForm.score_threshold = 0.5;
   createForm.indexing_technique = 'high_quality';
+  createForm.knowledge_type = 'general';
   createForm.is_global = false;
   dialogTitle.value = $t('ai-platform.knowledge.create');
   dialogVisible.value = true;
@@ -192,10 +196,12 @@ async function handleConfirm() {
           chunk_strategy: createForm.chunk_strategy,
           chunk_size: createForm.chunk_size,
           chunk_overlap: createForm.chunk_overlap,
+          paragraph_size: createForm.paragraph_size,
           retrieval_mode: createForm.retrieval_mode,
           top_k: createForm.top_k,
           score_threshold: createForm.score_threshold,
           indexing_technique: createForm.indexing_technique,
+          knowledge_type: createForm.knowledge_type,
         });
         ElMessage.success($t('ai-platform.knowledge.createSuccess'));
         // 跳转到详情页
@@ -480,6 +486,18 @@ onMounted(() => {
 
         <!-- 创建模式下显示更多配置 -->
         <template v-if="!isEditMode">
+          <ElFormItem :label="$t('ai-platform.knowledge.knowledgeType')">
+            <ElSelect v-model="createForm.knowledge_type" style="width: 100%">
+              <ElOption
+                :label="$t('ai-platform.knowledge.knowledgeTypeGeneral')"
+                value="general"
+              />
+              <ElOption
+                :label="$t('ai-platform.knowledge.knowledgeTypeWeb')"
+                value="web"
+              />
+            </ElSelect>
+          </ElFormItem>
           <ElFormItem>
             <template #label>
               <div class="flex items-center gap-1">
@@ -621,6 +639,28 @@ onMounted(() => {
             </ElFormItem>
           </div>
           <div class="grid grid-cols-2 gap-4">
+            <ElFormItem>
+              <template #label>
+                <div class="flex items-center gap-1">
+                  <span>{{ $t('ai-platform.knowledge.paragraphSize') }}</span>
+                  <ElTooltip
+                    placement="top"
+                    :content="$t('ai-platform.knowledge.paragraphSizeTooltip')"
+                  >
+                    <CircleHelp
+                      class="text-muted-foreground h-3.5 w-3.5 cursor-help"
+                    />
+                  </ElTooltip>
+                </div>
+              </template>
+              <ElInputNumber
+                v-model="createForm.paragraph_size"
+                :min="500"
+                :max="10000"
+                :step="256"
+                style="width: 100%"
+              />
+            </ElFormItem>
             <ElFormItem>
               <template #label>
                 <div class="flex items-center gap-1">

@@ -10,7 +10,6 @@ packages:
   - packages/business/*
   - apps/*
   - scripts/*
-  - docs
   - playground
 
 catalog:
@@ -31,7 +30,6 @@ catalog:
   '@intlify/unplugin-vue-i18n': ^6.0.8
   '@jspm/generator': ^2.6.2
   '@manypkg/get-packages': ^3.0.0
-  '@nolebase/vitepress-plugin-git-changelog': ^2.18.0
   '@playwright/test': ^1.53.2
   '@pnpm/workspace.read-manifest': ^1000.2.0
   '@stylistic/stylelint-plugin': ^3.1.3
@@ -57,7 +55,6 @@ catalog:
   '@typescript-eslint/eslint-plugin': ^8.35.1
   '@typescript-eslint/parser': ^8.35.1
   '@vee-validate/zod': ^4.15.1
-  '@vite-pwa/vitepress': ^1.0.0
   '@vitejs/plugin-vue': ^6.0.1
   '@vitejs/plugin-vue-jsx': ^5.0.1
   '@vue/reactivity': ^3.5.17
@@ -123,7 +120,6 @@ catalog:
   lodash.isequal: ^4.5.0
   lodash.set: ^4.3.2
   lucide-vue-next: ^0.507.0
-  medium-zoom: ^1.1.0
   naive-ui: ^2.42.0
   nitropack: ^2.11.13
   nprogress: ^0.2.0
@@ -178,8 +174,6 @@ catalog:
   vite-plugin-lazy-import: ^1.0.7
   vite-plugin-pwa: ^1.0.1
   vite-plugin-vue-devtools: ^7.7.7
-  vitepress: ^1.6.3
-  vitepress-plugin-group-icons: ^1.6.1
   vitest: ^3.2.4
   vue: ^3.5.17
   vue-eslint-parser: ^10.2.0

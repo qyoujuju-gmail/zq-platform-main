@@ -4,7 +4,7 @@ import type {
   DatabaseConfig,
 } from '#/api/core/database-manager';
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 
 import {
   Copy,
@@ -15,6 +15,7 @@ import {
   Link2,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from '@vben/icons';
 import { $t } from '@vben/locales';
@@ -32,12 +33,15 @@ import {
   ElPopconfirm,
   ElScrollbar,
   ElSelect,
+  ElSplitter,
+  ElSplitterPanel,
   ElTag,
   ElTooltip,
   ElTree,
 } from 'element-plus';
 
 import {
+  createSchemaApi,
   executeDDLApi,
   getDatabaseConfigsApi,
   getDatabasesApi,
@@ -53,6 +57,11 @@ import {
   quoteTable,
 } from '#/views/_core/database-manager/utils/sql-identifier';
 import {
+  hasSchemaLayer,
+  isOracleLikeDbType,
+  normalizeDbType as normalizeEngineDbType,
+} from '#/views/_core/database-manager/utils/db-type-capabilities';
+import {
   getDataTypesByDbType,
   normalizeDbType,
   typeHasLength as typeHasLengthUtil,
@@ -61,6 +70,8 @@ import {
 
 import CreateTableModal from '../../../_core/database-manager/modules/create-table-modal.vue';
 import TableEditorModal from '../../../_core/database-manager/modules/table-editor-modal.vue';
+import FormAISchemaPanel from '#/components/form-ai-assistant/FormAISchemaPanel.vue';
+import type { AIFormTableConfig } from '#/api/online-dev/form-manager';
 
 // 树节点类型
 interface TreeNode {
@@ -74,6 +85,8 @@ interface TreeNode {
     dbType?: string;
     schema?: string;
     table?: string;
+    /** 该节点是视图（只读数据源） */
+    isView?: boolean;
   };
   children?: TreeNode[];
 }
@@ -84,9 +97,13 @@ export interface TableConfig {
   type: 'main' | 'sub'; // 主表 / 从表
   tableName: string; // 表名
   alias: string; // 别名
+  /** 数据源对象类型：table 基表 / view 视图（只读） */
+  objectType?: 'table' | 'view';
   foreignKey?: string; // 外键字段（从表需要）
   relatedField?: string; // 关联主表字段（从表需要）
   relationType?: 'one-to-many' | 'one-to-one'; // 关联类型
+  /** 主键生成策略：auto_uuid | db_default | form_field */
+  pkStrategy?: 'auto_uuid' | 'db_default' | 'form_field';
   fields: TableField[]; // 表字段列表
   meta?: {
     // 数据库元信息
@@ -169,6 +186,10 @@ const createTableData = ref({
   schema: '',
   dbType: '',
 });
+/** 打开建表弹窗时的树节点 id，避免依赖 contextMenuNode 刷新错节点 */
+const createTableRefreshNodeId = ref('');
+/** 打开表设计器时需刷新的父节点 id（schema 或 database） */
+const tableEditorRefreshNodeId = ref('');
 
 // 编辑表Modal
 const tableEditorModalVisible = ref(false);
@@ -179,6 +200,9 @@ const tableEditorData = ref({
   tableName: '',
   dbType: '',
 });
+
+// AI 辅助设计
+const aiPanelVisible = ref(false);
 
 // 获取主表
 const mainTable = computed(() => tables.value.find((t) => t.type === 'main'));
@@ -227,6 +251,64 @@ function typeHasLength(type: string): boolean {
 // 判断字段类型是否需要精度（小数位）
 function typeHasPrecision(type: string): boolean {
   return typeHasPrecisionUtil(fieldTypes.value, type);
+}
+
+type PkStrategy = NonNullable<TableConfig['pkStrategy']>;
+
+const PK_STRATEGY_OPTIONS: { value: PkStrategy; labelKey: string }[] = [
+  { value: 'auto_uuid', labelKey: 'form-manager.dataSource.pkStrategyAutoUuid' },
+  { value: 'db_default', labelKey: 'form-manager.dataSource.pkStrategyDbDefault' },
+  { value: 'form_field', labelKey: 'form-manager.dataSource.pkStrategyFormField' },
+];
+
+function resolvePkFieldName(fields: TableField[]): string {
+  const pks = fields.filter((f) => f.isPrimaryKey).map((f) => f.name).filter(Boolean);
+  if (pks.length === 1) return pks[0]!;
+  if (pks.includes('id')) return 'id';
+  return pks[0] || 'id';
+}
+
+function defaultPkStrategy(fields: TableField[], explicit?: PkStrategy): PkStrategy {
+  if (explicit) return explicit;
+  return resolvePkFieldName(fields) === 'id' ? 'auto_uuid' : 'form_field';
+}
+
+function ensureTablePkStrategy(table: TableConfig) {
+  if (!table.pkStrategy) {
+    table.pkStrategy = defaultPkStrategy(table.fields);
+  }
+}
+
+/** 主键单列互斥 */
+function handlePrimaryKeyChange(table: TableConfig, field: TableField, checked: boolean) {
+  if (checked) {
+    table.fields.forEach((f) => {
+      f.isPrimaryKey = f === field;
+    });
+    field.nullable = false;
+    if (!table.pkStrategy) {
+      table.pkStrategy = defaultPkStrategy(table.fields);
+    } else if (field.name !== 'id' && table.pkStrategy === 'auto_uuid') {
+      // 非 id 主键默认更安全的 form_field；用户可再改
+      table.pkStrategy = 'form_field';
+    }
+    // 主表主键变更时，同步子表 relatedField（关联主表字段）
+    if (table.type === 'main' && field.name) {
+      tables.value.forEach((t) => {
+        if (t.type === 'sub') {
+          t.relatedField = field.name;
+        }
+      });
+    }
+  } else {
+    field.isPrimaryKey = false;
+  }
+}
+
+function getMainPkFieldName(): string {
+  const main = tables.value.find((t) => t.type === 'main');
+  if (!main) return 'id';
+  return resolvePkFieldName(main.fields);
 }
 
 // 添加字段（工作流模式）
@@ -326,7 +408,7 @@ async function loadTables(
   dbType?: string,
 ) {
   try {
-    const tableList = await getTablesApi(dbName, database, schema);
+    const tableList = await getTablesApi(dbName, database, schema, true);
 
     return tableList.map((table) => ({
       id: `table-${dbName}-${database}-${schema || ''}-${table.table_name}`,
@@ -339,6 +421,7 @@ async function loadTables(
         database,
         schema: schema || table.schema_name,
         table: table.table_name,
+        isView: (table.table_type || '').toUpperCase() === 'VIEW',
       },
     }));
   } catch (error) {
@@ -373,11 +456,7 @@ async function loadNode(node: any, resolve: any) {
     // 数据库节点：加载 Schema 或直接加载表
     if (type === 'database' && meta.dbName && meta.database) {
       const dbType = meta.dbType?.toLowerCase();
-      if (
-        dbType === 'postgresql' ||
-        dbType === 'sqlserver' ||
-        dbType === 'oracle'
-      ) {
+      if (hasSchemaLayer(dbType)) {
         // PostgreSQL / SQL Server / Oracle 支持 Schema，先加载 Schema
         const nodes = await loadSchemas(
           meta.dbName,
@@ -488,9 +567,9 @@ function generateAddSystemFieldsSQL(
   schema?: string,
 ): string {
   const sqlStatements: string[] = [];
-  const dbTypeLower = (dbType || 'postgresql').toLowerCase();
+  const dbTypeLower = normalizeEngineDbType(dbType || 'postgresql');
   const effectiveSchema =
-    schema || (dbTypeLower === 'sqlserver' || dbTypeLower === 'mssql' ? 'dbo' : undefined);
+    schema || (dbTypeLower === 'sqlserver' ? 'dbo' : undefined);
   const fullTableName =
     dbTypeLower === 'mysql' && database
       ? quoteTable(database, tableName, dbTypeLower)
@@ -505,9 +584,9 @@ function generateAddSystemFieldsSQL(
     ) {
       if (dbTypeLower === 'mysql') {
         fieldDef = `${qf} DATETIME`;
-      } else if (dbTypeLower === 'sqlserver' || dbTypeLower === 'mssql') {
+      } else if (dbTypeLower === 'sqlserver') {
         fieldDef = `${qf} DATETIME2`;
-      } else if (dbTypeLower === 'oracle') {
+      } else if (isOracleLikeDbType(dbTypeLower)) {
         fieldDef = `${qf} TIMESTAMP`;
       } else {
         fieldDef = `${qf} TIMESTAMP`;
@@ -515,23 +594,26 @@ function generateAddSystemFieldsSQL(
     } else if (fieldName === 'sort') {
       if (dbTypeLower === 'mysql') {
         fieldDef = `${qf} INT DEFAULT 0`;
-      } else if (dbTypeLower === 'oracle') {
+      } else if (isOracleLikeDbType(dbTypeLower)) {
         fieldDef = `${qf} NUMBER(10) DEFAULT 0`;
       } else {
         fieldDef = `${qf} INTEGER DEFAULT 0`;
       }
-    } else if (dbTypeLower === 'oracle') {
+    } else if (isOracleLikeDbType(dbTypeLower)) {
       fieldDef = `${qf} VARCHAR2(36 CHAR)`;
     } else if (dbTypeLower === 'mysql') {
       fieldDef = `${qf} VARCHAR(36)`;
-    } else if (dbTypeLower === 'sqlserver' || dbTypeLower === 'mssql') {
+    } else if (dbTypeLower === 'sqlserver') {
       fieldDef = `${qf} NVARCHAR(36)`;
     } else {
       fieldDef = `${qf} VARCHAR(36)`;
     }
     sqlStatements.push(`ALTER TABLE ${fullTableName} ADD ${fieldDef};`);
 
-    if (dbTypeLower === 'postgresql') {
+    if (
+      dbTypeLower === 'postgresql' ||
+      isOracleLikeDbType(dbTypeLower)
+    ) {
       const comment = SYSTEM_FIELD_COMMENTS[fieldName] || fieldName;
       sqlStatements.push(
         `COMMENT ON COLUMN ${fullTableName}.${qf} IS '${comment}';`,
@@ -545,6 +627,8 @@ function generateAddSystemFieldsSQL(
 // 添加主表
 async function addMainTable(node: TreeNode) {
   if (node.type !== 'table' || !node.meta) return;
+
+  const isView = node.meta.isView === true;
 
   // 获取字段
   let fields: TableField[] = [];
@@ -570,8 +654,10 @@ async function addMainTable(node: TreeNode) {
     console.error('Failed to load columns:', error);
   }
 
-  // 检查是否缺少系统字段
-  const missingFields = checkMissingSystemFields(fields);
+  // 检查是否缺少系统字段（视图不可 ALTER，跳过）
+  const missingFields = node.meta.isView
+    ? []
+    : checkMissingSystemFields(fields);
   if (missingFields.length > 0) {
     try {
       await ElMessageBox.confirm(
@@ -652,7 +738,9 @@ async function addMainTable(node: TreeNode) {
     type: 'main',
     tableName: node.meta.table!,
     alias: node.meta.table!,
+    objectType: isView ? 'view' : 'table',
     fields,
+    pkStrategy: defaultPkStrategy(fields),
     meta: {
       dbName: node.meta.dbName,
       dbType: node.meta.dbType,
@@ -669,6 +757,12 @@ async function addMainTable(node: TreeNode) {
 // 添加从表
 async function addSubTable(node: TreeNode) {
   if (node.type !== 'table' || !node.meta) return;
+
+  // 视图只读、无外键，不能作为从表
+  if (node.meta.isView) {
+    ElMessage.warning($t('form-manager.dataSource.viewCannotBeSubTable'));
+    return;
+  }
 
   // 检查是否已添加
   if (tables.value.find((t) => t.tableName === node.meta?.table)) {
@@ -700,8 +794,10 @@ async function addSubTable(node: TreeNode) {
     console.error('Failed to load columns:', error);
   }
 
-  // 检查是否缺少系统字段
-  const missingFields = checkMissingSystemFields(fields);
+  // 检查是否缺少系统字段（视图不可 ALTER，跳过）
+  const missingFields = node.meta.isView
+    ? []
+    : checkMissingSystemFields(fields);
   if (missingFields.length > 0) {
     try {
       await ElMessageBox.confirm(
@@ -777,9 +873,10 @@ async function addSubTable(node: TreeNode) {
     tableName: node.meta.table!,
     alias: node.meta.table!,
     foreignKey: '',
-    relatedField: 'id',
+    relatedField: getMainPkFieldName(),
     relationType: 'one-to-many',
     fields,
+    pkStrategy: defaultPkStrategy(fields),
     meta: {
       dbName: node.meta.dbName,
       dbType: node.meta.dbType,
@@ -812,6 +909,28 @@ async function refreshTree() {
   ElMessage.success($t('form-manager.dataSource.refreshSuccess'));
 }
 
+/** 重新懒加载指定树节点（建表/改表后刷新表列表） */
+async function reloadLazyTreeNode(nodeId: string) {
+  if (!treeRef.value) {
+    return;
+  }
+
+  const treeNode = treeRef.value.getNode(nodeId);
+  if (!treeNode) {
+    return;
+  }
+
+  const wasExpanded = treeNode.expanded;
+  treeNode.loaded = false;
+  treeNode.childNodes = [];
+
+  if (wasExpanded) {
+    treeNode.collapse();
+    await nextTick();
+    await treeNode.expand();
+  }
+}
+
 // 右键菜单 - 显示
 function handleContextMenu(event: Event, data: TreeNode) {
   const mouseEvent = event as MouseEvent;
@@ -837,10 +956,9 @@ async function handleRefreshNode() {
   }
 
   const node = contextMenuNode.value;
-  const treeInstance = treeRef.value;
 
   try {
-    const treeNode = treeInstance.getNode(node.id);
+    const treeNode = treeRef.value.getNode(node.id);
     if (!treeNode) {
       ElMessage.warning($t('form-manager.dataSource.nodeNotFound'));
       closeContextMenu();
@@ -848,11 +966,7 @@ async function handleRefreshNode() {
     }
 
     if (treeNode.expanded) {
-      treeNode.loaded = false;
-      treeNode.childNodes = [];
-      treeNode.collapse();
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      treeNode.expand();
+      await reloadLazyTreeNode(node.id);
       ElMessage.success($t('form-manager.dataSource.refreshSuccess'));
     } else {
       treeNode.loaded = false;
@@ -919,7 +1033,8 @@ function handleCreateDatabase() {
       .then(async ({ value: dbName }) => {
         try {
           let sql = '';
-          switch (dbType) {
+          const engineDbType = normalizeEngineDbType(dbType);
+          switch (engineDbType) {
             case 'mysql': {
               sql = `CREATE DATABASE \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`;
 
@@ -1016,16 +1131,41 @@ function handleCreateSchema() {
     )
       .then(async ({ value: schemaName }) => {
         try {
+          const dbName = meta?.dbName || '';
+          const database = meta?.database;
+
+          if (dbType === 'dameng') {
+            const result = await createSchemaApi(dbName, {
+              name: schemaName,
+              database,
+            });
+            if (result.success) {
+              ElMessage.success(
+                $t('form-manager.dataSource.schemaCreateSuccess', {
+                  name: schemaName,
+                }),
+              );
+              await handleRefreshNode();
+            } else {
+              ElMessage.error(
+                result.message ||
+                  $t('form-manager.dataSource.schemaCreateFailed'),
+              );
+            }
+            return;
+          }
+
           let sql = '';
-          if (dbType === 'postgresql') {
+          const engineDbType = normalizeEngineDbType(dbType);
+          if (engineDbType === 'postgresql') {
             sql = `CREATE SCHEMA "${schemaName}";`;
-          } else if (dbType === 'sqlserver') {
+          } else if (engineDbType === 'sqlserver') {
             sql = `CREATE SCHEMA [${schemaName}];`;
           }
 
-          const result = await executeDDLApi(meta?.dbName || '', {
+          const result = await executeDDLApi(dbName, {
             sql,
-            database: meta?.database,
+            database,
             schema_name: undefined,
           });
 
@@ -1078,9 +1218,10 @@ function handleEditSchema() {
         }
         try {
           let sql = '';
-          if (dbType === 'postgresql') {
+          const engineDbType = normalizeEngineDbType(dbType);
+          if (engineDbType === 'postgresql') {
             sql = `ALTER SCHEMA "${label}" RENAME TO "${newName}";`;
-          } else if (dbType === 'sqlserver') {
+          } else if (engineDbType === 'sqlserver') {
             // SQL Server 不支持直接重命名 Schema
             ElMessage.warning(
               $t('form-manager.dataSource.sqlServerRenameSchemaNotSupported'),
@@ -1121,46 +1262,69 @@ function handleEditSchema() {
 
 // 右键菜单 - 创建表
 function handleCreateTable() {
-  if (contextMenuNode.value) {
-    const { meta } = contextMenuNode.value;
-
-    createTableData.value = {
-      dbName: meta?.dbName || '',
-      database: meta?.database || '',
-      schema: meta?.schema || '',
-      dbType: meta?.dbType || '',
-    };
-
-    createTableModalVisible.value = true;
+  if (!contextMenuNode.value) {
+    closeContextMenu();
+    return;
   }
+
+  const { meta, type } = contextMenuNode.value;
+
+  // PostgreSQL / SQL Server / Oracle / 达梦 必须在 Schema 节点下建表
+  if (type === 'database' && hasSchemaLayer(meta?.dbType)) {
+    ElMessage.warning($t('form-manager.ai.selectSchema'));
+    closeContextMenu();
+    return;
+  }
+
+  createTableData.value = {
+    dbName: meta?.dbName || '',
+    database: meta?.database || '',
+    schema: meta?.schema || '',
+    dbType: meta?.dbType || '',
+  };
+  createTableRefreshNodeId.value = contextMenuNode.value.id;
+  createTableModalVisible.value = true;
   closeContextMenu();
 }
 
 // 创建表成功回调
-async function handleCreateTableSuccess() {
-  // 刷新当前节点
-  if (contextMenuNode.value && treeRef.value) {
-    const treeNode = treeRef.value.getNode(contextMenuNode.value.id);
-    if (treeNode) {
-      treeNode.loaded = false;
-      treeNode.childNodes = [];
-      if (treeNode.expanded) {
-        treeNode.collapse();
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        treeNode.expand();
-      }
-    }
+async function handleCreateTableSuccess(tableName?: string) {
+  const nodeId = createTableRefreshNodeId.value;
+  if (!nodeId) {
+    return;
+  }
+
+  await reloadLazyTreeNode(nodeId);
+
+  if (!tableName || !treeRef.value) {
+    return;
+  }
+
+  await nextTick();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  const parentNode = treeRef.value.getNode(nodeId);
+  const tableNode = parentNode?.childNodes?.find(
+    (child: any) => child.data?.label === tableName,
+  );
+
+  if (tableNode?.data) {
+    treeRef.value.setCurrentKey(tableNode.data.id);
+    await handleNodeClick(tableNode.data);
   }
 }
 
 // 右键菜单 - 设计表
-function openTableEditor(config: {
-  dbName: string;
-  database?: string;
-  schema?: string;
-  tableName: string;
-  dbType?: string;
-}) {
+function openTableEditor(
+  config: {
+    dbName: string;
+    database?: string;
+    schema?: string;
+    tableName: string;
+    dbType?: string;
+  },
+  sourceNode?: TreeNode,
+) {
   tableEditorData.value = {
     dbName: config.dbName,
     database: config.database || '',
@@ -1168,19 +1332,31 @@ function openTableEditor(config: {
     tableName: config.tableName,
     dbType: config.dbType || 'postgresql',
   };
+
+  if (sourceNode && treeRef.value) {
+    const treeNode = treeRef.value.getNode(sourceNode.id);
+    tableEditorRefreshNodeId.value =
+      treeNode?.parent?.data?.id || sourceNode.id;
+  } else {
+    tableEditorRefreshNodeId.value = '';
+  }
+
   tableEditorModalVisible.value = true;
 }
 
 function handleEditTable() {
   if (contextMenuNode.value) {
     const { meta } = contextMenuNode.value;
-    openTableEditor({
-      dbName: meta?.dbName || '',
-      database: meta?.database,
-      schema: meta?.schema,
-      tableName: meta?.table || '',
-      dbType: meta?.dbType,
-    });
+    openTableEditor(
+      {
+        dbName: meta?.dbName || '',
+        database: meta?.database,
+        schema: meta?.schema,
+        tableName: meta?.table || '',
+        dbType: meta?.dbType,
+      },
+      contextMenuNode.value,
+    );
   }
   closeContextMenu();
 }
@@ -1301,18 +1477,8 @@ async function refreshSelectedTableFields(tableName: string, meta: any) {
 
 // 表设计器保存成功回调
 async function handleTableEditorSuccess() {
-  // 刷新当前节点的父节点（schema 或 database）
-  if (treeRef.value && contextMenuNode.value) {
-    const parentNode = treeRef.value.getNode(contextMenuNode.value.id)?.parent;
-    if (parentNode && parentNode.data) {
-      parentNode.loaded = false;
-      parentNode.childNodes = [];
-      if (parentNode.expanded) {
-        parentNode.collapse();
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        parentNode.expand();
-      }
-    }
+  if (tableEditorRefreshNodeId.value) {
+    await reloadLazyTreeNode(tableEditorRefreshNodeId.value);
   }
 
   // 自动刷新已选择的表的字段信息
@@ -1351,34 +1517,43 @@ function getContextMenuItems(): ContextMenuItem[] {
   const { type, meta } = contextMenuNode.value;
   const tableName = meta?.table;
   const dbType = meta?.dbType?.toLowerCase();
-  const supportsSchema =
-    dbType === 'postgresql' || dbType === 'sqlserver' || dbType === 'oracle';
+  const supportsSchema = hasSchemaLayer(dbType);
+
+  // 数据库连接节点菜单
+  if (type === 'connection') {
+    return [
+      {
+        label: $t('form-manager.dataSource.refresh'),
+        icon: RefreshCw,
+        action: handleRefreshNode,
+      },
+    ];
+  }
 
   // 数据库节点菜单
   if (type === 'database') {
     const items: ContextMenuItem[] = [];
 
-    // 如果支持Schema，添加创建Schema选项
+    // 如果支持Schema，添加创建Schema选项（建表需在 Schema 节点右键）
     if (supportsSchema) {
       items.push({
         label: $t('form-manager.dataSource.addSchema'),
         icon: FilePlus,
         action: handleCreateSchema,
       });
-    }
-    items.push(
-      {
+    } else {
+      items.push({
         label: $t('form-manager.dataSource.addTable'),
         icon: FilePlus,
         action: handleCreateTable,
-      },
-      {
-        label: $t('form-manager.dataSource.refreshDatabase'),
-        icon: RefreshCw,
-        action: handleRefreshNode,
-        divided: true,
-      },
-    );
+      });
+    }
+    items.push({
+      label: $t('form-manager.dataSource.refreshDatabase'),
+      icon: RefreshCw,
+      action: handleRefreshNode,
+      divided: true,
+    });
 
     return items;
   }
@@ -1412,19 +1587,24 @@ function getContextMenuItems(): ContextMenuItem[] {
 
   // 表节点菜单
   if (type === 'table') {
+    const isView = meta?.isView === true;
     const items: ContextMenuItem[] = [
       {
         label: $t('form-manager.dataSource.viewFields'),
         icon: Eye,
         action: handleViewFields,
       },
-      {
+    ];
+
+    // 视图的结构由数据库定义，不提供设计/删除入口
+    if (!isView) {
+      items.push({
         label: $t('form-manager.dataSource.designTable'),
         icon: Edit,
         action: handleEditTable,
         divided: true,
-      },
-    ];
+      });
+    }
 
     // 如果没有主表，显示"设为主表"
     if (!mainTable.value) {
@@ -1454,14 +1634,17 @@ function getContextMenuItems(): ContextMenuItem[] {
         icon: RefreshCw,
         action: handleRefreshNode,
       },
-      {
+    );
+
+    if (!isView) {
+      items.push({
         label: $t('form-manager.dataSource.deleteTable'),
         icon: Trash2,
         action: handleDeleteTable,
         danger: true,
         divided: true,
-      },
-    );
+      });
+    }
 
     return items;
   }
@@ -1480,7 +1663,7 @@ const workflowDbName = computed({
 
 function syncWorkflowConnection(code: string) {
   const conn = connectionList.value.find((c) => c.db_name === code);
-  const dbType = conn?.db_type || 'postgresql';
+  const dbType = normalizeEngineDbType(conn?.db_type || 'postgresql');
   if (mainTable.value) {
     if (!mainTable.value.meta) {
       mainTable.value.meta = { dbName: code, dbType };
@@ -1513,15 +1696,177 @@ onMounted(async () => {
     console.error('Failed to load database configs:', error);
   }
 });
+
+async function loadFieldsFromDatabase(config: TableConfig): Promise<TableField[]> {
+  try {
+    const columns = await getTableColumnsApi(
+      config.meta!.dbName!,
+      config.tableName,
+      config.meta!.database,
+      config.meta!.schema,
+    );
+    return columns.map((col: ColumnInfo) => ({
+      name: col.column_name,
+      type: normalizeDbType(col.data_type),
+      comment: col.description || '',
+      nullable: col.is_nullable,
+      isPrimaryKey: col.is_primary_key,
+      uniqueCheck: col.is_unique,
+      maxLength: col.character_maximum_length,
+      precision: col.numeric_precision,
+      scale: col.numeric_scale,
+    }));
+  } catch (error) {
+    console.error('Failed to load columns:', error);
+    return config.fields.map((field) => ({ ...field }));
+  }
+}
+
+async function addTableConfigFromAI(
+  config: TableConfig,
+  asType: 'main' | 'sub',
+) {
+  const fields = await loadFieldsFromDatabase(config);
+
+  if (asType === 'main') {
+    const existingMainIndex = tables.value.findIndex((t) => t.type === 'main');
+    if (existingMainIndex !== -1) {
+      tables.value.splice(existingMainIndex, 1);
+    }
+
+    tables.value.unshift({
+      ...config,
+      id: generateId(),
+      type: 'main',
+      fields,
+    });
+    ElMessage.success(
+      $t('form-manager.dataSource.setMainSuccess', { name: config.tableName }),
+    );
+    return;
+  }
+
+  if (tables.value.find((t) => t.tableName === config.tableName)) {
+    ElMessage.warning($t('form-manager.dataSource.tableAlreadyAdded'));
+    return;
+  }
+
+  const currentMain = mainTable.value;
+  tables.value.push({
+    ...config,
+    id: generateId(),
+    type: 'sub',
+    fields,
+    foreignKey: config.foreignKey || `${currentMain?.tableName || ''}_id`,
+    relatedField: config.relatedField || getMainPkFieldName(),
+    relationType: config.relationType || 'one-to-many',
+    pkStrategy: config.pkStrategy || defaultPkStrategy(fields),
+  });
+  ElMessage.success(
+    $t('form-manager.dataSource.addSubSuccess', { name: config.tableName }),
+  );
+}
+
+function mapAITableToTableConfig(table: AIFormTableConfig): TableConfig {
+  const fields = table.fields.map((f) => ({
+    name: f.name,
+    type: f.type,
+    comment: f.comment,
+    nullable: f.nullable,
+    isPrimaryKey: f.isPrimaryKey,
+    maxLength: f.maxLength,
+    precision: f.precision,
+    scale: f.scale,
+    uniqueCheck: f.uniqueCheck,
+  }));
+  return {
+    id: table.id,
+    type: table.type,
+    tableName: table.tableName,
+    alias: table.alias,
+    foreignKey: table.foreignKey,
+    relatedField: table.relatedField || getMainPkFieldName(),
+    relationType: table.relationType || 'one-to-many',
+    fields,
+    pkStrategy: defaultPkStrategy(fields),
+    meta: table.meta,
+  };
+}
+
+async function handleAITablesCreated(aiTables: AIFormTableConfig[]) {
+  if (!props.workflowMode) {
+    await refreshTree();
+  }
+
+  const configs = aiTables.map(mapAITableToTableConfig);
+  const pendingConfigs = configs.filter(
+    (config) => !tables.value.some((t) => t.tableName === config.tableName),
+  );
+
+  if (!pendingConfigs.length) {
+    return;
+  }
+
+  if (!mainTable.value) {
+    const mainConfig =
+      pendingConfigs.find((config) => config.type === 'main') || pendingConfigs[0];
+    if (!mainConfig) {
+      return;
+    }
+
+    try {
+      await ElMessageBox.confirm(
+        $t('form-manager.ai.addAsMainTableConfirm', {
+          name: mainConfig.alias || mainConfig.tableName,
+        }),
+        $t('common.tips'),
+        { type: 'info' },
+      );
+      await addTableConfigFromAI(mainConfig, 'main');
+    } catch {
+      return;
+    }
+  }
+
+  const remainingConfigs = pendingConfigs.filter(
+    (config) => !tables.value.some((t) => t.tableName === config.tableName),
+  );
+
+  if (!mainTable.value || !remainingConfigs.length) {
+    return;
+  }
+
+  for (const config of remainingConfigs) {
+    try {
+      await ElMessageBox.confirm(
+        $t('form-manager.ai.addAsSubTableConfirm', {
+          name: config.alias || config.tableName,
+        }),
+        $t('common.tips'),
+        { type: 'info' },
+      );
+      await addTableConfigFromAI(config, 'sub');
+    } catch {
+      // 用户跳过当前表
+    }
+  }
+}
 </script>
 
 <template>
-  <div class="flex h-full w-full min-w-0 gap-3">
-    <!-- 左侧：数据库树形结构（工作流模式下隐藏） -->
-    <div
-      v-if="!workflowMode"
-      class="border-border bg-card flex h-full w-[300px] shrink-0 flex-col rounded-lg border"
-    >
+  <div class="data-source-config h-full w-full min-w-0">
+    <ElSplitter class="data-source-splitter h-full">
+      <!-- 左侧：数据库树形结构（工作流模式下隐藏） -->
+      <ElSplitterPanel
+        v-if="!workflowMode"
+        :size="280"
+        :min="220"
+        :max="520"
+        class="min-h-0"
+      >
+        <div
+          class="bg-card mr-1.5 flex h-full min-h-0 flex-col rounded-lg"
+        >
       <div
         class="border-border flex items-center justify-between border-b px-4 py-3"
       >
@@ -1531,9 +1876,19 @@ onMounted(async () => {
             $t('form-manager.dataSource.database')
           }}</span>
         </div>
-        <ElTooltip :content="$t('form-manager.dataSource.refresh')">
-          <ElButton :icon="RefreshCw" link @click="refreshTree" />
-        </ElTooltip>
+        <div class="flex items-center gap-1">
+          <ElTooltip :content="$t('form-manager.ai.openPanel')">
+            <ElButton link @click="aiPanelVisible = true">
+              <span class="flex items-center gap-1">
+                <span class="text-xs font-medium">AI</span>
+                <Sparkles class="size-4" />
+              </span>
+            </ElButton>
+          </ElTooltip>
+          <ElTooltip :content="$t('form-manager.dataSource.refresh')">
+            <ElButton :icon="RefreshCw" link @click="refreshTree" />
+          </ElTooltip>
+        </div>
       </div>
 
       <!-- 树形结构 -->
@@ -1572,6 +1927,14 @@ onMounted(async () => {
                   :is-system="data.meta?.isSystem"
                   :db-name="data.meta?.dbName"
                 />
+                <ElTag
+                  v-if="data.meta?.isView"
+                  size="small"
+                  type="warning"
+                  effect="plain"
+                >
+                  {{ $t('form-manager.dataSource.viewTag') }}
+                </ElTag>
               </div>
               <!-- 表节点显示操作按钮 -->
               <div
@@ -1592,7 +1955,7 @@ onMounted(async () => {
                   </ElButton>
                 </ElTooltip>
                 <ElTooltip
-                  v-else-if="!isTableAdded(data.meta?.table)"
+                  v-else-if="!data.meta?.isView && !isTableAdded(data.meta?.table)"
                   :content="$t('form-manager.dataSource.addSubTable')"
                 >
                   <ElButton link size="small" @click.stop="addSubTable(data)">
@@ -1657,12 +2020,15 @@ onMounted(async () => {
           </div>
         </ElScrollbar>
       </div>
-    </div>
+        </div>
+      </ElSplitterPanel>
 
-    <!-- 右侧：已配置的表 -->
-    <div
-      class="border-border bg-card flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border"
-    >
+      <!-- 右侧：已配置的表 -->
+      <ElSplitterPanel :min="360" class="min-h-0 min-w-0">
+        <div
+          class="bg-card flex h-full min-h-0 min-w-0 flex-col rounded-lg"
+          :class="{ 'ml-1.5': !workflowMode }"
+        >
       <div class="border-border flex items-center gap-2 border-b px-4 py-3">
         <ElIcon><Link2 /></ElIcon>
         <span class="font-medium">{{
@@ -1703,6 +2069,13 @@ onMounted(async () => {
                 {{ $t('form-manager.dataSource.mainTable') }}
               </ElTag>
               <span class="text-sm font-medium">{{ mainTable.tableName }}</span>
+              <ElTag
+                v-if="mainTable.objectType === 'view'"
+                type="warning"
+                size="small"
+              >
+                {{ $t('form-manager.dataSource.viewReadonlyTag') }}
+              </ElTag>
               <span
                 v-if="mainTable.meta?.dbName || mainTable.meta?.database"
                 class="text-muted-foreground text-xs"
@@ -1713,7 +2086,11 @@ onMounted(async () => {
                 }})
               </span>
               <ElButton
-                v-if="!workflowMode && mainTable.meta?.dbName"
+                v-if="
+                  !workflowMode &&
+                  mainTable.meta?.dbName &&
+                  mainTable.objectType !== 'view'
+                "
                 type="primary"
                 link
                 size="small"
@@ -1724,6 +2101,15 @@ onMounted(async () => {
                 {{ $t('form-manager.dataSource.designTable') }}
               </ElButton>
             </div>
+
+            <ElAlert
+              v-if="mainTable.objectType === 'view'"
+              type="warning"
+              :closable="false"
+              show-icon
+              class="mb-3"
+              :title="$t('form-manager.dataSource.viewReadonlyHint')"
+            />
 
             <div class="border-primary/30 bg-primary/5 rounded-lg border p-4">
               <div class="mb-4 grid grid-cols-3 gap-4">
@@ -1767,7 +2153,38 @@ onMounted(async () => {
                     "
                   />
                 </div>
+                <div>
+                  <label class="text-muted-foreground mb-1.5 block text-xs">{{
+                    $t('form-manager.dataSource.pkStrategy')
+                  }}</label>
+                  <ElSelect
+                    :model-value="
+                      mainTable.pkStrategy ||
+                      defaultPkStrategy(mainTable.fields)
+                    "
+                    size="small"
+                    class="w-full"
+                    @update:model-value="
+                      (v: PkStrategy) => {
+                        mainTable.pkStrategy = v;
+                      }
+                    "
+                  >
+                    <ElOption
+                      v-for="opt in PK_STRATEGY_OPTIONS"
+                      :key="opt.value"
+                      :label="$t(opt.labelKey)"
+                      :value="opt.value"
+                    />
+                  </ElSelect>
+                </div>
               </div>
+              <p
+                v-if="resolvePkFieldName(mainTable.fields) !== 'id'"
+                class="text-muted-foreground mb-3 text-xs"
+              >
+                {{ $t('form-manager.dataSource.pkExternalTip') }}
+              </p>
 
               <!-- 主表字段列表 -->
               <div>
@@ -1931,16 +2348,16 @@ onMounted(async () => {
                         <!-- 主键 -->
                         <td class="px-2 py-1 text-center">
                           <ElCheckbox
-                            v-if="workflowMode"
-                            v-model="field.isPrimaryKey"
+                            :model-value="field.isPrimaryKey"
+                            @change="
+                              (v: boolean | string | number) =>
+                                handlePrimaryKeyChange(
+                                  mainTable,
+                                  field,
+                                  Boolean(v),
+                                )
+                            "
                           />
-                          <ElTag
-                            v-else-if="field.isPrimaryKey"
-                            size="small"
-                            type="warning"
-                          >
-                            PK
-                          </ElTag>
                         </td>
                         <!-- 唯一性检查 -->
                         <td class="px-2 py-1 text-center">
@@ -2112,6 +2529,31 @@ onMounted(async () => {
                       />
                     </ElSelect>
                   </div>
+                  <div>
+                    <label class="text-muted-foreground mb-1.5 block text-xs">{{
+                      $t('form-manager.dataSource.pkStrategy')
+                    }}</label>
+                    <ElSelect
+                      :model-value="
+                        subTable.pkStrategy ||
+                        defaultPkStrategy(subTable.fields)
+                      "
+                      size="small"
+                      class="w-full"
+                      @update:model-value="
+                        (v: PkStrategy) => {
+                          subTable.pkStrategy = v;
+                        }
+                      "
+                    >
+                      <ElOption
+                        v-for="opt in PK_STRATEGY_OPTIONS"
+                        :key="opt.value"
+                        :label="$t(opt.labelKey)"
+                        :value="opt.value"
+                      />
+                    </ElSelect>
+                  </div>
                 </div>
 
                 <!-- 从表字段列表（可折叠） -->
@@ -2140,6 +2582,9 @@ onMounted(async () => {
                           <th class="px-3 py-2 text-left font-medium">
                             {{ $t('form-manager.dataSource.fieldComment') }}
                           </th>
+                          <th class="w-14 px-3 py-2 text-center font-medium">
+                            {{ $t('form-manager.dataSource.isPrimaryKey') }}
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2148,11 +2593,24 @@ onMounted(async () => {
                           :key="field.name"
                           class="border-border/50 border-t"
                         >
-                          <td class="px-3 py-2 font-mono">{{ field.name }}</td>
-                          <td class="text-muted-foreground px-3 py-2">
+                          <td class="px-3 py-1.5 font-mono">{{ field.name }}</td>
+                          <td class="text-muted-foreground px-3 py-1.5">
                             {{ field.type }}
                           </td>
-                          <td class="px-3 py-2">{{ field.comment }}</td>
+                          <td class="px-3 py-1.5">{{ field.comment }}</td>
+                          <td class="px-3 py-1.5 text-center">
+                            <ElCheckbox
+                              :model-value="field.isPrimaryKey"
+                              @change="
+                                (v: boolean | string | number) =>
+                                  handlePrimaryKeyChange(
+                                    subTable,
+                                    field,
+                                    Boolean(v),
+                                  )
+                              "
+                            />
+                          </td>
                         </tr>
                       </tbody>
                     </table>
@@ -2179,7 +2637,9 @@ onMounted(async () => {
           </div>
         </div>
       </ElScrollbar>
-    </div>
+        </div>
+      </ElSplitterPanel>
+    </ElSplitter>
 
     <!-- 右键菜单 -->
     <Teleport to="body">
@@ -2235,6 +2695,11 @@ onMounted(async () => {
       :db-type="tableEditorData.dbType"
       @success="handleTableEditorSuccess"
     />
+
+    <FormAISchemaPanel
+      v-model="aiPanelVisible"
+      @created="handleAITablesCreated"
+    />
   </div>
 </template>
 
@@ -2276,5 +2741,19 @@ onMounted(async () => {
 /* 悬停效果 */
 :deep(.el-tree-node__content:hover) {
   background-color: var(--el-fill-color-light);
+}
+
+.data-source-splitter :deep(.el-splitter__pane) {
+  height: 100%;
+}
+
+.data-source-splitter :deep(.el-splitter-bar__dragger)::before,
+.data-source-splitter :deep(.el-splitter-bar__dragger)::after {
+  background-color: transparent !important;
+}
+
+.data-source-splitter :deep(.el-splitter-bar__collapse-icon) {
+  background: transparent !important;
+  opacity: 0 !important;
 }
 </style>

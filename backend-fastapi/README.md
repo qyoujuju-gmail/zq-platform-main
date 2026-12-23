@@ -1,6 +1,6 @@
 # ZQ Platform - FastAPI Backend
 
-基于 FastAPI 的现代化异步后端服务，使用 SQLAlchemy 异步 ORM + Alembic 数据库迁移 + PostgreSQL。
+基于 FastAPI 的现代化异步后端服务，使用 SQLAlchemy 异步 ORM + Alembic 数据库迁移。平台主库支持 PostgreSQL、MySQL、SQL Server、**达梦 DM8**（见 [docs/dameng-setup.md](docs/dameng-setup.md)）。
 
 ## 技术栈
 
@@ -150,6 +150,176 @@ alembic downgrade -1
 # 回滚到指定版本
 alembic downgrade <revision_id>
 ```
+
+### 跨方言迁移规范（必读）
+
+平台主库同时支持 **PostgreSQL / MySQL / SQL Server / 达梦 DM8**。Alembic 自动生成的迁移脚本往往带有 PostgreSQL 方言（如 `now()`、`false`、`::text`），在 SQL Server 上会直接失败。
+
+**新增或修改 `alembic/versions/*.py` 时，必须使用 `app.db_dialect` 中的跨方言 helper，禁止硬编码方言专用语法。**
+
+#### 为什么要这样做
+
+| 错误写法（PostgreSQL 方言） | SQL Server 报错 / 行为 | 正确 helper |
+| --- | --- | --- |
+| `server_default=sa.text('now()')` | `'now' is not a recognized built-in function` | `server_default_now()` |
+| `server_default=sa.text('false')` / `'true'` | 布尔默认值不兼容 | `server_default_bool(False)` / `server_default_bool(True)` |
+| `UPDATE t SET col = false` | `Invalid column name 'false'` | `sql_bool_literal(False)` |
+| `COALESCE(col, now())` | `now()` 不存在 | `sql_now_expr()` |
+| `json_col::text = '{}'` | `::` 类型转换语法不支持 | `sql_json_text_cast('json_col')` |
+| `op.alter_column(..., comment='...')` | `ColumnComment` 无法编译 | 去掉 `comment`，或仅在 PG 环境单独处理 |
+| `sa.String()` / `sa.Text()` 建表 | 中文存为 `?`（列类型为 `VARCHAR`） | SQL Server 启动时自动 `patch_mssql_unicode_compiler()`；已有库跑 `x4y5z6a7b8c9` 迁移 |
+
+达梦环境通常走 `scripts/bootstrap_dameng_schema.py` + `alembic stamp`，不直接跑全量迁移；但新增 migration 仍应使用相同 helper，保证多库一致性。详见 [docs/dameng-setup.md](docs/dameng-setup.md)。
+
+#### SQL Server 中文乱码（`???`）
+
+原因有两层，需**同时**处理：
+
+1. **列类型**：Alembic 初始表为 `VARCHAR` → 迁移 `x4y5z6a7b8c9` 改为 `NVARCHAR`
+2. **ORM 绑定**：pyodbc 默认用窄字符 `SQL_VARCHAR` 传参 → `patch_mssql_unicode_compiler()` 改为 `SQL_WVARCHAR`
+
+处理步骤：
+
+1. 部署最新代码（含 `app/database.py` 启动补丁）
+2. **重启 backend**（补丁在进程启动时加载，热重载可能未生效）
+3. 执行迁移：`alembic upgrade head`
+4. **重新导入数据**（已是 `?` 的旧数据无法恢复）：
+
+```bash
+python scripts/loaddata.py db_init.json --fresh
+```
+
+`--fresh` 会先清空业务表再导入。验证：重启后新保存的中文应正常；若仍乱码，确认 Docker 内代码已更新且服务已重启。
+
+#### 可用 helper 一览
+
+所有函数定义在 `app/db_dialect.py`：
+
+| 函数 | 用途 | 返回值示例 |
+| --- | --- | --- |
+| `server_default_now()` | 列 `server_default`（创建时间等） | `CURRENT_TIMESTAMP`（PG/MySQL/MSSQL 通用） |
+| `server_default_bool(value)` | 列 `server_default`（布尔列） | MSSQL: `0`/`1`；其他: `false`/`true` |
+| `sql_bool_literal(value)` | `op.execute()` 原始 SQL 中的布尔字面量 | MSSQL: `0`/`1`；其他: `false`/`true` |
+| `sql_now_expr()` | 原始 SQL 中的当前时间表达式 | MSSQL: `GETDATE()`；其他: `now()` |
+| `sql_json_text_cast(column)` | 原始 SQL 中将 JSON 列转文本比较 | MSSQL: `CAST(col AS NVARCHAR(MAX))`；PG: `col::text` |
+| `is_sqlserver()` | 判断当前平台库是否为 SQL Server | `True` / `False` |
+| `is_dameng()` | 判断当前平台库是否为达梦 | `True` / `False` |
+
+#### 正确示例
+
+**1. 新建表 — 时间戳与布尔默认值**
+
+```python
+from alembic import op
+import sqlalchemy as sa
+from app.db_dialect import server_default_now, server_default_bool
+
+def upgrade() -> None:
+    op.create_table(
+        'example',
+        sa.Column('id', sa.String(21), primary_key=True),
+        sa.Column('enabled', sa.Boolean(), server_default=server_default_bool(True)),
+        sa.Column('sys_create_datetime', sa.DateTime(), server_default=server_default_now()),
+        sa.Column('sys_update_datetime', sa.DateTime(), server_default=server_default_now()),
+    )
+```
+
+**2. 数据回填 — `op.execute()` 中的布尔与时间**
+
+```python
+from app.db_dialect import sql_bool_literal
+
+def upgrade() -> None:
+    op.add_column('example', sa.Column('enabled', sa.Boolean(), nullable=True))
+    op.execute(
+        f"UPDATE example SET enabled = {sql_bool_literal(True)} WHERE enabled IS NULL"
+    )
+```
+
+**3. 原始 SQL 中的 JSON 比较**
+
+```python
+from app.db_dialect import sql_bool_literal, sql_json_text_cast
+
+def upgrade() -> None:
+    false_lit = sql_bool_literal(False)
+    json_text = sql_json_text_cast('config')
+    op.execute(f"""
+        SELECT id FROM example
+        WHERE is_deleted = {false_lit}
+          AND ({json_text} IS NULL OR {json_text} = '{{}}')
+    """)
+```
+
+**4. 复杂回填 — 按方言分支（仅当 PG/MSSQL 差异过大时）**
+
+```python
+from app.db_dialect import is_sqlserver, sql_bool_literal, sql_now_expr
+
+def upgrade() -> None:
+    false_lit = sql_bool_literal(False)
+    now_expr = sql_now_expr()
+    if is_sqlserver():
+        id_expr = (
+            "LEFT(LOWER(CONVERT(VARCHAR(32), HASHBYTES('MD5', "
+            "CAST(NEWID() AS VARCHAR(36)) + t.id), 2)), 21)"
+        )
+    else:
+        id_expr = "substr(md5(random()::text || t.id), 1, 21)"
+
+    op.execute(f"""
+        INSERT INTO target (id, is_deleted, created_at)
+        SELECT {id_expr}, {false_lit}, COALESCE(t.created_at, {now_expr})
+        FROM source t
+        WHERE t.is_deleted = {false_lit}
+    """)
+```
+
+**5. `alter_column` — 不要带 `comment`**
+
+```python
+# ✅ 跨方言安全
+op.alter_column(
+    'core_data_source',
+    'api_body_type',
+    existing_type=sa.String(20),
+    type_=sa.String(50),
+    existing_nullable=True,
+)
+
+# ❌ SQL Server 会报 ColumnComment 编译错误
+# op.alter_column(..., comment='请求体类型')
+```
+
+#### 禁止写法（autogenerate 后必须手工检查）
+
+```python
+# ❌ 时间戳
+server_default=sa.text('now()')
+
+# ❌ 布尔 server_default
+server_default=sa.text('false')
+server_default='true'
+
+# ❌ 原始 SQL 布尔
+op.execute("UPDATE t SET enabled = false WHERE enabled IS NULL")
+
+# ❌ PostgreSQL 类型转换
+op.execute("SELECT * FROM t WHERE config::text = '{}'")
+
+# ❌ PostgreSQL 随机 ID
+op.execute("SELECT substr(md5(random()::text || id), 1, 21) FROM t")
+```
+
+#### autogenerate 后的检查清单
+
+生成迁移后，在提交前逐项确认：
+
+1. 搜索 `now()` — 全部替换为 `server_default_now()` 或 `sql_now_expr()`
+2. 搜索 `false` / `true`（在 SQL 字符串或 `server_default` 中）— 替换为对应 helper
+3. 搜索 `::text`、`::json`、`random()` — 评估是否需方言分支
+4. 搜索 `alter_column` + `comment=` — 在 SQL Server 下移除 `comment`
+5. 本地用目标数据库跑一次 `alembic upgrade head` 验证（至少测 PG 与 SQL Server 之一）
 
 ### 数据导入导出
 
@@ -385,6 +555,34 @@ class ExampleService(CacheService[Example, ExampleCreate, ExampleUpdate]):
     cache_prefix = "example"
     cache_ttl = 3600  # 1小时
 ```
+
+### MCP（Model Context Protocol）
+
+平台同时支持 **MCP Server**（对外暴露平台能力）与 **MCP Client**（消费外部 MCP 并供给智能体）。
+
+#### MCP Server（Cursor 接入）
+
+- 协议端点：`POST /api/ai/mcp`（Streamable HTTP，需 Bearer Token）
+- 管理 API：`/api/ai/mcp-admin/*`（开关、工具白名单、审计日志）
+- 平台工具：`zq_*`（发现应用/表单、读写数据、知识库检索、设计预览/落库）
+- 风险门禁：`enabled` / `allow_write` / `allow_design` / `allow_schema_write`
+
+#### MCP Client（外部服务 + 智能体）
+
+- 配置表：`ai_mcp_server`（系统配置 → MCP 接入 → 外部 MCP 服务）
+- 测试连接：`POST /api/ai/mcp-admin/servers/{id}/test`
+- 工具预览：`GET /api/ai/mcp-admin/servers/{id}/tools`
+- 远端工具命名（LLM function 名）：`mcp_{server_code}_{tool_name}`（仅 `[a-zA-Z0-9_]`，最长 64；内部用 alias 映射回真实远端工具名）
+- 智能体绑定：`ai_agent.mcp_server_ids` + `tool_config`
+  - `enable_platform_tools`：可选启用平台只读工具（默认关）
+  - `platform_allow_write`：可选开放平台写入（默认关，且受 MCP Server 写入门禁双控）
+- Agent 自主模式在绑定工具后走多轮 Function Calling；无工具时行为与原先一致
+
+#### 审计
+
+调用写入 `ai_mcp_call_log`，字段含 `source`（`platform` / `remote` / `agent`）、`server_code`、`agent_id`。
+
+依赖：`mcp>=1.9.0,<2`（官方 SDK）。SDK 不可用时 Client 会回退到 JSON-RPC HTTP。
 
 ## 环境配置
 

@@ -21,6 +21,11 @@ from core.dict_item.schema import (
     DictItemSearchRequest
 )
 from core.dict_item.service import DictItemService
+from core.dict_item.excel_import_export import (
+    export_dict_items_to_excel,
+    get_import_template as get_dict_item_import_template,
+    import_dict_items_from_excel,
+)
 
 router = APIRouter(prefix="/dict_item", tags=["字典项管理"])
 
@@ -154,39 +159,72 @@ async def get_dict_items_by_dict_code(dict_code: str, db: AsyncSession = Depends
 
 
 @router.get("/export/excel", summary="导出字典项Excel")
-async def export_dict_item_excel(db: AsyncSession = Depends(get_db)):
-    """导出字典项到Excel"""
-    output = await DictItemService.export_to_excel(db)
+async def export_dict_item_excel(
+    dict_id: str = Query(..., alias="dictId", description="字典ID"),
+    db: AsyncSession = Depends(get_db),
+):
+    """导出指定字典的字典项到 Excel"""
+    try:
+        output = await export_dict_items_to_excel(db, dict_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    from core.dict.service import DictService
+    dict_obj = await DictService.get_by_id(db, dict_id)
+    filename = f"dict_items_{dict_obj.code if dict_obj else dict_id}.xlsx"
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": "attachment; filename=dict_item_export.xlsx"}
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
 
 
 @router.get("/import/template", summary="下载字典项导入模板")
 async def download_dict_item_template():
     """下载字典项导入模板"""
-    output = DictItemService.get_import_template()
+    output = get_dict_item_import_template()
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": "attachment; filename=dict_item_template.xlsx"}
+        headers={"Content-Disposition": "attachment; filename=dict_item_template.xlsx"},
     )
 
 
 @router.post("/import/excel", response_model=ResponseModel, summary="导入字典项Excel")
 async def import_dict_item_excel(
     file: UploadFile = File(..., description="Excel文件(.xlsx)"),
-    db: AsyncSession = Depends(get_db)
+    dict_id: str = Query(..., alias="dictId", description="字典ID"),
+    conflict_mode: str = Query(
+        default="append",
+        alias="conflictMode",
+        description="冲突处理：append 追加并跳过重复值，overwrite 覆盖全部字典项",
+    ),
+    db: AsyncSession = Depends(get_db),
 ):
-    """从Excel导入字典项"""
+    """向指定字典导入字典项"""
     if not file.filename.endswith(".xlsx"):
         raise HTTPException(status_code=400, detail="只支持.xlsx格式")
-    
+
+    if conflict_mode not in ("append", "overwrite"):
+        raise HTTPException(status_code=400, detail="conflictMode 仅支持 append 或 overwrite")
+
     content = await file.read()
-    success, fail = await DictItemService.import_from_excel(db, content)
-    return ResponseModel(message=f"成功{success}条，失败{fail}条", data={"success": success, "fail": fail})
+    try:
+        stats = await import_dict_items_from_excel(
+            db,
+            dict_id,
+            content,
+            conflict_mode=conflict_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return ResponseModel(
+        message=(
+            f"成功{stats['success']}条，跳过{stats['skip']}条，失败{stats['fail']}条"
+        ),
+        data=stats,
+    )
 
 
 @router.get("/{item_id}", response_model=DictItemResponse, summary="获取字典项详情")
@@ -217,7 +255,7 @@ async def update_dict_item(item_id: str, data: DictItemUpdate, db: AsyncSession 
 @router.delete("/{item_id}", response_model=ResponseModel, summary="删除字典项")
 async def delete_dict_item(
     item_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除字典项"""

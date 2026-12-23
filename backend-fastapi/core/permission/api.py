@@ -92,7 +92,7 @@ async def check_permission_unique(
 @router.post("/batch/delete", response_model=PermissionBatchDeleteOut, summary="批量删除权限")
 async def batch_delete_permissions(
     data: PermissionBatchDeleteIn,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """批量删除权限"""
@@ -136,10 +136,13 @@ async def search_permission(
 @router.get("/by/menu/{menu_id}", response_model=List[PermissionResponse], summary="根据菜单ID获取权限")
 async def get_permissions_by_menu(
     menu_id: str,
+    active_only: bool = Query(default=True, description="是否只返回启用的权限"),
     db: AsyncSession = Depends(get_db)
 ):
     """根据菜单ID获取该菜单下的所有权限"""
-    permissions = await PermissionService.get_by_menu(db, menu_id)
+    permissions = await PermissionService.get_by_menu(
+        db, menu_id, active_only=active_only
+    )
     return [await _build_permission_response(db, p) for p in permissions]
 
 
@@ -212,7 +215,7 @@ async def patch_permission(permission_id: str, data: PermissionUpdate, db: Async
 @router.delete("/{permission_id}", response_model=ResponseModel, summary="删除权限")
 async def delete_permission(
     permission_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除权限"""
@@ -255,7 +258,10 @@ async def batch_create_permissions_from_routes(
     
     # 验证菜单是否存在
     result = await db.execute(
-        select(Menu).where(Menu.id == data.menu_id)
+        select(Menu).where(
+            Menu.id == data.menu_id,
+            Menu.is_deleted == False,  # noqa: E712
+        )
     )
     menu = result.scalar_one_or_none()
     if not menu:
@@ -272,6 +278,10 @@ async def batch_create_permissions_from_routes(
     created, skipped, failed, errors = await PermissionService.batch_create_from_routes(
         db, data.menu_id, routes_dict
     )
+
+    if created > 0:
+        from utils.permission import clear_permission_cache
+        await clear_permission_cache()
     
     return PermissionBatchCreateFromRoutesOut(
         created=created,

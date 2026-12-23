@@ -1,49 +1,30 @@
 import type { DataSourceConfig } from '../store/formDesignStore';
+import type { DefaultFilterContext } from '#/views/online-dev/form-render/utils/default-filter-helpers';
 
 import { requestClient } from '#/api/request';
 import {
   areDataSourceFieldDepsReady,
-  areFormDataFilterDepsReady,
-  buildFormDataFilterParams,
+  areFormDataSourceFilterDepsReady,
+  buildFormDataSourceFilterParams,
+  getFormDataSourceFilterDepSignature,
+  hasFormDataSourceFilters,
 } from '#/utils/form-data-filters';
-
-/**
- * 按 `value` 对**同一级**选项去重，保留首次出现的顺序与原对象。
- *
- * 为什么按 value 而不是 label：Element Plus 是按 value 匹配选中项的，相同 value 在语义上
- * 就是同一个选项；而「显示名相同、value 不同」是两个不同的选项，不能合并。
- *
- * ⚠️ 只能对**同级数组**调用。树形 / 级联的同一个 value 可能合法地出现在不同父节点下，
- * 不能把整棵树拉平去重 —— 在递归内部或每层构建处调用即可。
- */
-export function dedupeOptionsByValue<T extends { value: any }>(
-  options: T[],
-): T[] {
-  if (!options?.length) return options ?? [];
-
-  const seen = new Set<any>();
-  const result: T[] = [];
-  for (const option of options) {
-    if (seen.has(option.value)) continue;
-    seen.add(option.value);
-    result.push(option);
-  }
-  return result;
-}
+import {
+  formatFormDataRecordLabel,
+  hasFormDataLabelFields,
+} from './displayLabelFields';
 
 function transformOptions(data: any[], config: DataSourceConfig): any[] {
   const labelField = config.labelField || 'label';
   const valueField = config.valueField || 'value';
   const descField = config.descField || '';
 
-  return dedupeOptionsByValue(
-    (data || []).map((item) => ({
-      label: item[labelField] ?? '',
-      value: item[valueField] ?? '',
-      desc: descField ? (item[descField] ?? '') : '',
-      _raw: item,
-    })),
-  );
+  return (data || []).map((item) => ({
+    label: item[labelField] ?? '',
+    value: item[valueField] ?? '',
+    desc: descField ? (item[descField] ?? '') : '',
+    _raw: item,
+  }));
 }
 
 function buildDataSourceParams(
@@ -94,6 +75,7 @@ export async function loadSelectColumnOptions(
     type?: string;
   },
   dataModel: Record<string, any>,
+  filterContext: DefaultFilterContext = {},
 ): Promise<any[]> {
   const ds = col.dataSource;
   if (!ds || ds.type === 'static') {
@@ -114,10 +96,15 @@ export async function loadSelectColumnOptions(
     }));
   }
 
-  if (ds.type === 'formData' && ds.formCode && ds.formLabelField && ds.formValueField) {
+  if (
+    ds.type === 'formData' &&
+    ds.formCode &&
+    hasFormDataLabelFields(ds) &&
+    ds.formValueField
+  ) {
     if (
-      ds.formFilters?.length &&
-      !areFormDataFilterDepsReady(ds.formFilters, dataModel)
+      hasFormDataSourceFilters(ds) &&
+      !areFormDataSourceFilterDepsReady(ds, dataModel)
     ) {
       return [];
     }
@@ -125,26 +112,24 @@ export async function loadSelectColumnOptions(
     const params: Record<string, any> = {
       page: 1,
       pageSize,
-      ...buildFormDataFilterParams(ds.formFilters || [], dataModel),
+      ...buildFormDataSourceFilterParams(ds, dataModel, filterContext),
     };
     const response = await requestClient.get(
       `/api/online_dev/form-data/${ds.formCode}/list`,
       { params },
     );
     const items = response?.items || [];
-    return dedupeOptionsByValue(
-      items
-        .map((item: any) => ({
-          label: item[ds.formLabelField!] ?? '',
-          value: item[ds.formValueField!] ?? '',
-          desc: ds.formDescField ? (item[ds.formDescField] ?? '') : '',
-          _raw: item,
-        }))
-        .filter(
-          (opt: any) =>
-            opt.value !== '' && opt.value !== null && opt.value !== undefined,
-        ),
-    );
+    return items
+      .map((item: any) => ({
+        label: formatFormDataRecordLabel(item, ds, ''),
+        value: item[ds.formValueField!] ?? '',
+        desc: ds.formDescField ? (item[ds.formDescField] ?? '') : '',
+        _raw: item,
+      }))
+      .filter(
+        (opt: any) =>
+          opt.value !== '' && opt.value !== null && opt.value !== undefined,
+      );
   }
 
   if (ds.type === 'dataSource' && ds.dataSourceCode) {
@@ -188,10 +173,8 @@ export function getSelectColumnOptionsDepSignature(
   const ds = col.dataSource;
   if (!ds) return 'static';
 
-  if (ds.type === 'formData' && ds.formFilters?.length) {
-    return ds.formFilters
-      .map((f) => `${f.sourceField}:${dataModel[f.sourceField] ?? ''}`)
-      .join('|');
+  if (ds.type === 'formData' && hasFormDataSourceFilters(ds)) {
+    return getFormDataSourceFilterDepSignature(ds, dataModel);
   }
 
   if (ds.type === 'dataSource' && ds.dataSourceParams?.length) {

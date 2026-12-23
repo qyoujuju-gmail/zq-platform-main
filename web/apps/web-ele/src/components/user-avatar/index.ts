@@ -1,5 +1,2 @@
-import { defineAsyncComponent } from 'vue';
-
-export const UserAvatar = defineAsyncComponent(() =>
-  import('./index.vue').then((module) => module.default),
-);
+export { default as UserAvatar } from './index.vue';
+export { default } from './index.vue';

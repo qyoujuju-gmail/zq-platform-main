@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { PageMetaListItem } from '#/api/online-dev/page-manager';
 
 import { onMounted, reactive, ref } from 'vue';
@@ -22,6 +23,8 @@ import {
 } from '@vben/icons';
 import { $t } from '@vben/locales';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import {
   ElButton,
   ElCard,
@@ -34,7 +37,9 @@ import {
   ElInput,
   ElMessage,
   ElMessageBox,
+  ElOption,
   ElPagination,
+  ElSelect,
   ElTag,
   ElTooltip,
 } from 'element-plus';
@@ -44,19 +49,28 @@ import {
   createPageApi,
   deletePageApi,
   exportPageConfigApi,
+  getPageDetailApi,
   getPageListApi,
   unpublishPageApi,
   updatePageApi,
 } from '#/api/online-dev/page-manager';
 import {
+  getPageEditorPath,
+  PAGE_TYPE_CUSTOM,
+  PAGE_TYPE_DASHBOARD,
+} from '#/components/custom-page-design/types';
+import {
+  openPagePreviewWindow,
+  publishCustomPagePreview,
+} from '#/components/custom-page-design/customPagePreviewSync';
+import {
   getPreferencesConfigApi,
   updatePreferencesConfigApi,
 } from '#/api/core/ui-config';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 import ImportDialog from './modules/import-dialog.vue';
-import PreviewDialog from './modules/preview-dialog.vue';
 import PublishDialog from './modules/publish-dialog.vue';
 
 defineOptions({ name: 'PageManager' });
@@ -86,8 +100,6 @@ const formLoading = ref(false);
 const formRef = ref();
 const showPublishDialog = ref(false);
 const publishingPage = ref<null | PageMetaListItem>(null);
-const showPreviewDialog = ref(false);
-const previewingPageId = ref<null | string>(null);
 const showSetHomeDialog = ref(false);
 const setHomePage = ref<null | PageMetaListItem>(null);
 const setHomeLoading = ref(false);
@@ -98,6 +110,7 @@ const basicForm = reactive({
   id: '',
   name: '',
   code: '',
+  page_type: PAGE_TYPE_DASHBOARD,
   category: '',
   sort: 0,
   description: '',
@@ -147,6 +160,7 @@ function handleCreate() {
   basicForm.id = '';
   basicForm.name = '';
   basicForm.code = '';
+  basicForm.page_type = PAGE_TYPE_DASHBOARD;
   basicForm.category = '';
   basicForm.sort = 0;
   basicForm.description = '';
@@ -160,6 +174,7 @@ function handleEditInfo(item: PageMetaListItem) {
   basicForm.id = item.id;
   basicForm.name = item.name;
   basicForm.code = item.code;
+  basicForm.page_type = item.page_type || PAGE_TYPE_DASHBOARD;
   basicForm.category = item.category || '';
   basicForm.sort = item.sort || 0;
   basicForm.description = item.description || '';
@@ -170,9 +185,7 @@ function handleEditInfo(item: PageMetaListItem) {
 // 进入设计页面
 function handleDesign(item: PageMetaListItem) {
   router.push(
-    appContextStore.getContextPath(
-      `/online-dev/page-manager/editor/${item.id}`,
-    ),
+    appContextStore.getContextPath(getPageEditorPath(item.id, item.page_type)),
   );
 }
 
@@ -198,6 +211,7 @@ async function handleConfirm() {
             application_id: appContextStore.currentApp?.id,
             name: basicForm.name,
             code: basicForm.code,
+            page_type: basicForm.page_type,
             category: basicForm.category,
             description: basicForm.description,
             sort: basicForm.sort,
@@ -205,10 +219,9 @@ async function handleConfirm() {
           ElMessage.success($t('page-manager.editor.createSuccess'));
           dialogVisible.value = false;
           fetchList();
-          // 创建后直接跳转设计页面
           router.push(
             appContextStore.getContextPath(
-              `/online-dev/page-manager/editor/${res.id}`,
+              getPageEditorPath(res.id, res.page_type || basicForm.page_type),
             ),
           );
         }
@@ -221,10 +234,24 @@ async function handleConfirm() {
   });
 }
 
-// 预览
-function handlePreview(item: PageMetaListItem) {
-  previewingPageId.value = item.id;
-  showPreviewDialog.value = true;
+// 预览（独立浏览器窗口）
+async function handlePreview(item: PageMetaListItem) {
+  try {
+    const page = await getPageDetailApi(item.id);
+    const sessionId = uuidv4();
+    publishCustomPagePreview(sessionId, {
+      pageType: page.page_type || PAGE_TYPE_DASHBOARD,
+      pageConfig: page.page_config || {},
+      pageCode: page.code,
+      pageName: page.name,
+    });
+    openPagePreviewWindow(
+      appContextStore.getContextPath.bind(appContextStore),
+      sessionId,
+    );
+  } catch (error: any) {
+    ElMessage.error(error?.message || $t('page-manager.editor.loadFailed'));
+  }
 }
 
 // 删除
@@ -398,6 +425,16 @@ function getStatusType(status: string) {
 }
 
 // 获取状态文本
+function getPageTypeText(pageType?: string) {
+  return pageType === PAGE_TYPE_CUSTOM
+    ? $t('page-manager.pageType.custom')
+    : $t('page-manager.pageType.dashboard');
+}
+
+function getPageTypeTagType(pageType?: string) {
+  return pageType === PAGE_TYPE_CUSTOM ? 'warning' : 'primary';
+}
+
 function getStatusText(status: string) {
   return status === 'published'
     ? $t('page-manager.statusMap.published')
@@ -552,6 +589,9 @@ onMounted(() => {
             <!-- 标签 -->
             <div class="mb-4 flex items-center justify-between">
               <div class="flex gap-1">
+                <ElTag size="small" :type="getPageTypeTagType(item.page_type)">
+                  {{ getPageTypeText(item.page_type) }}
+                </ElTag>
                 <ElTag size="small" :type="getStatusType(item.status)">
                   {{ getStatusText(item.status) }}
                 </ElTag>
@@ -644,6 +684,22 @@ onMounted(() => {
             :disabled="isEditMode"
           />
         </ElFormItem>
+        <ElFormItem :label="$t('page-manager.pageType.label')" prop="page_type">
+          <ElSelect
+            v-model="basicForm.page_type"
+            class="w-full"
+            :disabled="isEditMode"
+          >
+            <ElOption
+              :label="$t('page-manager.pageType.dashboard')"
+              :value="PAGE_TYPE_DASHBOARD"
+            />
+            <ElOption
+              :label="$t('page-manager.pageType.custom')"
+              :value="PAGE_TYPE_CUSTOM"
+            />
+          </ElSelect>
+        </ElFormItem>
         <ElFormItem :label="$t('page-manager.category')">
           <ElInput
             v-model="basicForm.category"
@@ -667,9 +723,6 @@ onMounted(() => {
         </ElFormItem>
       </ElForm>
     </ZqDialog>
-
-    <!-- 预览弹窗 -->
-    <PreviewDialog v-model="showPreviewDialog" :page-id="previewingPageId" />
 
     <!-- 发布配置弹窗 -->
     <PublishDialog

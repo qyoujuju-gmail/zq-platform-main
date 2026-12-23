@@ -1,0 +1,353 @@
+--- service.py.before(20261218)
++++ service.py.after(§039+§022)
+@@ -116,6 +116,17 @@
+ logger.info(f"服务器内存: {SERVER_MEMORY_GB}GB, 导入导出行数上限: {MAX_IMPORT_EXPORT_ROWS}")
+ 
+ DEFAULT_LABEL_SEPARATOR = "-"
++
++
++def _import_match_key(data: Dict[str, Any], fields: List[str]) -> Optional[tuple]:
++    """取一行的复合匹配键；任一字段为空/空白 → None（不做 NULL 匹配，与单字段语义一致）
++
++    本地补丁 §022：导入更新/upsert 支持多字段复合键（match_field 逗号分隔，多字段为 AND）。
++    """
++    vals = [data.get(f) for f in fields]
++    if any(v is None or (isinstance(v, str) and v.strip() == "") for v in vals):
++        return None
++    return tuple(str(v) for v in vals)
+ 
+ 
+ def _normalize_label_fields(
+@@ -4005,12 +4016,16 @@
+ 
+                 if id_to_value:
+                     if isinstance(source_value, list):
+-                        vals = [id_to_value.get(str(v), "") for v in source_value if v]
+-                        data[target_field] = ", ".join(str(v) for v in vals if v)
++                        # 目标字段已有值时不覆盖（前端选择器已解析过，可信；后端只在为空时兜底）
++                        if not data.get(target_field):
++                            vals = [id_to_value.get(str(v), "") for v in source_value if v]
++                            data[target_field] = ", ".join(str(v) for v in vals if v)
+                     else:
+-                        resolved = id_to_value.get(str(source_value), "")
+-                        if resolved:
+-                            data[target_field] = resolved
++                        # 目标字段已有值时不覆盖
++                        if not data.get(target_field):
++                            resolved = id_to_value.get(str(source_value), "")
++                            if resolved:
++                                data[target_field] = resolved
+ 
+                 logger.debug(f"填充非虚拟关联字段 {target_field}: source={source_field}, value={data.get(target_field)}")
+ 
+@@ -5864,7 +5879,7 @@
+             mode: 导入模式，"append"（追加）或 "overwrite"（覆盖，先清空表再导入）
+             validate_only: 是否仅验证数据，不执行实际导入
+             data_handling: 数据处理方式 insert_only / update_only / upsert
+-            match_field: 更新模式下用于匹配的字段名
++            match_field: 更新模式下用于匹配的字段名（本地补丁 §022：可为逗号分隔的多个字段，多字段为 AND 匹配）
+             on_progress: 可选的异步回调 (processed, total, stage, success, fail)
+             attachment_package: ZIP 解压后的附件包（可选）
+         
+@@ -5876,6 +5891,9 @@
+         from utils.context import get_current_user_info_from_context
+         from sqlalchemy import text as sa_text
+         
++        # 本地补丁 §022：匹配键 = match_field 逗号分隔字段列表。单值 → 长度 1 → 行为与改前完全一致
++        match_fields: List[str] = [f.strip() for f in (match_field or "").split(",") if f.strip()]
++
+         file_io = BytesIO(file_content)
+         del file_content
+         wb = load_workbook(file_io, read_only=True)
+@@ -6139,44 +6157,59 @@
+         elif data_handling == "insert_only":
+             unique_errors = await self._batch_check_unique_fields(db, all_rows)
+ 
+-        elif data_handling in ("update_only", "upsert") and match_field:
+-            match_label = self._get_field_labels([match_field]).get(match_field, match_field)
+-
++        elif data_handling in ("update_only", "upsert") and match_fields:
++            # 本地补丁 §022：多字段复合键（AND）。match_fields 长度 1 时与改前单字段行为完全一致
++            _mf_labels = self._get_field_labels(match_fields)
++            match_label = " + ".join(_mf_labels.get(f, f) for f in match_fields)
++
++            # ① 匹配键任一字段为空 → 该行判错（不做 NULL 匹配）
+             for row_num, data in all_rows:
+-                val = data.get(match_field)
+-                if val is None or val == '':
++                if _import_match_key(data, match_fields) is None:
+                     unique_errors[row_num] = f"匹配字段 '{match_label}' 不能为空"
+ 
+-            match_val_to_rows: Dict[str, list] = {}
++            # ② 同一份导入文件内复合键重复 → 该行判错
++            key_to_rows: Dict[tuple, list] = {}
+             for row_num, data in all_rows:
+-                val = data.get(match_field)
+-                if val is not None and val != '':
+-                    match_val_to_rows.setdefault(str(val), []).append(row_num)
+-            for val, rows in match_val_to_rows.items():
++                k = _import_match_key(data, match_fields)
++                if k is not None:
++                    key_to_rows.setdefault(k, []).append(row_num)
++            for k, rows in key_to_rows.items():
+                 if len(rows) > 1:
+                     for r in rows[1:]:
+                         if r not in unique_errors:
+-                            unique_errors[r] = f"匹配字段 '{match_label}' 值 '{val}' 在导入数据中重复（第 {rows[0]} 行已存在）"
++                            unique_errors[r] = f"匹配字段 '{match_label}' 值 '{'/'.join(k)}' 在导入数据中重复（第 {rows[0]} 行已存在）"
+ 
+             if on_progress:
+                 await on_progress(len(all_rows) // 3, len(all_rows), "validating", 0, fail_count)
+ 
+-            match_values = [str(data.get(match_field)) for _, data in all_rows
+-                            if data.get(match_field) not in (None, '')]
+-            existing_set = await self._batch_query_existing(db, match_field, match_values)
++            # ③ 复合键回查库中已存在的键（排除已判错行）
++            valid_keys = [_import_match_key(d, match_fields) for rn, d in all_rows
++                          if rn not in unique_errors and _import_match_key(d, match_fields) is not None]
++            existing_map = await self._query_ids_by_match_keys(
++                db,
++                self.sql_builder.build_table_name(
++                    self.form_meta.main_table,
++                    await self._resolve_schema(db, self.form_meta.main_table_schema) or None,
++                    self.form_meta.main_table_database or None),
++                self.form_meta.main_table_database or None,
++                match_fields,
++                valid_keys,
++            )
++            existing_set = set(existing_map.keys())
+ 
+             if on_progress:
+                 await on_progress(len(all_rows) * 2 // 3, len(all_rows), "validating", 0, fail_count)
+ 
++            # ④ update_only：键不在库中 → 判错
+             if data_handling == "update_only":
+                 for row_num, data in all_rows:
+-                    val = data.get(match_field)
+-                    if val is not None and val != '' and str(val) not in existing_set and row_num not in unique_errors:
+-                        unique_errors[row_num] = f"未找到匹配记录（{match_label}={val}）"
++                    k = _import_match_key(data, match_fields)
++                    if k is not None and k not in existing_set and row_num not in unique_errors:
++                        unique_errors[row_num] = f"未找到匹配记录（{match_label}={'/'.join(k)}）"
+             else:
+                 new_rows = [(rn, d) for rn, d in all_rows
+-                            if d.get(match_field) is not None and d.get(match_field) != ''
+-                            and str(d.get(match_field)) not in existing_set
++                            if _import_match_key(d, match_fields) is not None
++                            and _import_match_key(d, match_fields) not in existing_set
+                             and rn not in unique_errors]
+                 if new_rows:
+                     insert_unique_errors = await self._batch_check_unique_fields(db, new_rows)
+@@ -6216,11 +6249,11 @@
+                 validate_meta["will_insert"] = 0
+                 validate_meta["will_update"] = success_count
+                 validate_meta["action"] = "update_only"
+-            elif data_handling == "upsert" and match_field:
++            elif data_handling == "upsert" and match_fields:
+                 will_update = sum(
+                     1 for _, d in all_rows
+-                    if d.get(match_field) is not None and d.get(match_field) != ''
+-                    and str(d.get(match_field)) in existing_set
++                    if _import_match_key(d, match_fields) is not None
++                    and _import_match_key(d, match_fields) in existing_set
+                 )
+                 will_insert = success_count - will_update
+                 validate_meta["will_insert"] = will_insert
+@@ -6251,7 +6284,7 @@
+         if on_progress:
+             await on_progress(0, total_valid, "importing", success_count, fail_count)
+ 
+-        if is_update_mode and match_field:
++        if is_update_mode and match_fields:
+             async with self._business_transaction(database=main_exec_db):
+                 success_count, fail_count, error_details = await self._import_with_update(
+                     db,
+@@ -6259,7 +6292,7 @@
+                     schema,
+                     database,
+                     all_rows,
+-                    match_field,
++                    match_fields,
+                     data_handling,
+                     success_count,
+                     fail_count,
+@@ -6345,7 +6378,7 @@
+             schema: Optional[str],
+             database: Optional[str],
+             all_rows: List[tuple],
+-            match_field: str,
++            match_fields: List[str],
+             data_handling: str,
+             success_count: int,
+             fail_count: int,
+@@ -6354,52 +6387,27 @@
+     ) -> tuple[int, int, List[Dict[str, Any]]]:
+         """
+         导入数据（更新/upsert 模式）
+-        
+-        通过 match_field 匹配已有记录：
++
++        本地补丁 §022：通过 match_fields 匹配已有记录（多字段为 AND）：
+         - update_only: 匹配到则更新，未匹配到则跳过
+         - upsert: 匹配到则更新，未匹配到则新增
+         """
+         full_table = self.sql_builder.build_table_name(table, schema, database)
+-        quoted_match = self.sql_builder.quote_identifier(match_field)
+         total_valid = len(all_rows)
+-        
+-        # 1. 收集所有行的匹配字段值
+-        match_values = []
++
++        # 1. 收集所有行的复合匹配键（去重；任一字段为空的行跳过）
++        keys, seen = [], set()
+         for row_num, data in all_rows:
+-            val = data.get(match_field)
+-            if val is not None:
+-                match_values.append(val)
+-        
+-        # 2. 批量查询数据库中已存在的记录（match_field -> pk 的映射）
+-        existing_map = {}
++            k = _import_match_key(data, match_fields)
++            if k is not None and k not in seen:
++                seen.add(k)
++                keys.append(k)
++
++        # 2. 批量查询数据库中已存在的记录（复合键 -> 主键 的映射，逐键 AND / 键间 OR）
++        existing_map = await self._query_ids_by_match_keys(
++            db, full_table, database, match_fields, keys)
+         pk_field = self.main_pk_field
+-        if match_values:
+-            for i in range(0, len(match_values), 500):
+-                batch_vals = match_values[i:i + 500]
+-                placeholders = ", ".join([f":mv_{j}" for j in range(len(batch_vals))])
+-                quoted_id = self.sql_builder.quote_identifier(pk_field)
+-                query_sql = (
+-                    f"SELECT {quoted_id}, {quoted_match} FROM {full_table} "
+-                    f"WHERE {quoted_match} IN ({placeholders})"
+-                )
+-                params = {f"mv_{j}": v for j, v in enumerate(batch_vals)}
+-                try:
+-                    result = await self._execute_query(
+-                        db,
+-                        query_sql,
+-                        params,
+-                        database=self._table_exec_database(database),
+-                    )
+-                    for row in result:
+-                        pk_val = row.get(pk_field)
+-                        if pk_val is None:
+-                            for k, v in row.items():
+-                                if str(k).lower() == pk_field.lower():
+-                                    pk_val = v
+-                                    break
+-                        existing_map[row[match_field]] = pk_val
+-                except Exception as e:
+-                    logger.error(f"查询已有数据失败: {e}")
++        match_label = " + ".join(match_fields)
+         
+         # 3. 分批处理每行数据
+         imported_count = 0
+@@ -6407,8 +6415,8 @@
+         main_exec_db = self._table_exec_database(database)
+         import_progress_interval = max(50, min(5000, total_valid // 100)) if total_valid > 0 else 100
+         for row_num, data in all_rows:
+-            match_val = data.get(match_field)
+-            existing_id = existing_map.get(match_val) if match_val is not None else None
++            match_key = _import_match_key(data, match_fields)
++            existing_id = existing_map.get(match_key) if match_key is not None else None
+             
+             sp = f"sp_{uuid.uuid4().hex[:8]}"
+             try:
+@@ -6465,7 +6473,10 @@
+                 else:
+                     await self._release_savepoint(db, sp)
+                     fail_count += 1
+-                    error_details.append({"row": row_num, "error": f"未找到匹配记录（{match_field}={match_val}）"})
++                    error_details.append({
++                        "row": row_num,
++                        "error": f"未找到匹配记录（{match_label}={'/'.join(match_key) if match_key else ''}）",
++                    })
+             except Exception as e:
+                 await self._rollback_to_savepoint(db, sp)
+                 fail_count += 1
+@@ -6692,6 +6703,80 @@
+                     errors[row_num] = f"字段组合 {label_text} 已存在于数据库中"
+         
+         return errors
++
++    async def _query_ids_by_match_keys(
++            self,
++            db: AsyncSession,
++            full_table: str,
++            database: Optional[str],
++            match_fields: List[str],
++            keys: List[tuple],
++    ) -> Dict[tuple, Any]:
++        """
++        本地补丁 §022：按复合匹配键批量回查主键，返回 {复合键元组: 主键}。
++
++        - match_fields == [主键字段] 时短路：匹配键即主键本身，无需查库。
++        - 查询用「逐键 AND + 键间 OR」（PG/MySQL/Oracle 通吃，不用行值 IN），
++          命中即代表该键所有字段一一相等，不会退化成“任一字段匹配”。
++        - 软删除记录不算命中（与 _batch_query_existing 的 is_deleted 语义保持一致）。
++        """
++        if not keys:
++            return {}
++        pk_field = self.main_pk_field
++        if match_fields == [pk_field]:
++            return {k: k[0] for k in keys}
++
++        quoted_pk = self.sql_builder.quote_identifier(pk_field)
++        quoted_fields = [self.sql_builder.quote_identifier(f) for f in match_fields]
++        per = len(match_fields)
++        existing_map: Dict[tuple, Any] = {}
++        uniq_keys = list(dict.fromkeys(keys))
++        step = max(1, 500 // per)
++
++        has_is_deleted = await self._check_column_exists(
++            db,
++            self.form_meta.main_table,
++            self.form_meta.main_table_schema,
++            self.form_meta.main_table_database,
++            "is_deleted",
++        )
++        is_deleted_clause = (
++            f" AND {self.sql_builder.is_deleted_predicate()}" if has_is_deleted else ""
++        )
++
++        for i in range(0, len(uniq_keys), step):
++            batch = uniq_keys[i:i + step]
++            ors, params = [], {}
++            for j, k in enumerate(batch):
++                conds = [f"{quoted_fields[m]} = :k{j}_{m}" for m in range(per)]
++                params.update({f"k{j}_{m}": k[m] for m in range(per)})
++                ors.append("(" + " AND ".join(conds) + ")")
++            query_sql = (
++                f"SELECT {quoted_pk}, {', '.join(quoted_fields)} FROM {full_table} "
++                f"WHERE ({' OR '.join(ors)}){is_deleted_clause}"
++            )
++            try:
++                result = await self._execute_query(
++                    db, query_sql, params,
++                    database=self._table_exec_database(database),
++                )
++                for row in result:
++                    if all(f in row for f in match_fields):
++                        key = tuple(str(row[f]) for f in match_fields)
++                        pk_val = row.get(pk_field)
++                        if pk_val is None:
++                            for k2, v2 in row.items():
++                                if str(k2).lower() == pk_field.lower():
++                                    pk_val = v2
++                                    break
++                    else:
++                        vals = list(row.values())
++                        key = tuple(str(v) for v in vals[1:1 + per])
++                        pk_val = vals[0] if vals else None
++                    existing_map[key] = pk_val
++            except Exception as e:
++                logger.error(f"查询已有数据失败: {e}")
++        return existing_map
+ 
+     async def _batch_query_existing(
+             self, db: AsyncSession, field: str, values: List[str]

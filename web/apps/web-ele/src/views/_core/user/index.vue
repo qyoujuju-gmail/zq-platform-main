@@ -7,13 +7,13 @@ import { Page } from '@vben/common-ui';
 import { Edit, Plus, RotateCw, Trash2 } from '@vben/icons';
 import { $t } from '@vben/locales';
 
-import { ElButton, ElMessage, ElMessageBox, ElTag } from 'element-plus';
+import { ElButton, ElMessage, ElMessageBox, ElSwitch, ElTag } from 'element-plus';
 
 import {
   batchDeleteUserApi,
   deleteUserApi,
   getUserListApi,
-  resetUserPasswordApi,
+  updateUserApi,
 } from '#/api/core';
 import { UserAvatar } from '#/components/user-avatar';
 import { useZqTable } from '#/components/zq-table';
@@ -27,11 +27,15 @@ import {
   useZqTableColumns,
 } from './data';
 import Form from './modules/form.vue';
+import ResetPasswordDialog from './modules/reset-password-dialog.vue';
 
 defineOptions({ name: 'SystemUser' });
 
 const formRef = ref<InstanceType<typeof Form>>();
+const resetPasswordDialogRef =
+  ref<InstanceType<typeof ResetPasswordDialog>>();
 const selectedRows = ref<User[]>([]);
+const superuserLoadingIds = ref(new Set<string>());
 
 // 状态映射
 const statusOptions = getStatusOptions();
@@ -56,6 +60,31 @@ function getTagLabel(value: any, options: any[]): string {
  */
 function onEdit(row: User) {
   formRef.value?.open(row);
+}
+
+/**
+ * 列表内切换超级管理员
+ */
+async function onToggleSuperuser(row: User, value: boolean | number | string) {
+  const next = Boolean(value);
+  const prev = Boolean(row.is_superuser);
+  row.is_superuser = next;
+
+  const loadingIds = new Set(superuserLoadingIds.value);
+  loadingIds.add(row.id);
+  superuserLoadingIds.value = loadingIds;
+
+  try {
+    await updateUserApi(row.id, { is_superuser: next });
+    ElMessage.success($t('common.updateSuccess'));
+  } catch {
+    row.is_superuser = prev;
+    ElMessage.error($t('common.operationFailed'));
+  } finally {
+    const nextIds = new Set(superuserLoadingIds.value);
+    nextIds.delete(row.id);
+    superuserLoadingIds.value = nextIds;
+  }
 }
 
 /**
@@ -153,30 +182,7 @@ function onResetPassword(row: User) {
     ElMessage.warning($t('user.cannotResetAdminPassword'));
     return;
   }
-
-  ElMessageBox.confirm(
-    $t('user.resetPasswordConfirm', [row.name]),
-    $t('user.resetPasswordTitle'),
-    {
-      confirmButtonText: $t('common.confirm'),
-      cancelButtonText: $t('common.cancel'),
-      type: 'warning',
-    },
-  )
-    .then(async () => {
-      try {
-        await resetUserPasswordApi(row.id, {
-          new_password: 'admin123',
-          confirm_password: 'admin123',
-        });
-        ElMessage.success($t('user.resetPasswordSuccess', [row.name]));
-      } catch {
-        ElMessage.error($t('user.resetPasswordError'));
-      }
-    })
-    .catch(() => {
-      // 用户取消了操作
-    });
+  resetPasswordDialogRef.value?.open(row);
 }
 
 // 处理选择变化
@@ -245,6 +251,7 @@ function refreshGrid() {
 <template>
   <Page auto-content-height>
     <Form ref="formRef" @success="refreshGrid" />
+    <ResetPasswordDialog ref="resetPasswordDialogRef" />
 
     <Grid @selection-change="handleSelectionChange">
       <!-- 工具栏操作 -->
@@ -275,6 +282,17 @@ function refreshGrid() {
         <ElTag :type="getTagType(row.user_type, userTypeOptions)" size="small">
           {{ getTagLabel(row.user_type, userTypeOptions) }}
         </ElTag>
+      </template>
+
+      <!-- 超级管理员列 -->
+      <template #cell-is_superuser="{ row }">
+        <ElSwitch
+          :model-value="Boolean(row.is_superuser)"
+          :loading="superuserLoadingIds.has(row.id)"
+          :disabled="superuserLoadingIds.has(row.id)"
+          @change="(val) => onToggleSuperuser(row, val)"
+          size="small"
+        />
       </template>
 
       <!-- 性别列 -->

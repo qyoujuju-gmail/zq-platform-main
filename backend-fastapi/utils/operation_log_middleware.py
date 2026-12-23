@@ -38,6 +38,7 @@ EXCLUDE_EXACT_PATHS: Set[str] = {
     "/docs",
     "/redoc",
     "/openapi.json",
+    "/api/ai/mcp",
 }
 
 EXCLUDE_PATH_PATTERNS = [
@@ -49,6 +50,7 @@ EXCLUDE_PATH_PATTERNS = [
     re.compile(r"^/api/core/server_monitor(/.*)?$"),
     re.compile(r"^/api/core/redis_monitor(/.*)?$"),
     re.compile(r"^/api/core/database_monitor(/.*)?$"),
+    re.compile(r"^/api/ai/mcp(/.*)?$"),
 ]
 
 HIGH_FREQUENCY_PATH_PATTERNS = [
@@ -158,18 +160,8 @@ async def _read_request_body(request: Request, max_body_size: int) -> Optional[A
         return None
 
     max_size = max_body_size
-
-    # 注意：这里刻意不替换 request._receive。
-    #
-    # Starlette 的 BaseHTTPMiddleware 在 dispatch 中调用过 request.body() 之后，
-    # 会通过内部的 _CachedRequest 自动把 body 回放给下游（wrapped_receive 的
-    # "not yet consumed" 分支直接返回 self._body），下游再次读取 body 本来就是安全的。
-    #
-    # 若在此处把 _receive 换成"永远返回 http.request"的桩，会破坏 SSE /
-    # StreamingResponse：这类响应在发完数据前会循环等待 http.disconnect，
-    # 一旦收到 http.request，Starlette 就抛
-    # RuntimeError: Unexpected message received: http.request，整个流被中断
-    # （表现为表单导出 SSE 一直卡住、收不到 completed 事件）。
+    # body 已由 Request 缓存，下游 request.json()/request.body() 可直接读取，勿替换 _receive
+    # （替换后若重放未被消费，StreamingResponse 监听 disconnect 时会误收到 http.request）
 
     if len(body_bytes) > max_size:
         return {"_truncated": True, "size": len(body_bytes)}

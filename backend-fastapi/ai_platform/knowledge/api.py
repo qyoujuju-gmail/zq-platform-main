@@ -22,8 +22,11 @@ from ai_platform.knowledge.schemas.knowledge_base_schema import (
 from ai_platform.knowledge.schemas.document_schema import (
     DocumentUploadInput,
     DocumentBatchUploadInput,
+    DocumentWebImportInput,
+    DocumentWebSyncInput,
     DocumentResponse,
     DocumentListResponse,
+    BatchCreateInput,
 )
 from ai_platform.knowledge.schemas.segment_schema import (
     SegmentResponse,
@@ -34,11 +37,20 @@ from ai_platform.knowledge.schemas.segment_schema import (
     RetrievalResponse,
     ChunkPreviewInput,
     ChunkPreviewResponse,
+    SplitPatternItem,
 )
 from ai_platform.knowledge.schemas.annotation_schema import (
     AnnotationCreateInput,
     AnnotationUpdateInput,
     AnnotationResponse,
+)
+from ai_platform.knowledge.schemas.term_schema import (
+    TermBatchCreateInput,
+    TermBatchDeleteInput,
+    TermBatchExportInput,
+    TermCreateInput,
+    TermResponse,
+    TermUpdateInput,
 )
 from ai_platform.knowledge.models import KnowledgeAnnotation
 from ai_platform.knowledge.schemas.retrieval_log_schema import RetrievalLogResponse
@@ -259,7 +271,7 @@ async def add_document(
 
     doc_service = DocumentService(db)
     try:
-        doc = await doc_service.add_document(kb_id, data.file_id, data.name)
+        doc = await doc_service.add_document(kb_id, data.file_id, data.name, source_type='file')
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -287,6 +299,241 @@ async def batch_add_documents(
     background_tasks.add_task(_batch_index_documents_task, kb_id, doc_ids)
 
     return ResponseModel(message=f"成功添加 {len(docs)} 个文档，正在后台索引")
+
+
+@router.get(
+    "/{kb_id}/documents/split_pattern",
+    response_model=List[SplitPatternItem],
+    summary="分段正则预设列表",
+)
+async def list_split_patterns(
+    kb_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.parsing.split_patterns import list_split_patterns as get_patterns
+    from ai_platform.knowledge.services.knowledge_service import KnowledgeService
+
+    kb = await KnowledgeService(db).get_by_id_with_data_scope(kb_id)
+    if not kb:
+        raise HTTPException(status_code=404, detail="知识库不存在")
+    return get_patterns()
+
+
+@router.put("/{kb_id}/documents/batch_create", response_model=List[DocumentResponse], summary="确认分段批量入库")
+async def batch_create_documents(
+    kb_id: str,
+    data: BatchCreateInput,
+    db: AsyncSession = Depends(get_db),
+):
+    """预览编辑后确认入库，跳过二次解析"""
+    from ai_platform.knowledge.services.knowledge_service import KnowledgeService
+    from ai_platform.knowledge.services.indexing_service import IndexingService
+
+    kb = await KnowledgeService(db).get_by_id_with_data_scope(kb_id)
+    if not kb:
+        raise HTTPException(status_code=404, detail="知识库不存在")
+
+    indexing_service = IndexingService(db)
+    created_docs = []
+    for doc_input in data.documents:
+        try:
+            doc, _, _ = await indexing_service.create_and_index_from_confirmed(kb_id, doc_input)
+            created_docs.append(doc)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.exception(f'batch_create 失败: {e}')
+            raise HTTPException(status_code=400, detail=str(e))
+
+    return [_build_doc_response(doc) for doc in created_docs]
+
+
+@router.post("/{kb_id}/documents/split", response_model=ChunkPreviewResponse, summary="文档分段预览（ split）")
+async def split_document_preview(
+    kb_id: str,
+    data: DocumentUploadInput,
+    db: AsyncSession = Depends(get_db),
+):
+    """上传文件后预览解析分段（不入库），对齐  document/split"""
+    from ai_platform.knowledge.parsing import DocumentParseService, ImportMode
+    from ai_platform.knowledge.services.knowledge_service import KnowledgeService
+    from ai_platform.knowledge.services.indexing_service import IndexingService
+
+    kb = await KnowledgeService(db).get_by_id_with_data_scope(kb_id)
+    if not kb:
+        raise HTTPException(status_code=404, detail="知识库不存在")
+
+    paragraph_size = data.paragraph_size or kb.paragraph_size or 4096
+    source_type = data.source_type or 'file'
+    import_mode = (
+        ImportMode.QA if source_type == 'qa'
+        else ImportMode.TABLE if source_type == 'table'
+        else ImportMode.DOCUMENT
+    )
+
+    try:
+        parse_result = await DocumentParseService(db).parse_file_by_id(
+            data.file_id,
+            import_mode=import_mode,
+            limit=paragraph_size,
+            enable_ocr=source_type == 'file',
+            paragraph_size=paragraph_size,
+            patterns=data.patterns,
+            with_filter=data.with_filter,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if parse_result.is_empty:
+        raise HTTPException(status_code=400, detail="文件内容为空")
+
+    preview_items, paragraph_count = await IndexingService(db).build_chunk_preview(
+        parse_result, kb, source_type=source_type, process_rules=kb.process_rules,
+        paragraph_size=paragraph_size,
+    )
+    if not preview_items:
+        raise HTTPException(status_code=400, detail="分块结果为空")
+
+    return ChunkPreviewResponse(
+        chunks=preview_items,
+        total=len(preview_items),
+        strategy=kb.chunk_strategy or "recursive",
+        chunk_size=kb.chunk_size or 500,
+        chunk_overlap=kb.chunk_overlap or 50,
+        paragraph_size=paragraph_size,
+        paragraph_count=paragraph_count,
+        parser_used=parse_result.parser_used,
+        ocr_used=parse_result.ocr_used,
+    )
+
+
+@router.post("/{kb_id}/documents/qa", response_model=DocumentResponse, summary="QA 导入")
+async def import_qa_document(
+    kb_id: str,
+    data: DocumentUploadInput,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.document_service import DocumentService
+
+    doc_service = DocumentService(db)
+    try:
+        doc = await doc_service.add_document(kb_id, data.file_id, data.name, source_type='qa')
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    background_tasks.add_task(_index_document_task, kb_id, doc.id)
+    return _build_doc_response(doc)
+
+
+@router.post("/{kb_id}/documents/table", response_model=DocumentResponse, summary="Table 导入")
+async def import_table_document(
+    kb_id: str,
+    data: DocumentUploadInput,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.document_service import DocumentService
+
+    doc_service = DocumentService(db)
+    try:
+        doc = await doc_service.add_document(kb_id, data.file_id, data.name, source_type='table')
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    background_tasks.add_task(_index_document_task, kb_id, doc.id)
+    return _build_doc_response(doc)
+
+
+@router.post("/{kb_id}/documents/web", response_model=ResponseModel, summary="Web 站点导入")
+async def import_web_documents(
+    kb_id: str,
+    data: DocumentWebImportInput,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.parsing.web.sync import WebSyncService
+
+    kb_result = await db.execute(
+        select(KnowledgeBase).where(
+            KnowledgeBase.id == kb_id,
+            KnowledgeBase.is_deleted == False,
+        )
+    )
+    kb = kb_result.scalar_one_or_none()
+    if not kb:
+        raise HTTPException(status_code=404, detail="知识库不存在")
+    if getattr(kb, 'knowledge_type', 'general') != 'web':
+        raise HTTPException(status_code=400, detail="该知识库不是 Web 类型")
+
+    async def _task():
+        from app.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as session:
+            await WebSyncService(session).crawl_and_import(
+                kb_id, data.url, selector=data.selector, follow_links=data.follow_links,
+            )
+
+    background_tasks.add_task(_task)
+    return ResponseModel(message="已开始 Web 站点导入")
+
+
+@router.post("/{kb_id}/documents/web/sync", response_model=DocumentResponse, summary="Web 文档同步")
+async def sync_web_document(
+    kb_id: str,
+    data: DocumentWebSyncInput,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.parsing.web.sync import WebSyncService
+    from ai_platform.knowledge.services.document_service import DocumentService
+
+    if data.document_id:
+        doc = await DocumentService(db).get_by_id(data.document_id)
+        if not doc or doc.knowledge_base_id != kb_id:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        url = (doc.source_meta or {}).get('source_url') or data.url
+        if not url:
+            raise HTTPException(status_code=400, detail="Web 文档缺少 source_url")
+        selector = (doc.source_meta or {}).get('selector', '')
+        doc_name = doc.name
+        doc = await WebSyncService(db).sync_url(
+            kb_id, url, selector=selector, document_id=data.document_id, document_name=doc_name,
+        )
+    elif data.url:
+        url = data.url
+        selector = ''
+        doc = await WebSyncService(db).sync_url(kb_id, url, selector=selector)
+    else:
+        raise HTTPException(status_code=400, detail="请提供 document_id 或 url")
+
+    return _build_doc_response(doc)
+
+
+@router.get("/documents/table-template", summary="导出 QA/Table 模板")
+async def export_table_template(
+    template_type: str = Query("qa", description="模板类型: qa/table"),
+):
+    import io
+    from fastapi.responses import StreamingResponse
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "模板"
+    if template_type == 'table':
+        ws.append(["字段1", "字段2", "字段3"])
+        ws.append(["示例值1", "示例值2", "示例值3"])
+        filename = "knowledge_table_template.xlsx"
+    else:
+        ws.append(["分段标题", "分段内容", "问题"])
+        ws.append(["标题示例", "内容示例", "问题1\n问题2"])
+        filename = "knowledge_qa_template.xlsx"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 @router.get("/{kb_id}/documents/{doc_id}", response_model=DocumentResponse, summary="文档详情")
@@ -320,16 +567,27 @@ async def reindex_document(
     kb_id: str,
     doc_id: str,
     background_tasks: BackgroundTasks,
+    reindex_from_file: bool = Query(False, description="确认分段文档是否从源文件重新解析"),
     db: AsyncSession = Depends(get_db),
 ):
     """重新索引文档"""
     from ai_platform.knowledge.services.document_service import DocumentService
+    from ai_platform.knowledge.services.knowledge_service import KnowledgeService
+
+    kb = await KnowledgeService(db).get_by_id_with_data_scope(kb_id)
+    if not kb:
+        raise HTTPException(status_code=404, detail="知识库不存在")
 
     service = DocumentService(db)
     doc = await service.get_by_id(doc_id)
     if not doc or doc.knowledge_base_id != kb_id:
         raise HTTPException(status_code=404, detail="文档不存在")
 
+    source_meta = getattr(doc, 'source_meta', None) or {}
+    is_confirmed = source_meta.get('index_mode') == 'confirmed'
+    if is_confirmed and not reindex_from_file:
+        background_tasks.add_task(_reindex_confirmed_document_task, kb_id, doc_id)
+        return ResponseModel(message="已开始重新向量化已确认分段")
     background_tasks.add_task(_index_document_task, kb_id, doc_id)
     return ResponseModel(message="已开始重新索引")
 
@@ -342,12 +600,15 @@ async def reindex_all_documents(
 ):
     """修改分块策略后一键重新索引知识库所有文档"""
     from ai_platform.knowledge.services.document_service import DocumentService
+    from ai_platform.knowledge.services.knowledge_service import KnowledgeService
+
+    kb = await KnowledgeService(db).get_by_id_with_data_scope(kb_id)
+    if not kb:
+        raise HTTPException(status_code=404, detail="知识库不存在")
 
     service = DocumentService(db)
-    docs, total = await service.get_list(kb_id, page=1, page_size=9999, status='completed')
-    # 也包含 failed 的文档
-    failed_docs, _ = await service.get_list(kb_id, page=1, page_size=9999, status='failed')
-    all_docs = docs + failed_docs
+    docs, total = await service.get_list(kb_id, page=1, page_size=9999)
+    all_docs = docs
 
     if not all_docs:
         return ResponseModel(message="没有可重新索引的文档")
@@ -385,66 +646,60 @@ async def chunk_preview(
     db: AsyncSession = Depends(get_db),
 ):
     """预览文档分块结果（不实际入库）"""
+    from ai_platform.knowledge.parsing import DocumentParseService, ImportMode
     from ai_platform.knowledge.services.knowledge_service import KnowledgeService
-    from ai_platform.knowledge.chunking import get_chunker
-    from ai_platform.knowledge.services.cleaning_service import CleaningService
-    from core.file_manager.service import FileManagerService
+    from ai_platform.knowledge.services.indexing_service import IndexingService
 
-    # 验证知识库存在
     service = KnowledgeService(db)
-    kb = await service.get_by_id(kb_id)
+    kb = await service.get_by_id_with_data_scope(kb_id)
     if not kb:
         raise HTTPException(status_code=404, detail="知识库不存在")
 
-    # 提取文本
-    try:
-        text_content = await FileManagerService.get_file_text_content(db, data.file_id)
-        if not text_content or not text_content.strip():
-            raise HTTPException(status_code=400, detail="文件内容为空")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"无法提取文件内容: {str(e)}")
-
-    # 预处理/清洗
-    process_rules = data.process_rules or kb.process_rules
-    if process_rules:
-        text_content = CleaningService.clean(text_content, process_rules)
-
-    # 分块
-    strategy = data.chunk_strategy or kb.chunk_strategy or 'recursive'
+    paragraph_size = data.paragraph_size or kb.paragraph_size or 4096
     chunk_size = data.chunk_size or kb.chunk_size or 500
     chunk_overlap = data.chunk_overlap if data.chunk_overlap is not None else (kb.chunk_overlap or 50)
+    strategy = data.chunk_strategy or kb.chunk_strategy or 'recursive'
 
-    # Q&A 模式不支持预览（需要 LLM 调用）
     if strategy == 'qa':
-        raise HTTPException(status_code=400, detail="Q&A 分块策略不支持预览")
+        raise HTTPException(status_code=400, detail="Q&A 分块策略不支持预览，请使用 QA 导入")
 
-    chunker = get_chunker(
-        strategy=strategy,
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        separator=data.separator or kb.separator,
+    source_type = data.source_type or 'file'
+    import_mode = (
+        ImportMode.QA if source_type == 'qa'
+        else ImportMode.TABLE if source_type == 'table'
+        else ImportMode.DOCUMENT
     )
 
-    chunks = chunker.chunk(text_content, metadata={})
+    try:
+        parse_result = await DocumentParseService(db).parse_file_by_id(
+            data.file_id,
+            import_mode=import_mode,
+            limit=paragraph_size,
+            enable_ocr=source_type == 'file',
+            paragraph_size=paragraph_size,
+            patterns=data.patterns,
+            with_filter=data.with_filter,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
-    # 构建预览结果
-    preview_items = []
-    for i, chunk in enumerate(chunks):
-        char_count = len(chunk.content)
-        # 简单 token 估算
-        token_count = max(1, int(char_count / 1.5))
-        word_count = len(chunk.content.split())
-        preview_items.append({
-            "position": i,
-            "content": chunk.content,
-            "char_count": char_count,
-            "token_count": token_count,
-            "word_count": word_count,
-            "answer": chunk.metadata.get('answer'),
-            "metadata": chunk.metadata if chunk.metadata else None,
-        })
+    if parse_result.is_empty:
+        raise HTTPException(status_code=400, detail="文件内容为空")
+
+    process_rules = data.process_rules if data.process_rules is not None else kb.process_rules
+    preview_items, paragraph_count = await IndexingService(db).build_chunk_preview(
+        parse_result,
+        kb,
+        source_type=source_type,
+        chunk_strategy=strategy,
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        paragraph_size=paragraph_size,
+        separator=data.separator,
+        process_rules=process_rules,
+    )
+    if not preview_items:
+        raise HTTPException(status_code=400, detail="分块结果为空")
 
     return ChunkPreviewResponse(
         chunks=preview_items,
@@ -452,6 +707,10 @@ async def chunk_preview(
         strategy=strategy,
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
+        paragraph_size=paragraph_size,
+        paragraph_count=paragraph_count,
+        parser_used=parse_result.parser_used,
+        ocr_used=parse_result.ocr_used,
     )
 
 
@@ -473,11 +732,14 @@ async def list_kb_segments(
     from ai_platform.knowledge.services.document_service import DocumentService
 
     service = DocumentService(db)
-    items, total = await service.get_kb_segments(
-        knowledge_base_id=kb_id, page=page, page_size=page_size,
-        keyword=keyword, enabled=enabled, embedding_status=embedding_status,
-        metadata_key=metadata_key, metadata_value=metadata_value,
-    )
+    try:
+        items, total = await service.get_kb_segments(
+            knowledge_base_id=kb_id, page=page, page_size=page_size,
+            keyword=keyword, enabled=enabled, embedding_status=embedding_status,
+            metadata_key=metadata_key, metadata_value=metadata_value,
+        )
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
     # 获取文档名称映射
     doc_ids = list({seg.document_id for seg in items})
@@ -507,9 +769,12 @@ async def list_document_segments(
     from ai_platform.knowledge.services.document_service import DocumentService
 
     service = DocumentService(db)
-    items, total = await service.get_segments(
-        document_id=doc_id, page=page, page_size=page_size, keyword=keyword,
-    )
+    try:
+        items, total = await service.get_segments(
+            document_id=doc_id, page=page, page_size=page_size, keyword=keyword,
+        )
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
     # 获取文档名称
     doc_result = await db.execute(
@@ -520,6 +785,32 @@ async def list_document_segments(
 
     response_items = [_build_segment_list_response(seg, doc_name_map) for seg in items]
     return PaginatedResponse(items=response_items, total=total)
+
+
+@router.get("/{kb_id}/segments/{segment_id}", response_model=SegmentListResponse, summary="获取分段详情")
+async def get_segment(
+    kb_id: str,
+    segment_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """获取单个分段详情（用于引用溯源）"""
+    from ai_platform.knowledge.services.document_service import DocumentService
+
+    service = DocumentService(db)
+    segment = await service.get_segment(knowledge_base_id=kb_id, segment_id=segment_id)
+    if not segment:
+        raise HTTPException(status_code=404, detail="分段不存在")
+
+    doc_name_map = {}
+    if segment.document_id:
+        doc_result = await db.execute(
+            select(KnowledgeDocument.id, KnowledgeDocument.name).where(
+                KnowledgeDocument.id == segment.document_id
+            )
+        )
+        doc_name_map = {row.id: row.name for row in doc_result}
+
+    return _build_segment_list_response(segment, doc_name_map)
 
 
 @router.put("/{kb_id}/segments/{segment_id}", response_model=SegmentListResponse, summary="更新分段")
@@ -536,6 +827,7 @@ async def update_segment(
     segment = await service.update_segment(
         segment_id=segment_id,
         content=data.content,
+        answer=data.answer,
         keywords=data.keywords,
         enabled=data.enabled,
         extra_metadata=data.extra_metadata,
@@ -562,6 +854,7 @@ async def add_segment(
         document_id=doc_id,
         content=data.content,
         keywords=data.keywords,
+        answer=data.answer,
     )
 
     return _build_segment_list_response(segment, {})
@@ -591,17 +884,40 @@ async def list_annotations(
     db: AsyncSession = Depends(get_db),
 ):
     """获取知识库标注列表"""
-    from sqlalchemy import or_, func as sa_func
+    from sqlalchemy import func as sa_func
 
     query = select(KnowledgeAnnotation).where(
         KnowledgeAnnotation.knowledge_base_id == kb_id,
         KnowledgeAnnotation.is_deleted == False,
     )
+    keyword = keyword.strip() if keyword else None
     if keyword:
-        query = query.where(or_(
-            KnowledgeAnnotation.question.contains(keyword),
-            KnowledgeAnnotation.answer.contains(keyword),
-        ))
+        from ai_platform.knowledge.fulltext_store import get_fulltext_store
+
+        try:
+            store = get_fulltext_store()
+            es_result = await store.search_annotations_admin(
+                knowledge_base_id=kb_id,
+                keyword=keyword,
+                page=page,
+                page_size=page_size,
+            )
+        except Exception as e:
+            logger.error(f'Elasticsearch 标注搜索失败: {e}')
+            raise HTTPException(
+                status_code=503,
+                detail='全文检索服务不可用，请检查 Elasticsearch 配置',
+            ) from e
+
+        if not es_result.ids:
+            return PaginatedResponse(items=[], total=0)
+
+        query = query.where(KnowledgeAnnotation.id.in_(es_result.ids))
+        result = await db.execute(query)
+        items = list(result.scalars().all())
+        order_map = {annotation_id: idx for idx, annotation_id in enumerate(es_result.ids)}
+        items.sort(key=lambda item: order_map.get(str(item.id), len(order_map)))
+        return PaginatedResponse(items=items, total=es_result.total)
 
     # 总数
     count_query = select(sa_func.count()).select_from(query.subquery())
@@ -632,6 +948,9 @@ async def create_annotation(
     db.add(annotation)
     await db.commit()
     await db.refresh(annotation)
+
+    from ai_platform.knowledge.services.fulltext_sync_service import sync_annotation
+    await sync_annotation(annotation)
 
     # 后台向量化 question
     background_tasks.add_task(_vectorize_annotation, kb_id, str(annotation.id))
@@ -669,6 +988,9 @@ async def update_annotation(
     await db.commit()
     await db.refresh(annotation)
 
+    from ai_platform.knowledge.services.fulltext_sync_service import sync_annotation
+    await sync_annotation(annotation)
+
     # 如果 question 变了，重新向量化
     if question_changed:
         background_tasks.add_task(_vectorize_annotation, kb_id, annotation_id)
@@ -696,6 +1018,9 @@ async def delete_annotation(
 
     annotation.is_deleted = True
     await db.commit()
+
+    from ai_platform.knowledge.services.fulltext_sync_service import delete_annotations
+    await delete_annotations([annotation_id])
 
     # 从 Qdrant 删除向量
     try:
@@ -796,6 +1121,208 @@ async def _vectorize_annotation(kb_id: str, annotation_id: str):
             pass
 
 
+# ==================== 术语表 ====================
+
+@router.get("/{kb_id}/terms", response_model=PaginatedResponse[TermResponse], summary="术语列表")
+async def list_terms(
+    kb_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100, alias="pageSize"),
+    keyword: Optional[str] = Query(None, description="搜索术语内容"),
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.term_service import TermService
+
+    service = TermService(db)
+    items, total = await service.list_terms(kb_id, page=page, page_size=page_size, keyword=keyword)
+    return PaginatedResponse(items=items, total=total)
+
+
+@router.post("/{kb_id}/terms", response_model=TermResponse, summary="创建术语")
+async def create_term(
+    kb_id: str,
+    data: TermCreateInput,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.term_service import TermService
+
+    service = TermService(db)
+    created = await service.batch_create(kb_id, [data.content])
+    if not created:
+        raise HTTPException(status_code=400, detail="术语已存在或内容无效")
+    return created[0]
+
+
+@router.post("/{kb_id}/terms/batch", response_model=PaginatedResponse[TermResponse], summary="批量创建术语")
+async def batch_create_terms(
+    kb_id: str,
+    data: TermBatchCreateInput,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.term_service import TermService
+
+    service = TermService(db)
+    created = await service.batch_create(kb_id, data.contents)
+    return PaginatedResponse(items=created, total=len(created))
+
+
+@router.post("/{kb_id}/terms/batch-delete", response_model=ResponseModel, summary="批量删除术语")
+async def batch_delete_terms(
+    kb_id: str,
+    data: TermBatchDeleteInput,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.term_service import TermService
+
+    service = TermService(db)
+    count = await service.batch_delete(kb_id, data.ids)
+    return ResponseModel(message=f"已删除 {count} 条术语")
+
+
+@router.post("/{kb_id}/terms/export", summary="导出术语")
+async def export_terms(
+    kb_id: str,
+    data: TermBatchExportInput,
+    db: AsyncSession = Depends(get_db),
+):
+    from fastapi.responses import PlainTextResponse
+    from ai_platform.knowledge.services.term_service import TermService
+
+    service = TermService(db)
+    content = await service.export_terms(kb_id, data.ids)
+    return PlainTextResponse(content=content, media_type="text/plain; charset=utf-8")
+
+
+@router.post("/{kb_id}/terms/refresh-keywords", response_model=ResponseModel, summary="刷新分段关键词索引")
+async def refresh_term_keywords(
+    kb_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """术语变更后，重新提取全库分段关键词并同步 Elasticsearch"""
+    from ai_platform.knowledge.services.term_service import TermService
+
+    kb_result = await db.execute(
+        select(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.is_deleted == False)
+    )
+    if not kb_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="知识库不存在")
+
+    service = TermService(db)
+    try:
+        stats = await service.refresh_segment_keywords(kb_id)
+    except Exception as e:
+        logger.exception(f'刷新关键词索引失败: {e}')
+        raise HTTPException(status_code=500, detail='刷新关键词索引失败') from e
+
+    return ResponseModel(message=f"关键词索引刷新完成: {stats['segment_count']} 个分段")
+
+
+@router.put("/{kb_id}/terms/{term_id}", response_model=TermResponse, summary="更新术语")
+async def update_term(
+    kb_id: str,
+    term_id: str,
+    data: TermUpdateInput,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.term_service import TermService
+
+    service = TermService(db)
+    try:
+        term = await service.update_term(kb_id, term_id, data.content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not term:
+        raise HTTPException(status_code=404, detail="术语不存在")
+    return term
+
+
+@router.delete("/{kb_id}/terms/{term_id}", response_model=ResponseModel, summary="删除术语")
+async def delete_term(
+    kb_id: str,
+    term_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    from ai_platform.knowledge.services.term_service import TermService
+
+    service = TermService(db)
+    deleted = await service.delete_term(kb_id, term_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="术语不存在")
+    return ResponseModel(message="删除成功")
+
+
+# ==================== 全文索引重建 ====================
+
+@router.get("/fulltext/status", summary="全文索引状态")
+async def fulltext_indices_status():
+    """检查 Elasticsearch IK 插件与索引 mapping 是否匹配"""
+    from ai_platform.knowledge.fulltext_store import get_fulltext_store
+
+    store = get_fulltext_store()
+    if not hasattr(store, 'indices_status'):
+        raise HTTPException(status_code=501, detail='当前全文存储不支持状态检查')
+    try:
+        return await store.indices_status()
+    except Exception as e:
+        logger.exception(f'检查全文索引状态失败: {e}')
+        raise HTTPException(status_code=500, detail='检查全文索引状态失败') from e
+
+
+@router.post("/fulltext/recreate-indices", response_model=ResponseModel, summary="重建全局全文索引")
+async def recreate_fulltext_indices(
+    db: AsyncSession = Depends(get_db),
+):
+    """删除并重建 segments/annotations 索引（启用 IK mapping），并全量同步所有知识库"""
+    from ai_platform.knowledge.fulltext_store import get_fulltext_store
+    from ai_platform.knowledge.services.fulltext_sync_service import rebuild_all_knowledge_bases
+
+    store = get_fulltext_store()
+    if not hasattr(store, 'recreate_indices'):
+        raise HTTPException(status_code=501, detail='当前全文存储不支持索引重建')
+    try:
+        status_before = await store.indices_status()
+        await store.recreate_indices()
+        stats = await rebuild_all_knowledge_bases(db)
+    except Exception as e:
+        logger.exception(f'重建全局全文索引失败: {e}')
+        raise HTTPException(status_code=500, detail=f'重建全局全文索引失败: {e}') from e
+
+    return ResponseModel(
+        message=(
+            f"全局全文索引已重建 (IK={'可用' if status_before.get('ik_available') else '不可用'}): "
+            f"{stats['knowledge_base_count']} 个知识库, "
+            f"{stats['segment_count']} 个分段, "
+            f"{stats['annotation_count']} 条标注"
+        )
+    )
+
+
+@router.post("/{kb_id}/fulltext/rebuild", response_model=ResponseModel, summary="重建全文索引")
+async def rebuild_fulltext_index(
+    kb_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """根据当前术语表重新提取分段关键词，并全量重建 Elasticsearch 全文索引（无需重新向量化）"""
+    from ai_platform.knowledge.services.fulltext_sync_service import rebuild_knowledge_base
+
+    try:
+        stats = await rebuild_knowledge_base(db, kb_id)
+    except ValueError as e:
+        detail = str(e)
+        status_code = 400 if 'recreate-indices' in detail else 404
+        raise HTTPException(status_code=status_code, detail=detail) from e
+    except Exception as e:
+        logger.exception(f'重建全文索引失败: {e}')
+        raise HTTPException(status_code=500, detail='重建全文索引失败，请检查 Elasticsearch 配置') from e
+
+    return ResponseModel(
+        message=(
+            f"全文索引重建完成: {stats['segment_count']} 个分段, "
+            f"{stats['annotation_count']} 条标注（已同步最新关键词）"
+        )
+    )
+
+
 # ==================== 索引进度 SSE ====================
 
 @router.get("/{kb_id}/indexing/progress", summary="订阅索引进度（SSE）")
@@ -859,6 +1386,8 @@ async def retrieve(data: RetrievalInput, db: AsyncSession = Depends(get_db)):
                 actual_rerank = first_kb.rerank_enabled or False
 
     try:
+        exclude_segment_ids = list(data.exclude_segment_ids or [])
+        exclude_paragraph_ids = list(data.exclude_paragraph_ids or [])
         results = await service.retrieve(
             query=data.query,
             knowledge_base_ids=data.knowledge_base_ids,
@@ -868,7 +1397,12 @@ async def retrieve(data: RetrievalInput, db: AsyncSession = Depends(get_db)):
             rerank_enabled=data.rerank_enabled,
             rerank_model_id=data.rerank_model_id,
             metadata_filter=data.metadata_filter,
+            exclude_segment_ids=exclude_segment_ids or None,
+            exclude_paragraph_ids=exclude_paragraph_ids or None,
         )
+    except RuntimeError as e:
+        logger.error(f'检索失败: {e}')
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
         logger.exception(f'检索失败: {e}')
         raise HTTPException(status_code=500, detail=f"检索失败: {str(e)}")
@@ -1011,6 +1545,7 @@ def _build_kb_response(kb: KnowledgeBase, embedding_model_name: str = "") -> dic
         "chunk_strategy": kb.chunk_strategy or "recursive",
         "chunk_size": kb.chunk_size or 500,
         "chunk_overlap": kb.chunk_overlap or 50,
+        "paragraph_size": kb.paragraph_size or 4096,
         "separator": kb.separator,
         "retrieval_mode": kb.retrieval_mode or "hybrid",
         "top_k": kb.top_k or 5,
@@ -1020,8 +1555,10 @@ def _build_kb_response(kb: KnowledgeBase, embedding_model_name: str = "") -> dic
         "retrieval_weight": kb.retrieval_weight or 1.0,
         "process_rules": kb.process_rules,
         "indexing_technique": kb.indexing_technique or "high_quality",
+        "knowledge_type": getattr(kb, 'knowledge_type', None) or "general",
         "document_count": kb.document_count or 0,
         "segment_count": kb.segment_count or 0,
+        "paragraph_count": kb.paragraph_count or 0,
         "total_token_count": kb.total_token_count or 0,
         "total_char_count": kb.total_char_count or 0,
         "status": kb.status or "active",
@@ -1038,13 +1575,17 @@ def _build_doc_response(doc: KnowledgeDocument) -> dict:
         "file_id": doc.file_id,
         "name": doc.name,
         "file_type": doc.file_type or "",
+        "source_type": getattr(doc, 'source_type', None) or "file",
+        "source_meta": getattr(doc, 'source_meta', None),
         "file_size": doc.file_size or 0,
         "content_hash": doc.content_hash or "",
         "segment_count": doc.segment_count or 0,
+        "paragraph_count": doc.paragraph_count or 0,
         "token_count": doc.token_count or 0,
         "char_count": doc.char_count or 0,
         "status": doc.status or "pending",
         "error_message": doc.error_message or "",
+        "duplicate_warning": getattr(doc, 'duplicate_warning', None),
         "enabled": doc.enabled if doc.enabled is not None else True,
         "indexing_started_at": doc.indexing_started_at,
         "indexing_completed_at": doc.indexing_completed_at,
@@ -1060,8 +1601,11 @@ def _build_doc_list_response(doc: KnowledgeDocument) -> dict:
         "file_id": doc.file_id,
         "name": doc.name,
         "file_type": doc.file_type or "",
+        "source_type": getattr(doc, 'source_type', None) or "file",
+        "source_meta": getattr(doc, 'source_meta', None),
         "file_size": doc.file_size or 0,
         "segment_count": doc.segment_count or 0,
+        "paragraph_count": doc.paragraph_count or 0,
         "token_count": doc.token_count or 0,
         "status": doc.status or "pending",
         "duplicate_warning": doc.duplicate_warning or "",
@@ -1087,8 +1631,22 @@ def _build_segment_list_response(seg, doc_name_map: dict) -> dict:
         "enabled": seg.enabled if seg.enabled is not None else True,
         "hit_count": seg.hit_count or 0,
         "embedding_status": seg.embedding_status or "pending",
+        "paragraph_id": getattr(seg, 'paragraph_id', None),
         "sys_create_datetime": seg.sys_create_datetime,
     }
+
+
+async def _reindex_confirmed_document_task(knowledge_base_id: str, document_id: str):
+    """后台重新向量化已确认分段文档"""
+    from app.database import AsyncSessionLocal
+    from ai_platform.knowledge.services.indexing_service import IndexingService
+
+    async with AsyncSessionLocal() as db:
+        try:
+            service = IndexingService(db)
+            await service.reindex_confirmed_document(knowledge_base_id, document_id)
+        except Exception as e:
+            logger.exception(f'后台重新向量化失败: {e}')
 
 
 async def _index_document_task(knowledge_base_id: str, document_id: str):
@@ -1117,7 +1675,18 @@ async def _batch_index_documents_task(knowledge_base_id: str, document_ids: list
             async with AsyncSessionLocal() as db:
                 try:
                     service = IndexingService(db)
-                    await service.index_document(knowledge_base_id, doc_id)
+                    doc_result = await db.execute(
+                        select(KnowledgeDocument).where(
+                            KnowledgeDocument.id == doc_id,
+                            KnowledgeDocument.is_deleted == False,
+                        )
+                    )
+                    doc = doc_result.scalar_one_or_none()
+                    source_meta = getattr(doc, 'source_meta', None) or {}
+                    if doc and source_meta.get('index_mode') == 'confirmed':
+                        await service.reindex_confirmed_document(knowledge_base_id, doc_id)
+                    else:
+                        await service.index_document(knowledge_base_id, doc_id)
                 except Exception as e:
                     logger.exception(f'并发索引文档失败 (doc_id={doc_id}): {e}')
 

@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 /**
  * 子表单容器组件
  * 用于在 Dialog/Drawer/Page 模式下显示子表单
@@ -13,7 +14,7 @@ import { $t } from '@vben/locales';
 import { ElMessage } from 'element-plus';
 
 import { getFormByCodeApi } from '#/api/online-dev/form-manager';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { ZqDrawer } from '#/components/zq-drawer';
 
 import FormDataList from './FormDataList.vue';

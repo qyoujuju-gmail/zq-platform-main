@@ -41,8 +41,124 @@ from online_dev.form_data_manager.dependencies import (
     get_data_scope_filter,
     get_user_info,
 )
+from online_dev.form_data_manager.form_view_submit import (
+    FormViewSubmitError,
+    ensure_can_submit,
+    find_my_submission_id,
+)
+from online_dev.form_data_manager.form_file_access import assert_form_files_readable
 
 logger = logging.getLogger(__name__)
+
+
+def _is_import_upload_filename(filename: Optional[str]) -> bool:
+    """是否为支持的导入上传文件（.xlsx / .zip）"""
+    if not filename:
+        return False
+    lower = filename.lower()
+    return lower.endswith(".xlsx") or lower.endswith(".zip")
+
+
+def _import_progress_percent(processed: int, total: int, stage: str) -> float:
+    """导入/校验 SSE 进度百分比（含 ZIP 附件阶段）"""
+    if stage == "unpacking":
+        return 2.0
+    if stage == "resolving_files":
+        return 8.0
+    if total <= 0:
+        return 0.0
+    if stage == "parsing":
+        return 10 + round(processed / total * 20, 1)
+    if stage == "validating":
+        return 30 + round(processed / total * 15, 1)
+    # importing
+    return 45 + round(processed / total * 54, 1)
+
+
+def _validate_progress_percent(processed: int, total: int, stage: str) -> float:
+    """校验 SSE 进度百分比"""
+    if stage == "unpacking":
+        return 2.0
+    if stage == "resolving_files":
+        # 校验阶段不会上传，保留分支以兼容进度文案
+        return 8.0
+    if total <= 0:
+        return 0.0
+    if stage == "parsing":
+        return 5 + round(processed / total * 55, 1)
+    if stage == "validating":
+        return 60 + round(processed / total * 39, 1)
+    return round(processed / total * 99, 1)
+
+
+def _resolve_item_pk_value(item: Dict[str, Any], pk_field: str) -> Optional[str]:
+    """读取行主键（兼容大小写差异）"""
+    if not item:
+        return None
+    pk = (pk_field or "id").strip() or "id"
+    val = item.get(pk)
+    if val is None:
+        lower = pk.lower()
+        for key, value in item.items():
+            if str(key).lower() == lower:
+                val = value
+                break
+    if val is None and pk != "id":
+        val = item.get("id")
+    if val is None:
+        return None
+    text = str(val).strip()
+    return text or None
+
+
+async def _enrich_workflow_status_on_items(
+        db: AsyncSession,
+        form_code: str,
+        form_type: Optional[str],
+        items: List[Dict[str, Any]],
+        user_id: Optional[str],
+        pk_field: str = "id",
+) -> None:
+    """社区版已移除工作流，不再挂载流程状态。"""
+    return
+
+
+async def _apply_view_source_readonly(
+        db: AsyncSession,
+        form_code: str,
+        permissions: Dict[str, Any],
+) -> None:
+    """主表绑定视图时，把写入类权限降为 false（视图表单只读）。"""
+    from sqlalchemy import select
+
+    from core.database_manager.object_type import (
+        OBJECT_TYPE_VIEW,
+        resolve_object_type,
+    )
+    from online_dev.form_manager.model import FormMeta
+
+    result = await db.execute(
+        select(FormMeta).where(
+            FormMeta.code == form_code,
+            FormMeta.is_deleted == False,
+        )
+    )
+    form = result.scalar_one_or_none()
+    if form is None:
+        return
+
+    object_type = await resolve_object_type(
+        form.db_config,
+        form.main_table,
+        form.main_table_schema or None,
+        form.main_table_database or None,
+    )
+    if object_type != OBJECT_TYPE_VIEW:
+        return
+
+    for action in ("add", "edit", "delete", "import"):
+        permissions[action] = False
+
 
 router = APIRouter(prefix="/form-data", tags=["表单数据"])
 
@@ -68,7 +184,15 @@ async def get_form_permissions(
         "import": false
     }
     """
-    return await get_user_form_permissions(form_code, request, db)
+    permissions = await get_user_form_permissions(form_code, request, db)
+
+    # 主表绑定数据库视图时仅可查看：写入类按钮统一置灰
+    try:
+        await _apply_view_source_readonly(db, form_code, permissions)
+    except Exception as e:
+        logger.warning("识别视图数据源失败，保持原权限: %s", e)
+
+    return permissions
 
 
 @router.get("/{form_code}/field-permissions", summary="获取当前用户的字段权限")
@@ -323,6 +447,15 @@ async def list_form_data(
             search_fields=search_field_list
         )
 
+        await _enrich_workflow_status_on_items(
+            db,
+            form_code,
+            getattr(service.form_meta, "form_type", None),
+            result.get("items") or [],
+            getattr(request.state, "user_id", None),
+            pk_field=getattr(service, "main_pk_field", None) or "id",
+        )
+
         _api_t4 = time.perf_counter()
         logger.info(f"[API list 耗时] ===== API 总耗时: {(_api_t4 - _api_t0) * 1000:.1f}ms (form={form_code}, page={page}) =====")
 
@@ -380,6 +513,14 @@ async def list_form_data_cursor(
             data_scope=data_scope,
             search=search,
             search_fields=search_field_list
+        )
+        await _enrich_workflow_status_on_items(
+            db,
+            form_code,
+            getattr(service.form_meta, "form_type", None),
+            result.get("items") or [],
+            getattr(request.state, "user_id", None),
+            pk_field=getattr(service, "main_pk_field", None) or "id",
         )
         return result
     except Exception as e:
@@ -485,23 +626,138 @@ async def get_form_data(
         raise handle_db_error(e)
 
 
+@router.get(
+    "/{form_code}/detail/{pk}/files/info",
+    summary="获取表单记录附件元数据（跟随表单查看权限）",
+)
+async def get_form_record_files_info(
+        form_code: str,
+        pk: str,
+        request: Request,
+        ids: str = Query(..., description="文件ID，逗号分隔"),
+        db: AsyncSession = Depends(get_db),
+):
+    """批量获取属于该表单记录的附件元信息，不要求文件所有者 ACL。"""
+    file_ids = [part.strip() for part in (ids or "").split(",") if part.strip()]
+    try:
+        await assert_form_files_readable(db, request, form_code, pk, file_ids)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise handle_db_error(e)
+
+    from core.file_manager.service import FileManagerService
+
+    result = []
+    for file_id in file_ids:
+        file_obj = await FileManagerService.get_by_id(db, file_id)
+        if not file_obj or file_obj.type != "file":
+            raise HTTPException(status_code=404, detail=f"文件不存在: {file_id}")
+        result.append(
+            {
+                "id": file_obj.id,
+                "name": file_obj.name,
+                "type": file_obj.type,
+                "size": file_obj.size,
+                "file_size": file_obj.size,
+                "mime_type": file_obj.mime_type,
+                "md5": file_obj.md5,
+                "file_ext": file_obj.file_ext,
+            }
+        )
+    return result
+
+
+@router.get(
+    "/{form_code}/detail/{pk}/files/{file_id}/access-token/url",
+    summary="获取表单记录附件临时访问URL（跟随表单查看权限）",
+)
+async def get_form_record_file_url_with_token(
+        form_code: str,
+        pk: str,
+        file_id: str,
+        request: Request,
+        expires_in: int = Query(
+            default=3600,
+            alias="expiresIn",
+            ge=60,
+            le=86400,
+            description="过期时间（秒），60~86400",
+        ),
+        db: AsyncSession = Depends(get_db),
+):
+    """校验表单查看权限与附件归属后，签发 stream 临时令牌。"""
+    try:
+        await assert_form_files_readable(db, request, form_code, pk, [file_id])
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise handle_db_error(e)
+
+    from core.file_manager.service import FileManagerService
+    from core.file_manager.temp_token_service import FileAccessTokenService
+
+    file_obj = await FileManagerService.get_by_id(db, file_id)
+    if not file_obj or file_obj.type != "file":
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    ip_address = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    user_id = getattr(request.state, "user_id", None)
+
+    token_obj = await FileAccessTokenService.create_token(
+        db=db,
+        file_id=file_id,
+        expires_in_seconds=expires_in,
+        user_id=user_id,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        purpose="stream",
+    )
+
+    file_url = f"/api/core/file_manager/stream/{file_id}?token={token_obj.token}"
+    return {
+        "url": file_url,
+        "token": token_obj.token,
+        "expiresAt": token_obj.expires_at,
+        "expires_at": token_obj.expires_at,
+    }
+
+
+@router.get("/{form_code}/my-submission", summary="获取当前用户在指定视图的提交记录")
+async def get_my_submission(
+        form_code: str,
+        request: Request,
+        view_id: str = Query(..., description="表单视图 ID"),
+        db: AsyncSession = Depends(get_db),
+):
+    await check_form_permission(form_code, "add", request, db)
+    try:
+        submission_id = await find_my_submission_id(db, form_code, view_id)
+        return {"id": submission_id}
+    except FormViewSubmitError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.post("/{form_code}", summary="新增表单数据")
 async def create_form_data(
         form_code: str,
         data: FormDataCreateIn,
         request: Request,
+        view_id: Optional[str] = Query(None, description="表单视图 ID"),
         db: AsyncSession = Depends(get_db),
 ):
     """新增表单数据（含子表）"""
-    # 权限校验：新增权限
     await check_form_permission(form_code, "add", request, db)
-    
+
     try:
+        await ensure_can_submit(db, form_code, view_id)
         service = await FormDataService.create_service(db, form_code)
         return await service.create(db, data.model_dump())
+    except FormViewSubmitError as e:
+        raise HTTPException(status_code=409, detail={"code": e.code, "message": str(e)})
     except Exception as e:
         raise handle_db_error(e)
-
 
 @router.put("/{form_code}/{pk}", summary="更新表单数据")
 async def update_form_data(
@@ -564,42 +820,7 @@ async def batch_delete_form_data(
 
 # 临时导出文件存储（file_id -> 文件路径，仅当前 worker 进程可见）
 _export_temp_files: Dict[str, Path] = {}
-
-
-def _get_export_temp_dir() -> Path:
-    return Path(tempfile.gettempdir()) / "form_export"
-
-
-def _is_valid_export_file_id(file_id: str) -> bool:
-    if not file_id or "/" in file_id or "\\" in file_id or ".." in file_id:
-        return False
-    try:
-        uuid.UUID(file_id)
-    except ValueError:
-        return False
-    return True
-
-
-def _resolve_export_file_path(file_id: str) -> Optional[Path]:
-    """解析导出文件路径。多 worker 时内存索引不共享，需回退到共享临时目录。"""
-    if not _is_valid_export_file_id(file_id):
-        return None
-    file_path = _export_temp_files.get(file_id)
-    if file_path and file_path.exists():
-        return file_path
-    temp_dir = _get_export_temp_dir().resolve()
-    for suffix in (".xlsx", ".zip"):          # 导出图片时落的是 .zip（§071）
-        disk_path = (temp_dir / f"{file_id}{suffix}").resolve()
-        try:
-            disk_path.relative_to(temp_dir)
-        except ValueError:
-            continue
-        if disk_path.exists():
-            return disk_path
-    return None
-
-
-# 导出图片时各卷的卷号：file_id -> part（文件名里带「第N卷」要用；下载请求也会带 ?part=N）
+# 导出图片时各卷的卷号：file_id -> part（§071）
 _export_temp_parts: Dict[str, int] = {}
 
 
@@ -625,6 +846,57 @@ def _persist_export_bytes(data: bytes, suffix: str = ".xlsx") -> str:
     asyncio.create_task(cleanup())
     return file_id
 
+
+def _get_export_temp_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "form_export"
+
+
+def _is_valid_export_file_id(file_id: str) -> bool:
+    if not file_id or "/" in file_id or "\\" in file_id or ".." in file_id:
+        return False
+    try:
+        uuid.UUID(file_id)
+    except ValueError:
+        return False
+    return True
+
+
+def _resolve_export_file_path(file_id: str) -> Optional[Path]:
+    """解析导出文件路径。多 worker 时内存索引不共享，需回退到共享临时目录。"""
+    if not _is_valid_export_file_id(file_id):
+        return None
+    file_path = _export_temp_files.get(file_id)
+    if file_path and file_path.exists():
+        return file_path
+    temp_dir = _get_export_temp_dir().resolve()
+    for ext in (".xlsx", ".zip"):
+        disk_path = (temp_dir / f"{file_id}{ext}").resolve()
+        try:
+            disk_path.relative_to(temp_dir)
+        except ValueError:
+            continue
+        if disk_path.exists():
+            return disk_path
+    return None
+
+
+def _export_download_headers(form_code: str, file_path: Path) -> dict:
+    """按导出文件后缀生成 Content-Type / Content-Disposition。"""
+    suffix = (file_path.suffix or ".xlsx").lower()
+    if suffix == ".zip":
+        media_type = "application/zip"
+        filename = f"{form_code}_export.zip"
+    else:
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = f"{form_code}_export.xlsx"
+    return {
+        "media_type": media_type,
+        "headers": {
+            "Content-Disposition": f"attachment; filename={filename}"
+        },
+        "filename": filename,
+        "format": "zip" if suffix == ".zip" else "xlsx",
+    }
 
 def _parse_export_query_params(query_params: dict) -> Tuple[
     Dict[str, Any], List[Dict[str, str]], Optional[str], Optional[List[str]]
@@ -720,38 +992,39 @@ async def export_form_data(
 ):
     """
     导出表单数据到 Excel（流式导出，支持大数据量）
-
+    
     - 使用分批查询避免内存溢出
     - 支持字段选择和子表导出
     - 支持查询条件过滤导出（与列表查询保持一致）
     - 最大导出行数根据服务器内存动态计算
-    - includeImages=true（§071）：图片列改成「图片文件夹相对路径」并**打包成多卷 zip**，
-      每卷一个 fileId 落临时文件，响应变成 {"parts": n, "files": [{part, fileId, downloadUrl}]}
-      （这种导出请优先走 /export/sse，界面用的就是 SSE）
     """
     # 权限校验：导出权限
     await check_form_permission(form_code, "export", request, db)
-
+    
     try:
         body = await request.json()
         include_sub_tables = body.get("includeSubTables", False)
         selected_fields = body.get("selectedFields", [])
-        query_params = body.get("queryParams", {})
+        export_as_zip = bool(body.get("exportAsZip", False))
         include_images = bool(body.get("includeImages", False))
-
-        if include_sub_tables and selected_fields and "id" not in selected_fields:
-            selected_fields = ["id"] + selected_fields
-
+        query_params = body.get("queryParams", {})
+        
+        if include_sub_tables and selected_fields:
+            service_pre = await FormDataService.create_service(db, form_code)
+            pk_field = service_pre.main_pk_field
+            if pk_field not in selected_fields:
+                selected_fields = [pk_field] + selected_fields
+        
         filters, sort_list, search, search_fields = _parse_export_query_params(query_params)
         default_filters = await _apply_default_filters_from_query(query_params, request)
         if default_filters:
             filters.update(default_filters)
 
         service = await FormDataService.create_service(db, form_code)
-
+        
         from online_dev.form_data_manager.dependencies import get_data_scope_filter
         data_scope = await get_data_scope_filter(form_code, request, db)
-
+        
         if include_images:
             volume_files: List[Dict[str, Any]] = []
 
@@ -775,11 +1048,11 @@ async def export_form_data(
                 search=search,
                 search_fields=search_fields,
                 include_images=True,
-                on_volume=on_volume
+                on_volume=on_volume,
             )
             return {"parts": len(volume_files), "files": volume_files}
 
-        excel_buffer = await service.export_to_excel_streaming(
+        buffer = await service.export_to_excel_streaming(
             db=db,
             selected_fields=selected_fields if selected_fields else None,
             include_sub_tables=include_sub_tables,
@@ -788,11 +1061,20 @@ async def export_form_data(
             filters=filters if filters else None,
             sort_list=sort_list if sort_list else None,
             search=search,
-            search_fields=search_fields
+            search_fields=search_fields,
+            export_as_zip=export_as_zip,
         )
         
+        if export_as_zip:
+            return StreamingResponse(
+                buffer,
+                media_type="application/zip",
+                headers={
+                    "Content-Disposition": f"attachment; filename={form_code}_export.zip"
+                }
+            )
         return StreamingResponse(
-            excel_buffer,
+            buffer,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={
                 "Content-Disposition": f"attachment; filename={form_code}_export.xlsx"
@@ -821,11 +1103,15 @@ async def export_form_data_sse(
     body = await request.json()
     include_sub_tables = body.get("includeSubTables", False)
     selected_fields = body.get("selectedFields", [])
-    query_params = body.get("queryParams", {})
+    export_as_zip = bool(body.get("exportAsZip", False))
     include_images = bool(body.get("includeImages", False))
+    query_params = body.get("queryParams", {})
 
-    if include_sub_tables and selected_fields and "id" not in selected_fields:
-        selected_fields = ["id"] + selected_fields
+    if include_sub_tables and selected_fields:
+        service_pre = await FormDataService.create_service(db, form_code)
+        pk_field = service_pre.main_pk_field
+        if pk_field not in selected_fields:
+            selected_fields = [pk_field] + selected_fields
 
     filters, sort_list, search, search_fields = _parse_export_query_params(query_params)
     default_filters = await _apply_default_filters_from_query(query_params, request)
@@ -842,6 +1128,8 @@ async def export_form_data_sse(
     async def on_progress(processed: int, total: int, stage: str = "querying"):
         if stage == "generating":
             percent = 99.0
+        elif stage == "packing_files":
+            percent = 92.0
         elif total > 0:
             percent = round(processed / total * 90, 1)
         else:
@@ -853,11 +1141,10 @@ async def export_form_data_sse(
     async def run_export():
         try:
             logger.debug("SSE run_export 开始执行")
-            volume_files: List[Dict[str, Any]] = []   # 导图片时：每卷一个 zip（§071）
+            volume_files: List[Dict[str, Any]] = []
             total_bytes = 0
 
             async def on_volume(part_no, buf) -> None:
-                """每封一卷就落一个临时文件，避免多卷攒在内存里。"""
                 nonlocal total_bytes
                 data = buf.getvalue()
                 total_bytes += len(data)
@@ -875,7 +1162,7 @@ async def export_form_data_sse(
                 sort_list=sort_list if sort_list else None,
                 search=search,
                 search_fields=search_fields,
-                on_progress=on_progress
+                on_progress=on_progress,
             )
 
             if include_images:
@@ -883,17 +1170,42 @@ async def export_form_data_sse(
                 await service.export_to_excel_streaming(**export_kwargs)
                 file_id = volume_files[0]["fileId"] if volume_files else None
             else:
+                export_kwargs["export_as_zip"] = export_as_zip
                 excel_buffer = await service.export_to_excel_streaming(**export_kwargs)
                 logger.debug("SSE export_to_excel_streaming 完成，开始写文件")
-                buffer_bytes = excel_buffer.getvalue()
-                file_id = _persist_export_bytes(buffer_bytes, ".xlsx")
-                total_bytes = len(buffer_bytes)
 
+                buffer_bytes = excel_buffer.getvalue()
+                total_bytes = len(buffer_bytes)
+                file_id = str(uuid.uuid4())
+                temp_dir = _get_export_temp_dir()
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                ext = ".zip" if export_as_zip else ".xlsx"
+                file_path = temp_dir / f"{file_id}{ext}"
+                file_path.write_bytes(buffer_bytes)
+                _export_temp_files[file_id] = file_path
+                logger.debug(f"SSE 导出文件已保存: {file_path}, 大小: {len(buffer_bytes)} bytes")
+
+                async def cleanup():
+                    await asyncio.sleep(300)
+                    _export_temp_files.pop(file_id, None)
+                    try:
+                        file_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                asyncio.create_task(cleanup())
+
+            filename = (
+                f"{form_code}_export.zip" if (include_images or export_as_zip)
+                else f"{form_code}_export.xlsx"
+            )
+            export_format = "zip" if (include_images or export_as_zip) else "xlsx"
             completed_payload = {
                 "fileId": file_id,          # 兼容旧前端：单卷/第一份
                 "fileIds": volume_files,    # 导图片时是全部卷（part + fileId）
                 "parts": len(volume_files),
                 "total": total_bytes,
+                "filename": filename,
+                "format": export_format,
             }
             completed_msg = f"event: completed\ndata: {json.dumps(completed_payload, ensure_ascii=False)}\n\n"
             logger.debug(f"SSE 即将推送 completed 事件: fileId={file_id}, parts={len(volume_files)}")
@@ -944,7 +1256,7 @@ async def download_export_file(
         part: int = 0,
         db: AsyncSession = Depends(get_db),
 ):
-    """下载 SSE 导出生成的临时文件（普通导出是 .xlsx；导出图片时是某一卷 .zip）"""
+    """下载 SSE 导出生成的临时文件（xlsx / zip）"""
     await check_form_permission(form_code, "export", request, db)
 
     file_path = _resolve_export_file_path(file_id)
@@ -978,7 +1290,7 @@ async def download_export_file(
         media_type=media_type,
         headers={
             "Content-Disposition": f"attachment; filename={filename}"
-        }
+        },
     )
 
 
@@ -1003,19 +1315,19 @@ async def download_import_template(
         raise handle_db_error(e)
 
 
-@router.post("/{form_code}/import/excel", summary="从 Excel 导入数据")
+@router.post("/{form_code}/import/excel", summary="从 Excel/ZIP 导入数据")
 async def import_form_data(
         form_code: str,
         request: Request,
-        file: UploadFile = File(..., description="Excel 文件 (.xlsx)"),
+        file: UploadFile = File(..., description="Excel (.xlsx) 或含 Excel+附件的 ZIP (.zip)"),
         mode: str = Form(default="append", description="导入模式：append（追加）或 overwrite（覆盖）"),
         data_handling: str = Form(default="insert_only", description="数据处理方式：insert_only / update_only / upsert"),
-        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名；多个字段用逗号分隔（多字段为 AND 匹配）"),
+        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名（本地补丁 §022：多个字段用逗号分隔，多字段为 AND 匹配）"),
         validate_only: bool = Form(default=False, description="是否仅验证数据，不执行实际导入"),
         db: AsyncSession = Depends(get_db),
 ):
     """
-    从 Excel 导入数据
+    从 Excel 或 ZIP（Excel + 附件）导入数据
     
     - mode: 导入模式
       - append: 追加模式（默认），保留现有数据
@@ -1026,11 +1338,12 @@ async def import_form_data(
       - upsert: 更新已有数据，不存在则新增
     - match_field: 更新/upsert 模式下用于匹配已有数据的字段名
     - validate_only: 仅验证模式，只检查数据是否合规，不执行实际导入
+    - ZIP：包内恰好一个 .xlsx，附件列填写 ZIP 内文件名（多个用分号分隔）
     """
     await check_form_permission(form_code, "import", request, db)
     
-    if not file.filename.endswith(".xlsx"):
-        raise HTTPException(status_code=400, detail="只支持 .xlsx 格式")
+    if not _is_import_upload_filename(file.filename):
+        raise HTTPException(status_code=400, detail="只支持 .xlsx 或 .zip 格式")
     
     if mode not in ("append", "overwrite"):
         raise HTTPException(status_code=400, detail="mode 参数只能是 append 或 overwrite")
@@ -1044,8 +1357,9 @@ async def import_form_data(
     try:
         service = await FormDataService.create_service(db, form_code)
         content = await file.read()
-        success, fail, errors = await service.import_from_excel(
-            db, content, mode=mode, validate_only=validate_only,
+        success, fail, errors = await service.import_from_upload(
+            db, content, filename=file.filename or "",
+            mode=mode, validate_only=validate_only,
             data_handling=data_handling, match_field=match_field or None
         )
         
@@ -1080,10 +1394,10 @@ async def import_form_data(
 async def validate_import_data_sse(
         form_code: str,
         request: Request,
-        file: UploadFile = File(..., description="Excel 文件 (.xlsx)"),
+        file: UploadFile = File(..., description="Excel (.xlsx) 或含 Excel+附件的 ZIP (.zip)"),
         mode: str = Form(default="append", description="导入模式：append（追加）或 overwrite（覆盖）"),
         data_handling: str = Form(default="insert_only", description="数据处理方式：insert_only / update_only / upsert"),
-        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名；多个字段用逗号分隔（多字段为 AND 匹配）"),
+        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名（本地补丁 §022：多个字段用逗号分隔，多字段为 AND 匹配）"),
         db: AsyncSession = Depends(get_db),
 ):
     """
@@ -1096,8 +1410,8 @@ async def validate_import_data_sse(
     """
     await check_form_permission(form_code, "import", request, db)
 
-    if not file.filename or not file.filename.endswith(".xlsx"):
-        raise HTTPException(status_code=400, detail="只支持 .xlsx 格式")
+    if not _is_import_upload_filename(file.filename):
+        raise HTTPException(status_code=400, detail="只支持 .xlsx 或 .zip 格式")
 
     if mode not in ("append", "overwrite"):
         raise HTTPException(status_code=400, detail="mode 参数只能是 append 或 overwrite")
@@ -1109,20 +1423,13 @@ async def validate_import_data_sse(
         raise HTTPException(status_code=400, detail="更新模式下必须指定 match_field")
 
     content = await file.read()
+    upload_filename = file.filename or ""
     service = await FormDataService.create_service(db, form_code)
 
     progress_queue: asyncio.Queue = asyncio.Queue()
 
     async def on_progress(processed: int, total: int, stage: str, success: int, fail: int):
-        if total > 0:
-            if stage == "parsing":
-                percent = round(processed / total * 60, 1)
-            elif stage == "validating":
-                percent = 60 + round(processed / total * 39, 1)
-            else:
-                percent = round(processed / total * 99, 1)
-        else:
-            percent = 0
+        percent = _validate_progress_percent(processed, total, stage)
         await progress_queue.put(
             f"event: progress\ndata: {json.dumps({'processed': processed, 'total': total, 'percent': percent, 'stage': stage}, ensure_ascii=False)}\n\n"
         )
@@ -1130,8 +1437,9 @@ async def validate_import_data_sse(
     async def run_validate():
         try:
             logger.debug(f"SSE validate 开始: form_code={form_code}")
-            success, fail, errors = await service.import_from_excel(
-                db, content, mode=mode, validate_only=True,
+            success, fail, errors = await service.import_from_upload(
+                db, content, filename=upload_filename,
+                mode=mode, validate_only=True,
                 data_handling=data_handling,
                 match_field=match_field or None,
                 on_progress=on_progress
@@ -1197,10 +1505,10 @@ async def validate_import_data_sse(
 async def import_form_data_sse(
         form_code: str,
         request: Request,
-        file: UploadFile = File(..., description="Excel 文件 (.xlsx)"),
+        file: UploadFile = File(..., description="Excel (.xlsx) 或含 Excel+附件的 ZIP (.zip)"),
         mode: str = Form(default="append", description="导入模式：append（追加）或 overwrite（覆盖）"),
         data_handling: str = Form(default="insert_only", description="数据处理方式：insert_only / update_only / upsert"),
-        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名；多个字段用逗号分隔（多字段为 AND 匹配）"),
+        match_field: str = Form(default="", description="更新模式下用于匹配已有数据的字段名（本地补丁 §022：多个字段用逗号分隔，多字段为 AND 匹配）"),
         db: AsyncSession = Depends(get_db),
 ):
     """
@@ -1208,15 +1516,18 @@ async def import_form_data_sse(
 
     SSE 事件类型：
     - progress: {processed, total, percent, stage, success, fail}
+      - stage="unpacking" 解压 ZIP
+      - stage="resolving_files" 上传附件
       - stage="parsing" 解析 Excel 阶段
+      - stage="validating" 校验阶段
       - stage="importing" 写入数据库阶段
     - completed: {success, fail, errors, message} 导入完成
     - error: {message} 导入失败
     """
     await check_form_permission(form_code, "import", request, db)
 
-    if not file.filename or not file.filename.endswith(".xlsx"):
-        raise HTTPException(status_code=400, detail="只支持 .xlsx 格式")
+    if not _is_import_upload_filename(file.filename):
+        raise HTTPException(status_code=400, detail="只支持 .xlsx 或 .zip 格式")
 
     if mode not in ("append", "overwrite"):
         raise HTTPException(status_code=400, detail="mode 参数只能是 append 或 overwrite")
@@ -1228,20 +1539,13 @@ async def import_form_data_sse(
         raise HTTPException(status_code=400, detail="更新模式下必须指定 match_field")
 
     content = await file.read()
+    upload_filename = file.filename or ""
     service = await FormDataService.create_service(db, form_code)
 
     progress_queue: asyncio.Queue = asyncio.Queue()
 
     async def on_progress(processed: int, total: int, stage: str, success: int, fail: int):
-        if total > 0:
-            if stage == "parsing":
-                percent = round(processed / total * 20, 1)
-            elif stage == "validating":
-                percent = 20 + round(processed / total * 10, 1)
-            else:
-                percent = 30 + round(processed / total * 69, 1)
-        else:
-            percent = 0
+        percent = _import_progress_percent(processed, total, stage)
         await progress_queue.put(
             f"event: progress\ndata: {json.dumps({'processed': processed, 'total': total, 'percent': percent, 'stage': stage, 'success': success, 'fail': fail}, ensure_ascii=False)}\n\n"
         )
@@ -1249,8 +1553,9 @@ async def import_form_data_sse(
     async def run_import():
         try:
             logger.debug(f"SSE import 开始: form_code={form_code}, mode={mode}, data_handling={data_handling}")
-            success, fail, errors = await service.import_from_excel(
-                db, content, mode=mode, validate_only=False,
+            success, fail, errors = await service.import_from_upload(
+                db, content, filename=upload_filename,
+                mode=mode, validate_only=False,
                 data_handling=data_handling,
                 match_field=match_field or None,
                 on_progress=on_progress

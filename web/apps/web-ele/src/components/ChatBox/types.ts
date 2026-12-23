@@ -37,6 +37,23 @@ export interface Attachment {
 }
 
 // 推理步骤（智能体）
+export interface KnowledgeCitation {
+  index: number;
+  /** 检索上下文中的原始序号（展示重排后保留） */
+  source_index?: number;
+  segment_id?: string;
+  paragraph_id?: string;
+  document_id?: string;
+  document_name?: string;
+  file_id?: string;
+  file_type?: string;
+  knowledge_base_id?: string;
+  knowledge_base_name?: string;
+  score?: number;
+  content_preview?: string;
+  match_source?: string;
+}
+
 export interface ReasoningStep {
   type:
     | 'action'
@@ -51,10 +68,16 @@ export interface ReasoningStep {
   content: string;
   tool?: string;
   params?: Record<string, any>;
+  arguments?: Record<string, any>;
   result?: any;
   node_id?: string;
   node_type?: string;
+  node_label?: string;
   output?: any;
+  query?: string;
+  results?: KnowledgeCitation[];
+  citations_used?: number[];
+  loop_iteration?: number;
   /** 步骤状态：running 执行中，completed 已完成 */
   status?: 'completed' | 'running';
   timestamp?: string;
@@ -131,6 +154,12 @@ export interface ChatMessage {
   voice?: VoiceMessage;
   /** 对话流交互配置（等待用户输入时） */
   interaction?: InteractionConfig;
+  /** 下一步建议（展示在输入框上方，点击直接发送） */
+  suggested_replies?: string[];
+  /**
+   * 发给模型的上下文文本（与 UI 展示 content 分离，脚本 AI 等场景使用）
+   */
+  modelContent?: string;
 }
 
 // ChatBox Props

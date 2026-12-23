@@ -351,7 +351,7 @@ class FormListDesignNode(BaseNode):
                 item_type = item.get('type', '')
                 
                 # 跳过布局组件，递归处理其子元素
-                if item_type in ['grid', 'row', 'card', 'tabs', 'collapse', 'divider', 'alert', 'timeline', 'text', 'html', 'spacer', 'title', 'steps']:
+                if item_type in ['grid', 'row', 'card', 'tabs', 'zq-tabs', 'collapse', 'zq-collapse', 'divider', 'alert', 'timeline', 'text', 'html', 'spacer', 'title', 'steps']:
                     if item.get('children'):
                         extract_from_items(item.get('children', []))
                     if item.get('columns'):

@@ -1,0 +1,148 @@
+name: ${APP_NAME:-zq-platform}
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.12.1
+    container_name: ${APP_NAME:-zq-platform}-qdrant
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    ports:
+      - "${QDRANT_PORT_MAPPING:-6333}"
+    networks:
+      - zq-network
+
+  elasticsearch:
+    build:
+      context: .
+      dockerfile: docker/elasticsearch/Dockerfile
+    image: zq-platform-elasticsearch:latest
+    container_name: ${APP_NAME:-zq-platform}-elasticsearch
+    hostname: elasticsearch
+    restart: unless-stopped
+    environment:
+      node.name: elasticsearch
+      cluster.name: ${APP_NAME:-zq-platform}-es
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      bootstrap.memory_lock: "false"
+      node.store.allow_mmap: ${ES_ALLOW_MMAP:-false}
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms512m -Xmx512m}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || bash -c ':> /dev/tcp/127.0.0.1/9200' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
+    ports:
+      - "${ES_PORT:-9200}:9200"
+    networks:
+      - zq-network
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile
+    image: zq-platform-backend:latest
+    container_name: ${APP_NAME:-zq-platform}-backend
+    restart: unless-stopped
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      ENV: prod
+      APP_NAME: ${APP_NAME:-zq-platform}
+      APP_VERSION: ${APP_VERSION:-2.1.0}
+      DB_TYPE: ${DB_TYPE:-postgresql}
+      DB_HOST: ${DB_HOST:?请设置 DB_HOST 指向外部数据库地址}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_USER: ${DB_USER:?请设置 DB_USER 数据库用户}
+      DB_PASSWORD: ${DB_PASSWORD:?请设置 DB_PASSWORD 数据库密码}
+      DB_NAME: ${DB_NAME:-zq_platform}
+      DB_SCHEMA: ${DB_SCHEMA:-}
+      REDIS_HOST: ${REDIS_HOST:?请设置 REDIS_HOST 指向外部 Redis 地址}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
+      REDIS_DB: ${REDIS_DB:-0}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?请设置 JWT_SECRET_KEY 生产环境密钥}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-30}
+      FILE_STORAGE_TYPE: ${FILE_STORAGE_TYPE:-local}
+      FILE_STORAGE_LOCAL_PATH: ${FILE_STORAGE_LOCAL_PATH:-/app/storage}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
+      CACHE_PREFIX: ${CACHE_PREFIX:-zq-platform:prod:}
+      DINGTALK_REDIRECT_URI: ${DINGTALK_REDIRECT_URI:-}
+      DINGTALK_H5_REDIRECT_URI: ${DINGTALK_H5_REDIRECT_URI:-}
+      VECTOR_STORE_TYPE: qdrant
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      QDRANT_GRPC_PORT: 6334
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT_PREFER_GRPC: ${QDRANT_PREFER_GRPC:-false}
+      FULLTEXT_STORE_TYPE: elasticsearch
+      ES_HOST: ${ES_HOST:-elasticsearch}
+      ES_PORT: 9200
+      ES_USERNAME: ${ES_USERNAME:-}
+      ES_PASSWORD: ${ES_PASSWORD:-}
+      ES_INDEX_PREFIX: ${ES_INDEX_PREFIX:-zq_knowledge}
+      ES_USE_SSL: ${ES_USE_SSL:-false}
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-onlyoffice-jwt-secret-change-me}
+      BASE_URL: ${BASE_URL:-http://localhost:8000}
+    volumes:
+      - backend_storage:/app/storage
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    ports:
+      - "${BACKEND_PORT_MAPPING:-8000}"
+    networks:
+      - zq-network
+
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile.direct
+    image: zq-platform-web-direct:latest
+    container_name: ${APP_NAME:-zq-platform}-web
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${WEB_PORT:-80}:80"
+    networks:
+      - zq-network
+
+volumes:
+  qdrant_data:
+    name: ${APP_NAME:-zq-platform}-qdrant-data
+  elasticsearch_data:
+    name: ${APP_NAME:-zq-platform}-elasticsearch-data
+  backend_storage:
+    name: ${APP_NAME:-zq-platform}-backend-storage
+
+networks:
+  zq-network:
+    name: ${APP_NAME:-zq-platform}-network
+    driver: bridge

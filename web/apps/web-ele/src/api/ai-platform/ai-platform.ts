@@ -1,5 +1,6 @@
 import { requestClient } from '#/api/request';
-import { streamRequestClient } from '#/api/stream-request';
+import { streamRequest, streamRequestClient } from '#/api/stream-request';
+import type { StreamEventHandler } from '#/api/stream-request';
 import { useAppContextStore } from '#/store/app-context';
 
 /**
@@ -86,6 +87,7 @@ export interface LLMModel {
   id: string;
   provider_id: string;
   provider_name: string;
+  provider_type?: string;
   model_name: string;
   display_name: string;
   model_type: string;
@@ -669,6 +671,230 @@ export async function getNodeSchemasApi() {
   return requestClient.get<NodeSchema[]>(`${BASE_URL}/workflow/nodes/schemas`);
 }
 
+/** Excel 解析预览 */
+export interface ExcelParsePreviewInput {
+  file_source?: 'bytes' | 'file_id' | 'file_url';
+  file_id?: string;
+  file_url?: string;
+  file_bytes?: string;
+  parse_config?: Record<string, any>;
+}
+
+export interface ExcelParsePreviewResult {
+  success: boolean;
+  error_message?: string;
+  headers?: string[];
+  preview_rows?: Record<string, any>[];
+  meta?: Record<string, any>;
+  errors?: Array<{ row?: number; column?: string; message: string; raw_value?: any }>;
+  grid_preview?: Record<string, any>;
+  scalar?: Record<string, any>;
+}
+
+export async function excelParsePreviewApi(data: ExcelParsePreviewInput) {
+  return requestClient.post<ExcelParsePreviewResult>(
+    `${BASE_URL}/workflow/excel-parse/preview`,
+    data,
+  );
+}
+
+export interface WordGeneratePreviewInput {
+  generate_mode?: string;
+  filename?: string;
+  title?: string;
+  font_name?: string;
+  font_size?: number;
+  content_source?: string;
+  content_variable?: string;
+  content_template?: string;
+  template_file_id?: string;
+  context_source?: string;
+  context_variable?: string;
+  inline_context?: string;
+  mock_variables?: Record<string, any>;
+}
+
+export interface WordGeneratePreviewResult {
+  success: boolean;
+  error_message?: string;
+  file_name?: string;
+  file_size?: number;
+  generate_mode?: string;
+  text_preview?: string;
+}
+
+export async function wordGeneratePreviewApi(data: WordGeneratePreviewInput) {
+  return requestClient.post<WordGeneratePreviewResult>(
+    `${BASE_URL}/workflow/word-generate/preview`,
+    data,
+  );
+}
+
+export interface ExcelParseTemplateItem {
+  id: string;
+  name: string;
+  code: string;
+  description?: string;
+  config?: Record<string, any>;
+  sample_file_id?: string;
+}
+
+export async function listExcelParseTemplatesApi(params?: {
+  name?: string;
+  page?: number;
+  pageSize?: number;
+}) {
+  return requestClient.get<{ items: ExcelParseTemplateItem[]; total: number }>(
+    `${BASE_URL}/workflow/excel-parse/templates`,
+    { params },
+  );
+}
+
+export async function createExcelParseTemplateApi(data: {
+  name: string;
+  code: string;
+  description?: string;
+  config?: Record<string, any>;
+  sample_file_id?: string;
+}) {
+  return requestClient.post<{ id: string; name: string; code: string }>(
+    `${BASE_URL}/workflow/excel-parse/templates`,
+    data,
+  );
+}
+
+export async function updateExcelParseTemplateApi(
+  id: string,
+  data: Partial<{
+    name: string;
+    code: string;
+    description: string;
+    config: Record<string, any>;
+    sample_file_id: string;
+  }>,
+) {
+  return requestClient.put(`${BASE_URL}/workflow/excel-parse/templates/${id}`, data);
+}
+
+export async function deleteExcelParseTemplateApi(id: string) {
+  return requestClient.delete(`${BASE_URL}/workflow/excel-parse/templates/${id}`);
+}
+
+export interface HttpNodeTestInput {
+  config: Record<string, any>;
+  mock_variables?: Record<string, any>;
+}
+
+export interface HttpNodeTestResult {
+  success: boolean;
+  output?: any;
+  output_variables?: Record<string, any>;
+  elapsed_time?: number;
+  metadata?: Record<string, any>;
+  error?: string;
+}
+
+export async function httpNodeTestApi(data: HttpNodeTestInput) {
+  const res = await requestClient.post<
+    HttpNodeTestResult | { data?: HttpNodeTestResult; message?: string }
+  >(`${BASE_URL}/workflow/nodes/http/test`, data);
+  return (res as { data?: HttpNodeTestResult }).data ?? (res as HttpNodeTestResult);
+}
+
+export interface CodeNodeTestInput {
+  config: Record<string, any>;
+  mock_variables?: Record<string, any>;
+}
+
+export interface CodeNodeTestResult {
+  success: boolean;
+  output?: any;
+  output_variables?: Record<string, any>;
+  elapsed_time?: number;
+  error?: string;
+  logs?: string[];
+}
+
+export async function codeNodeTestApi(data: CodeNodeTestInput) {
+  const res = await requestClient.post<
+    CodeNodeTestResult | { data?: CodeNodeTestResult; message?: string }
+  >(`${BASE_URL}/workflow/nodes/code/test`, data);
+  return (res as { data?: CodeNodeTestResult }).data ?? (res as CodeNodeTestResult);
+}
+
+export interface WorkflowCodeAIInputItem {
+  variable: string;
+  default_value?: string;
+}
+
+export interface WorkflowCodeAIUpstreamVariable {
+  key: string;
+  label?: string;
+  node_id?: string;
+  node_label?: string;
+}
+
+export interface WorkflowCodeAIRequest {
+  user_description: string;
+  model_id: string;
+  current_code?: string;
+  inputs?: WorkflowCodeAIInputItem[];
+  output_variable?: string;
+  upstream_variables?: WorkflowCodeAIUpstreamVariable[];
+  conversation_history?: Array<{ role: string; content: string }>;
+  enable_thinking?: boolean;
+}
+
+export interface WorkflowCodeAIStreamEvent {
+  type: 'thought' | 'content' | 'complete' | 'error';
+  content?: string;
+  thought?: string;
+  reasoning?: string;
+  code?: string;
+  intent?: 'chat' | 'code';
+  edit_mode?: 'replace' | 'write' | null;
+  replacements?: Array<{ old_string: string; new_string: string }>;
+  message?: string;
+}
+
+export interface WorkflowCodeAIResult {
+  intent?: 'chat' | 'code';
+  thought?: string;
+  reasoning?: string;
+  code?: string;
+  edit_mode?: 'replace' | 'write' | null;
+  replacements?: Array<{ old_string: string; new_string: string }>;
+}
+
+export function workflowCodeAIStreamApi(
+  data: WorkflowCodeAIRequest,
+  handlers: StreamEventHandler<WorkflowCodeAIStreamEvent>,
+) {
+  return streamRequest<WorkflowCodeAIStreamEvent>(
+    `${import.meta.env.VITE_GLOB_API_URL}${BASE_URL}/workflow/nodes/code/ai/stream`,
+    {
+      method: 'POST',
+      body: data,
+      timeout: 120_000,
+    },
+    handlers,
+  );
+}
+
+export async function workflowCodeAIApi(data: WorkflowCodeAIRequest) {
+  const res = await requestClient.post<
+    WorkflowCodeAIResult | { data?: WorkflowCodeAIResult; message?: string }
+  >(`${BASE_URL}/workflow/nodes/code/ai`, data);
+  return (res as { data?: WorkflowCodeAIResult }).data ?? (res as WorkflowCodeAIResult);
+}
+
+export async function httpNodeParseCurlApi(curl: string) {
+  const res = await requestClient.post<
+    Record<string, any> | { data?: Record<string, any>; message?: string }
+  >(`${BASE_URL}/workflow/nodes/http/parse-curl`, { curl });
+  return (res as { data?: Record<string, any> }).data ?? res;
+}
+
 /** Snowflake 连接测试输入 */
 export interface SnowflakeConnectionTestInput {
   auth_type: 'externalbrowser' | 'key_pair' | 'password';
@@ -884,6 +1110,7 @@ export async function runWorkflowApi(
 export interface WorkflowStreamEvent {
   type:
     | 'answer'
+    | 'assistant_message'
     | 'complete'
     | 'error'
     | 'llm_chunk'
@@ -897,6 +1124,7 @@ export interface WorkflowStreamEvent {
     | 'node_start'
     | 'parallel_complete'
     | 'parallel_start'
+    | 'resume'
     | 'start'
     | 'waiting_input';
   config?: any;
@@ -912,6 +1140,7 @@ export interface WorkflowStreamEvent {
   error_message?: string;
   message?: string;
   warnings?: string[];
+  metadata?: Record<string, any>;
   outputs?: Record<string, any>;
   total_tokens?: number;
   timestamp?: string; // ISO 格式时间戳
@@ -921,6 +1150,11 @@ export interface WorkflowStreamEvent {
   };
   // LLM 流式输出字段
   accumulated_content?: string; // 累积内容
+  node_is_finish?: boolean;
+  source?: 'intermediate' | 'primary';
+  chat_mode?: boolean;
+  display_output?: null | string;
+  streamed_content?: string;
   // 并行执行字段
   branches?: string[]; // 并行分支 ID 列表
   branch_results?: Record<string, any>; // 各分支执行结果
@@ -1081,6 +1315,12 @@ export interface Agent {
   enable_streaming: boolean;
   knowledge_base_ids: string[];
   knowledge_config: Record<string, any>;
+  mcp_server_ids?: string[];
+  tool_config?: {
+    enable_platform_tools?: boolean;
+    platform_tool_names?: null | string[];
+    platform_allow_write?: boolean;
+  };
   conversation_count: number;
   message_count: number;
   total_tokens: number;
@@ -1130,6 +1370,12 @@ export interface AgentCreateInput {
   workflow_id?: string;
   knowledge_base_ids?: string[];
   knowledge_config?: Record<string, any>;
+  mcp_server_ids?: string[];
+  tool_config?: {
+    enable_platform_tools?: boolean;
+    platform_tool_names?: null | string[];
+    platform_allow_write?: boolean;
+  };
   is_public?: boolean;
 }
 
@@ -1153,6 +1399,12 @@ export interface AgentUpdateInput {
   workflow_id?: string;
   knowledge_base_ids?: string[];
   knowledge_config?: Record<string, any>;
+  mcp_server_ids?: string[];
+  tool_config?: {
+    enable_platform_tools?: boolean;
+    platform_tool_names?: null | string[];
+    platform_allow_write?: boolean;
+  };
   is_public?: boolean;
   enable_memory?: boolean;
   memory_window?: number;
@@ -1173,6 +1425,22 @@ export interface AgentConversation {
   sys_create_datetime?: string;
 }
 
+/** 知识库引用结果 */
+export interface KnowledgeCitation {
+  index: number;
+  segment_id?: string;
+  paragraph_id?: string;
+  document_id?: string;
+  document_name?: string;
+  file_id?: string;
+  file_type?: string;
+  knowledge_base_id?: string;
+  knowledge_base_name?: string;
+  score?: number;
+  content_preview?: string;
+  match_source?: string;
+}
+
 /** 推理步骤 */
 export interface ReasoningStep {
   type:
@@ -1187,6 +1455,9 @@ export interface ReasoningStep {
   tool?: string;
   params?: Record<string, any>;
   timestamp: string;
+  query?: string;
+  results?: KnowledgeCitation[];
+  citations_used?: number[];
   // 对话流模式：节点信息
   node_id?: string;
   node_type?: string;
@@ -1271,6 +1542,9 @@ export interface AgentChatEvent {
   conversation_id?: string;
   tokens_used?: number;
   elapsed_time?: number;
+  query?: string;
+  results?: KnowledgeCitation[];
+  result_count?: number;
   config?: WaitingInputConfig;
   // 对话流模式：节点执行事件
   node_id?: string;
@@ -1356,10 +1630,17 @@ export interface AgentImportInput {
   workflow_code?: string;
   knowledge_base_codes?: string[];
   knowledge_config?: Record<string, any>;
+  mcp_server_codes?: string[];
+  tool_config?: {
+    enable_platform_tools?: boolean;
+    platform_tool_names?: null | string[];
+    platform_allow_write?: boolean;
+  };
   enable_memory?: boolean;
   memory_window?: number;
   enable_streaming?: boolean;
   is_public?: boolean;
+  status?: string;
 }
 
 /** 智能体导入预检查请求 */
@@ -1491,6 +1772,7 @@ export function sendAgentMessageStream(
     conversation_id?: string;
     form_code?: string;
     message: string;
+    re_chat?: boolean;
   },
   onEvent: (event: AgentChatEvent) => void,
   onError?: (error: Error) => void,
@@ -1606,6 +1888,7 @@ export interface KnowledgeBase {
   chunk_strategy: string;
   chunk_size: number;
   chunk_overlap: number;
+  paragraph_size: number;
   separator?: string;
   retrieval_mode: string;
   top_k: number;
@@ -1615,8 +1898,10 @@ export interface KnowledgeBase {
   retrieval_weight: number;
   process_rules?: Record<string, any>;
   indexing_technique: string;
+  knowledge_type?: string;
   document_count: number;
   segment_count: number;
+  paragraph_count: number;
   total_token_count: number;
   total_char_count: number;
   status: string;
@@ -1655,6 +1940,7 @@ export interface KnowledgeBaseCreateInput {
   chunk_strategy?: string;
   chunk_size?: number;
   chunk_overlap?: number;
+  paragraph_size?: number;
   separator?: string;
   retrieval_mode?: string;
   top_k?: number;
@@ -1664,6 +1950,7 @@ export interface KnowledgeBaseCreateInput {
   retrieval_weight?: number;
   process_rules?: Record<string, any>;
   indexing_technique?: string;
+  knowledge_type?: string;
 }
 
 /** 更新知识库 */
@@ -1676,6 +1963,7 @@ export interface KnowledgeBaseUpdateInput {
   chunk_strategy?: string;
   chunk_size?: number;
   chunk_overlap?: number;
+  paragraph_size?: number;
   separator?: string;
   retrieval_mode?: string;
   top_k?: number;
@@ -1685,6 +1973,7 @@ export interface KnowledgeBaseUpdateInput {
   retrieval_weight?: number;
   process_rules?: Record<string, any>;
   indexing_technique?: string;
+  knowledge_type?: string;
   status?: string;
   is_global?: boolean;
 }
@@ -1696,9 +1985,12 @@ export interface KnowledgeDocument {
   file_id?: string;
   name: string;
   file_type: string;
+  source_type?: string;
+  source_meta?: Record<string, any>;
   file_size: number;
   content_hash: string;
   segment_count: number;
+  paragraph_count?: number;
   token_count: number;
   char_count: number;
   status: string;
@@ -1718,8 +2010,11 @@ export interface KnowledgeDocumentListItem {
   file_id?: string;
   name: string;
   file_type: string;
+  source_type?: string;
+  source_meta?: Record<string, any>;
   file_size: number;
   segment_count: number;
+  paragraph_count?: number;
   token_count: number;
   status: string;
   duplicate_warning?: string;
@@ -1761,6 +2056,52 @@ export interface KnowledgeRetrievalResult {
   keywords?: string[];
   match_source?: 'annotation' | 'fulltext' | 'vector';
   parent_content?: string;
+  paragraph_id?: string;
+}
+
+/** 分段正则预设 */
+export interface SplitPatternItem {
+  key: string;
+  label: string;
+  pattern: string;
+}
+
+/** 确认入库 - 检索块 */
+export interface BatchCreateSegmentInput {
+  answer?: string;
+  content: string;
+  metadata?: Record<string, any>;
+  paragraph_position?: number;
+  paragraph_title?: string;
+}
+
+/** 确认入库 - 逻辑段 */
+export interface BatchCreateParagraphInput {
+  content: string;
+  problem_list?: string[];
+  title?: string;
+}
+
+/** 确认入库 - 索引配置快照 */
+export interface BatchCreateIndexOptions {
+  chunk_overlap?: number;
+  chunk_size?: number;
+  chunk_strategy?: string;
+  paragraph_size?: number;
+  patterns?: string[];
+  process_rules?: Record<string, any>;
+  with_filter?: boolean;
+}
+
+/** 确认入库 - 单文档 */
+export interface BatchCreateDocumentInput {
+  index_options?: BatchCreateIndexOptions;
+  mode?: 'paragraphs' | 'segments';
+  name: string;
+  paragraphs?: BatchCreateParagraphInput[];
+  segments?: BatchCreateSegmentInput[];
+  source_file_id?: string;
+  source_type?: string;
 }
 
 /** 分块预览项 */
@@ -1772,6 +2113,10 @@ export interface ChunkPreviewItem {
   word_count: number;
   answer?: string;
   metadata?: Record<string, any>;
+  paragraph_position?: number;
+  paragraph_title?: string;
+  paragraph_preview?: string;
+  title?: string;
 }
 
 /** 分块预览响应 */
@@ -1781,6 +2126,10 @@ export interface ChunkPreviewResponse {
   strategy: string;
   chunk_size: number;
   chunk_overlap: number;
+  paragraph_size: number;
+  paragraph_count: number;
+  parser_used?: string;
+  ocr_used?: boolean;
 }
 
 /** 检索响应 */
@@ -1866,11 +2215,106 @@ export async function getKnowledgeDocumentListApi(
 /** 添加文档 */
 export async function addKnowledgeDocumentApi(
   kbId: string,
-  data: { file_id: string; name?: string },
+  data: { file_id: string; name?: string; source_type?: string },
 ) {
   return requestClient.post<KnowledgeDocument>(
     `${BASE_URL}/knowledge/${kbId}/documents`,
     data,
+  );
+}
+
+/** QA 导入 */
+export async function importQaDocumentApi(
+  kbId: string,
+  data: { file_id: string; name?: string },
+) {
+  return requestClient.post<KnowledgeDocument>(
+    `${BASE_URL}/knowledge/${kbId}/documents/qa`,
+    data,
+  );
+}
+
+/** Table 导入 */
+export async function importTableDocumentApi(
+  kbId: string,
+  data: { file_id: string; name?: string },
+) {
+  return requestClient.post<KnowledgeDocument>(
+    `${BASE_URL}/knowledge/${kbId}/documents/table`,
+    data,
+  );
+}
+
+/** Web 站点导入 */
+export async function importWebDocumentsApi(
+  kbId: string,
+  data: {
+    follow_links?: boolean;
+    name?: string;
+    selector?: string;
+    url: string;
+  },
+) {
+  return requestClient.post(`${BASE_URL}/knowledge/${kbId}/documents/web`, data);
+}
+
+/** Web 文档同步 */
+export async function syncWebDocumentApi(
+  kbId: string,
+  data: { document_id?: string; url?: string },
+) {
+  return requestClient.post<KnowledgeDocument>(
+    `${BASE_URL}/knowledge/${kbId}/documents/web/sync`,
+    data,
+  );
+}
+
+/** 导出 QA/Table 模板 */
+export async function downloadTableTemplateApi(
+  templateType: 'qa' | 'table' = 'qa',
+) {
+  return requestClient.get<Blob>(
+    `${BASE_URL}/knowledge/documents/table-template`,
+    {
+      params: { template_type: templateType },
+      responseType: 'blob',
+    },
+  );
+}
+
+/** 文档分段预览（split） */
+export async function splitDocumentApi(
+  kbId: string,
+  data: {
+    file_id: string;
+    name?: string;
+    patterns?: string[];
+    paragraph_size?: number;
+    source_type?: string;
+    with_filter?: boolean;
+  },
+) {
+  return requestClient.post<ChunkPreviewResponse>(
+    `${BASE_URL}/knowledge/${kbId}/documents/split`,
+    data,
+  );
+}
+
+/** 获取分段正则预设列表 */
+export async function getSplitPatternApi(kbId: string) {
+  return requestClient.get<SplitPatternItem[]>(
+    `${BASE_URL}/knowledge/${kbId}/documents/split_pattern`,
+  );
+}
+
+/** 确认分段批量入库 */
+export async function batchCreateDocumentsApi(
+  kbId: string,
+  documents: BatchCreateDocumentInput[],
+) {
+  return requestClient.put<KnowledgeDocument[]>(
+    `${BASE_URL}/knowledge/${kbId}/documents/batch_create`,
+    { documents },
   );
 }
 
@@ -1902,9 +2346,15 @@ export async function deleteKnowledgeDocumentApi(kbId: string, docId: string) {
 }
 
 /** 重新索引文档 */
-export async function reindexKnowledgeDocumentApi(kbId: string, docId: string) {
+export async function reindexKnowledgeDocumentApi(
+  kbId: string,
+  docId: string,
+  reindexFromFile = false,
+) {
   return requestClient.post(
     `${BASE_URL}/knowledge/${kbId}/documents/${docId}/reindex`,
+    null,
+    { params: { reindex_from_file: reindexFromFile } },
   );
 }
 
@@ -1956,6 +2406,13 @@ export async function getDocumentSegmentListApi(
   );
 }
 
+/** 获取分段详情 */
+export async function getKnowledgeSegmentApi(kbId: string, segmentId: string) {
+  return requestClient.get<KnowledgeSegment>(
+    `${BASE_URL}/knowledge/${kbId}/segments/${segmentId}`,
+  );
+}
+
 /** 更新分段 */
 export async function updateKnowledgeSegmentApi(
   kbId: string,
@@ -1997,9 +2454,12 @@ export async function deleteKnowledgeSegmentApi(
 
 /** 知识库检索 */
 export async function retrieveKnowledgeApi(data: {
+  exclude_paragraph_ids?: string[];
+  exclude_segment_ids?: string[];
   knowledge_base_ids: string[];
   metadata_filter?: Record<string, any>;
   query: string;
+  re_chat?: boolean;
   rerank_enabled?: boolean;
   rerank_model_id?: string;
   retrieval_mode?: string;
@@ -2020,8 +2480,12 @@ export async function chunkPreviewApi(
     chunk_size?: number;
     chunk_strategy?: string;
     file_id: string;
+    paragraph_size?: number;
+    patterns?: string[];
     process_rules?: Record<string, any>;
     separator?: string;
+    source_type?: string;
+    with_filter?: boolean;
   },
 ) {
   return requestClient.post<ChunkPreviewResponse>(
@@ -2100,6 +2564,77 @@ export async function reindexAnnotationsApi(kbId: string) {
   );
 }
 
+// ==================== 术语表 ====================
+
+export interface KnowledgeTerm {
+  id: string;
+  knowledge_base_id: string;
+  content: string;
+  sys_create_datetime?: string;
+  sys_update_datetime?: string;
+}
+
+/** 获取术语列表 */
+export async function getTermListApi(
+  kbId: string,
+  params?: { keyword?: string; page?: number; pageSize?: number },
+) {
+  return requestClient.get<PaginatedResponse<KnowledgeTerm>>(
+    `${BASE_URL}/knowledge/${kbId}/terms`,
+    { params },
+  );
+}
+
+/** 创建术语 */
+export async function createTermApi(kbId: string, data: { content: string }) {
+  return requestClient.post<KnowledgeTerm>(
+    `${BASE_URL}/knowledge/${kbId}/terms`,
+    data,
+  );
+}
+
+/** 批量创建术语 */
+export async function batchCreateTermsApi(
+  kbId: string,
+  data: { contents: string[] },
+) {
+  return requestClient.post<PaginatedResponse<KnowledgeTerm>>(
+    `${BASE_URL}/knowledge/${kbId}/terms/batch`,
+    data,
+  );
+}
+
+/** 更新术语 */
+export async function updateTermApi(
+  kbId: string,
+  termId: string,
+  data: { content: string },
+) {
+  return requestClient.put<KnowledgeTerm>(
+    `${BASE_URL}/knowledge/${kbId}/terms/${termId}`,
+    data,
+  );
+}
+
+/** 删除术语 */
+export async function deleteTermApi(kbId: string, termId: string) {
+  return requestClient.delete(`${BASE_URL}/knowledge/${kbId}/terms/${termId}`);
+}
+
+/** 刷新关键词索引 */
+export async function refreshTermKeywordsApi(kbId: string) {
+  return requestClient.post(
+    `${BASE_URL}/knowledge/${kbId}/terms/refresh-keywords`,
+  );
+}
+
+/** 重建全文索引 */
+export async function rebuildFulltextIndexApi(kbId: string) {
+  return requestClient.post(
+    `${BASE_URL}/knowledge/${kbId}/fulltext/rebuild`,
+  );
+}
+
 // ============ 命中统计 API ============
 
 /** 命中统计项 */
@@ -2162,5 +2697,158 @@ export async function getRetrievalLogsApi(params?: {
   return requestClient.get<PaginatedResponse<RetrievalLog>>(
     `${BASE_URL}/knowledge/retrieval-logs`,
     { params },
+  );
+}
+
+// ============ MCP 管理 API ============
+
+export interface McpSettings {
+  enabled: boolean;
+  allow_write: boolean;
+  allow_design: boolean;
+  allow_schema_write: boolean;
+  enabled_tool_names: string[] | null;
+  rate_limit_per_minute: number;
+}
+
+export interface McpToolItem {
+  name: string;
+  description: string;
+  risk: 'read' | 'write' | string;
+  source: string;
+  parameters: Record<string, any>;
+}
+
+export interface McpCallLogItem {
+  id: string;
+  user_id?: string;
+  username?: string;
+  tool_name: string;
+  risk: string;
+  ok: boolean;
+  latency_ms: number;
+  error_code: string;
+  argument_summary: Record<string, any>;
+  source?: string;
+  server_code?: string;
+  agent_id?: string;
+  sys_create_datetime?: string;
+}
+
+export interface McpRemoteServer {
+  id: string;
+  name: string;
+  code: string;
+  transport: string;
+  endpoint_url: string;
+  auth_type: string;
+  auth_config: Record<string, any>;
+  status: string;
+  description: string;
+  enabled_tool_names?: string[] | null;
+  allow_write?: boolean;
+  last_test_at?: string | null;
+  last_test_ok?: boolean | null;
+  last_test_message?: string;
+  tool_count?: number;
+  sys_create_datetime?: string;
+}
+
+export interface McpRemoteServerInput {
+  name: string;
+  code?: string;
+  transport?: string;
+  endpoint_url?: string;
+  auth_type?: string;
+  auth_config?: Record<string, any>;
+  status?: string;
+  description?: string;
+  enabled_tool_names?: string[] | null;
+  allow_write?: boolean;
+}
+
+export interface McpRemoteToolPreview {
+  name: string;
+  full_name?: string;
+  description?: string;
+  risk?: string;
+  enabled?: boolean;
+  parameters?: Record<string, any>;
+}
+
+export interface McpServerTestResult {
+  ok: boolean;
+  protocol_version?: string;
+  tool_count?: number;
+  tools_preview?: McpRemoteToolPreview[];
+  message?: string;
+}
+
+export async function getMcpSettingsApi() {
+  return requestClient.get<McpSettings>(`${BASE_URL}/mcp-admin/settings`);
+}
+
+export async function updateMcpSettingsApi(data: Partial<McpSettings>) {
+  return requestClient.put<McpSettings>(`${BASE_URL}/mcp-admin/settings`, data);
+}
+
+export async function getMcpToolsApi() {
+  return requestClient.get<McpToolItem[]>(`${BASE_URL}/mcp-admin/tools`);
+}
+
+export async function getMcpLogsApi(params?: {
+  toolName?: string;
+  ok?: boolean;
+  source?: string;
+  agentId?: string;
+  page?: number;
+  pageSize?: number;
+}) {
+  return requestClient.get<PaginatedResponse<McpCallLogItem>>(
+    `${BASE_URL}/mcp-admin/logs`,
+    { params },
+  );
+}
+
+export async function getMcpServersApi(params?: {
+  page?: number;
+  pageSize?: number;
+}) {
+  return requestClient.get<PaginatedResponse<McpRemoteServer>>(
+    `${BASE_URL}/mcp-admin/servers`,
+    { params },
+  );
+}
+
+export async function createMcpServerApi(data: McpRemoteServerInput) {
+  return requestClient.post<McpRemoteServer>(
+    `${BASE_URL}/mcp-admin/servers`,
+    data,
+  );
+}
+
+export async function updateMcpServerApi(
+  serverId: string,
+  data: McpRemoteServerInput,
+) {
+  return requestClient.put<McpRemoteServer>(
+    `${BASE_URL}/mcp-admin/servers/${serverId}`,
+    data,
+  );
+}
+
+export async function deleteMcpServerApi(serverId: string) {
+  return requestClient.delete(`${BASE_URL}/mcp-admin/servers/${serverId}`);
+}
+
+export async function testMcpServerApi(serverId: string) {
+  return requestClient.post<McpServerTestResult>(
+    `${BASE_URL}/mcp-admin/servers/${serverId}/test`,
+  );
+}
+
+export async function getMcpServerToolsApi(serverId: string) {
+  return requestClient.get<McpRemoteToolPreview[]>(
+    `${BASE_URL}/mcp-admin/servers/${serverId}/tools`,
   );
 }

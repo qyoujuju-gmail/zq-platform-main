@@ -41,6 +41,7 @@ class FormMeta(BaseModel):
     # JSON 配置
     form_config = Column(JSON, default=dict, comment="表单设计配置")
     list_config = Column(JSON, default=dict, comment="列表设计配置")
+    views_config = Column(JSON, default=dict, comment="视图设计配置")
 
 
 class FormSubTable(BaseModel):

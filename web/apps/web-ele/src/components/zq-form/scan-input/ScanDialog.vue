@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import type { ScanMode } from '../shared/types';
 
 import { computed, ref } from 'vue';
@@ -7,7 +8,6 @@ import { $t } from '@vben/locales';
 
 import { QrcodeCapture, QrcodeStream } from 'vue-qrcode-reader';
 
-import { ZqDialog } from '#/components/zq-dialog';
 
 const props = withDefaults(
   defineProps<{

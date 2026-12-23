@@ -87,6 +87,15 @@
   border-top-right-radius: 8px;
 }
 
+/* 多级表头：分组表头单元格边框 */
+.el-table__header tr th.el-table__cell {
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.el-table__header tr:not(:last-child) th.el-table__cell {
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
 /* 表体圆角 - 底部 */
 .el-table__body-wrapper {
   border-bottom-right-radius: 8px;

@@ -23,6 +23,10 @@ import {
 } from '#/api/core/message';
 import { createNotificationWebSocket } from '#/api/core/websocket';
 import { $t } from '#/locales';
+import {
+  isWorkflowMessageLink,
+  notifyWorkflowUnavailable,
+} from '#/utils/community-edition';
 
 // 通知项类型
 export interface NotificationItem {
@@ -229,34 +233,27 @@ export function useNotification() {
 
     if (!linkType || !linkId) return;
 
-    // 根据关联类型跳转（新开tab）
+    if (isWorkflowMessageLink(linkType)) {
+      notifyWorkflowUnavailable();
+      return;
+    }
+
     let path = '';
     switch (linkType) {
       case 'announcement': {
         path = `/message/announcement-list`;
         break;
       }
-      case 'workflow_instance': {
-        path = `/app/workflow_center/workflow/initiated?id=${linkId}`;
-        break;
-      }
-      case 'workflow_task': {
-        path = `/app/workflow_center/workflow/pending?id=${linkId}`;
-        break;
-      }
       // No default
     }
     if (path) {
-      const url = router.resolve(path).href;
-      window.open(url, '_blank');
+      void router.push(path);
     }
   }
 
   // 查看公告详情
   function viewAnnouncementDetail(_item: AnnouncementItem) {
-    // 跳转到公告列表页（新开tab）
-    const url = router.resolve(`/message/announcement-list`).href;
-    window.open(url, '_blank');
+    void router.push('/message/announcement-list');
   }
 
   // 查看全部（根据当前 Tab 跳转）

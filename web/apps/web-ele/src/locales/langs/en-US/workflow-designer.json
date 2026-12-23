@@ -74,12 +74,14 @@
     "multiApproval": {
       "sequential": "Sequential",
       "parallel": "Countersign (All approve)",
-      "any": "Any (One approves)"
+      "any": "Any (One approves)",
+      "ratio": "Proportional"
     },
     "multiHandle": {
       "sequential": "Sequential",
-      "all": "All",
-      "any": "Any"
+      "all": "All complete",
+      "any": "Any one completes",
+      "ratio": "Proportional"
     },
     "sections": {
       "approvalSettings": "Approver Settings",
@@ -176,7 +178,10 @@
       "multiApproval": {
         "sequential": "Sequential",
         "parallel": "Countersign",
-        "any": "Any"
+        "any": "Any",
+        "ratio": "Proportional",
+        "ratioCount": "At least {count} approvals",
+        "ratioPercent": "{percent}% approval"
       },
       "summary": {
         "department": " dept(s)",
@@ -199,7 +204,10 @@
       "multiHandle": {
         "sequential": "Sequential",
         "all": "All",
-        "any": "Any"
+        "any": "Any",
+        "ratio": "Proportional",
+        "ratioCount": "At least {count} completions",
+        "ratioPercent": "{percent}% completion"
       },
       "summary": {
         "department": " dept(s)",
@@ -329,6 +337,8 @@
     "sourceReference": "Reference Library",
     "selectMatrix": "Select Matrix",
     "selectMatrixPlaceholder": "Select a published approval matrix",
+    "noPublishedMatrices": "No published approval matrices in this application. Create and publish one in Matrix Manager first.",
+    "sourceReferenceHint": "Select a published matrix from the dropdown above.",
     "tabGrid": "2D Grid",
     "tabSpreadsheet": "Matrix Sheet",
     "tabSettings": "Advanced",
@@ -482,15 +492,40 @@
     },
     "multiApproval": {
       "label": "Multi-person Approval",
-      "any": "Or-sign (Any one approves)",
-      "parallel": "And-sign (Everyone approves)",
+      "any": "Or-sign",
+      "anySuffix": "one approves",
+      "anyDesc": "One approves: any one approver passing moves to the next node; one rejection terminates the process",
+      "parallel": "And-sign",
+      "parallelSuffix": "all approve",
+      "parallelDesc": "All approve: all approvers must pass to move on; any rejection terminates the process",
+      "ratio": "Proportional",
+      "ratioDesc": "Move on when the configured count or percentage is met; reject rules apply",
       "sequential": "Sequential"
     },
     "multiHandle": {
       "label": "Multi-person Handling",
       "any": "Any (Any one completes)",
       "all": "All (Everyone completes)",
+      "ratio": "Proportional",
       "sequential": "Sequential"
+    },
+    "ratio": {
+      "modeLabel": "Pass Mode",
+      "modeCount": "By count",
+      "modePercent": "By percentage",
+      "valueLabel": "Pass Condition",
+      "valueCountSuffix": " approvers required",
+      "valuePercentSuffix": "% required",
+      "rejectRuleLabel": "Reject Rule",
+      "rejectOneVeto": "One-vote veto",
+      "rejectOneVetoDesc": "Any rejection terminates the process",
+      "rejectBlocking": "Blocking veto",
+      "rejectBlockingDesc": "Terminate only when remaining voters cannot meet the pass threshold",
+      "previewCount": "At least {required} of {total} must approve",
+      "previewPercent": "At least {percent}% ({required} of {total}) must approve",
+      "previewDynamicCount": "Calculated from actual approvers at runtime; at least {required} must approve",
+      "previewDynamicPercent": "Calculated from actual approvers at runtime; at least {percent}% must approve",
+      "previewNoAssignees": "Configure approvers first to preview the pass condition"
     },
     "timeout": {
       "label": "Timeout Settings",
@@ -563,7 +598,7 @@
         "delegate": "Delegate to others, return to self after completion",
         "transfer": "Transfer to others, self no longer involved",
         "add_sign": "Add approvers",
-        "reduce_sign": "Remove approvers (And-sign mode only)"
+        "reduce_sign": "Remove approvers (And-sign / proportional)"
       },
       "tips": {
         "title": "Action Guide",
@@ -572,7 +607,7 @@
         "delegate": "Delegate: Temporary delegation, returns to delegatee",
         "transfer": "Transfer: Permanent transfer, self no longer handles",
         "addSign": "Add Sign: Add approvers at the current node",
-        "reduceSign": "Reduce Sign: Only available in And-sign mode"
+        "reduceSign": "Reduce Sign: remove pending approvers in And-sign or proportional mode"
       },
       "types": {
         "approve": "Approve",
@@ -584,12 +619,69 @@
         "reduce_sign": "Reduce Sign"
       }
     },
+    "return": {
+      "label": "Return Settings",
+      "targetMode": {
+        "label": "Target Mode",
+        "approverChoice": "Approver Choice",
+        "fixed": "Fixed Target"
+      },
+      "allowedTargets": "Allowed Return Targets",
+      "specifiedNodes": "Specified Nodes",
+      "specifiedNodesPlaceholder": "Select returnable nodes",
+      "noUpstreamNodes": "No upstream approval/handle nodes before this node",
+      "defaultTarget": "Default Option",
+      "fixedTarget": "Fixed Return Target",
+      "targets": {
+        "initiator": "Initiator",
+        "previous": "Previous Node",
+        "specified": "Specified Nodes"
+      },
+      "resubmitMode": {
+        "label": "Resubmit Strategy",
+        "hint": "Applies only when returning to initiator",
+        "restartFromStart": "Restart from Beginning",
+        "returnToRejectNode": "Return to This Node"
+      }
+    },
     "permission": {
       "label": "Field Permissions",
       "hint": "Set form fields that can be viewed or edited at this node"
     },
+    "fieldPermissions": {
+      "editable": "Editable",
+      "readonly": "Read-only",
+      "hidden": "Hidden",
+      "fieldName": "Field",
+      "fieldType": "Type",
+      "access": "Access",
+      "searchPlaceholder": "Search by field name or type",
+      "setAllEditable": "Set all editable",
+      "setAllReadonly": "Set all read-only",
+      "setAllHidden": "Set all hidden",
+      "reset": "Reset",
+      "selectedCount": "{count} selected",
+      "empty": "No form fields",
+      "types": {
+        "input": "Text",
+        "textarea": "Textarea",
+        "number": "Number",
+        "input-number": "Number",
+        "date": "Date",
+        "datetime": "Datetime",
+        "date-picker": "Date",
+        "select": "Select",
+        "radio": "Radio",
+        "checkbox": "Checkbox",
+        "user-selector": "User",
+        "dept-selector": "Department",
+        "upload": "Upload",
+        "string": "Text"
+      }
+    },
     "segment": {
       "approver": "Approver",
+      "formBinding": "Form Binding",
       "actions": "Actions",
       "permissions": "Permissions",
       "handler": "Handler"
@@ -825,6 +917,7 @@
     "tabs": {
       "progress": "Progress",
       "form": "Form Content",
+      "forms": "Stage Forms",
       "flowchart": "Flowchart",
       "flowProgress": "Approval Path"
     },
@@ -846,6 +939,7 @@
     "noData": "No Data",
     "noApprovalRecord": "No Approval Record",
     "noFormContent": "No Form Content",
+    "noFormBindings": "No form data",
     "loadDataFailed": "Failed to load data",
     "loadFormDataFailed": "Failed to load form data",
     "systemAuto": "System Auto",
@@ -968,5 +1062,35 @@
         "fallback": "fallback assignee not resolved"
       }
     }
+  },
+  "formBinding": {
+    "mode": {
+      "label": "Form Mode",
+      "inherit": "Inherit Primary Form",
+      "create": "Create Stage Form",
+      "reuse": "Reuse Stage Form"
+    },
+    "formCode": "Stage Form",
+    "formCodePlaceholder": "Select a published form",
+    "reuseNode": "Reuse From Node",
+    "reuseNodePlaceholder": "Select the node that created the stage form",
+    "fieldMapping": "Field Prefill Mapping",
+    "fieldMappingHint": "When entering this node, copy primary form values into the stage form (optional; sub-table columns use \"subTable.field\", first row by default)",
+    "fieldMappingEmpty": "No prefill rules configured yet",
+    "addMapping": "Add Mapping",
+    "primaryFormColumn": "Primary Form",
+    "stageFormColumn": "Stage Form",
+    "selectPrimaryField": "Select primary form field",
+    "selectStageField": "Select stage form field",
+    "mainFieldGroup": "Main Fields",
+    "subFieldGroup": "Sub-table Fields",
+    "linkRule": "Link Back to Primary",
+    "linkRuleHint": "After creating the stage form, write its record ID into a primary form field (optional, any field type)",
+    "primaryLinkField": "Primary Link Field",
+    "primaryLinkFieldPlaceholder": "Select a primary form field",
+    "sourceField": "Source Field",
+    "targetField": "Target Field",
+    "inheritHint": "Uses the workflow primary form (default behavior)",
+    "startHint": "Start node usually inherits the primary form; configure here if a separate stage form is needed"
   }
 }

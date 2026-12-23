@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { FormMeta, FormSubTable } from '#/api/online-dev/form-manager';
 
 import { computed, ref, watch } from 'vue';
@@ -18,7 +19,11 @@ import {
 } from 'element-plus';
 
 import { getFormDetailApi } from '#/api/online-dev/form-manager';
-import { ZqDialog } from '#/components/zq-dialog';
+
+import {
+  extractFormDesignFields,
+  extractSubTableFieldsMapFromItems,
+} from '../utils/extractFormDesignFields';
 
 interface Props {
   formId: string;
@@ -46,38 +51,27 @@ const mainFields = ref<FieldInfo[]>([]);
 const subTableFields = ref<Record<string, FieldInfo[]>>({});
 const subTables = ref<FormSubTable[]>([]);
 
-function extractFieldsFromItems(items: any[], tableName?: string): FieldInfo[] {
-  const fields: FieldInfo[] = [];
-  if (!items || !Array.isArray(items)) return fields;
+function mapDesignFieldToFieldInfo(field: {
+  field: string;
+  label: string;
+  component: string;
+}): FieldInfo {
+  return {
+    field: field.field,
+    label: field.label,
+    type: field.component,
+    required: false,
+  };
+}
 
-  for (const item of items) {
-    if (item.type === 'grid' && item.columns) {
-      for (const col of item.columns) {
-        fields.push(...extractFieldsFromItems(col.children || [], tableName));
-      }
-    } else if (item.type === 'tabs' && item.items) {
-      for (const tab of item.items) {
-        fields.push(...extractFieldsFromItems(tab.children || [], tableName));
-      }
-    } else if (item.type === 'collapse' && item.items) {
-      for (const panel of item.items) {
-        fields.push(...extractFieldsFromItems(panel.children || [], tableName));
-      }
-    } else if (item.type === 'sub-table' && item.field && item.children) {
-      const stName = item.field;
-      const stFields = extractFieldsFromItems(item.children, stName);
-      subTableFields.value[stName] = stFields;
-    } else if (item.field) {
-      fields.push({
-        field: item.field,
-        label: item.label || item.field,
-        type: item.type || 'input',
-        required: item.required || false,
-        subTable: tableName,
-      });
-    }
+function mapSubTableFieldsMap(
+  map: Record<string, Array<{ field: string; label: string; component: string }>>,
+): Record<string, FieldInfo[]> {
+  const result: Record<string, FieldInfo[]> = {};
+  for (const [name, fields] of Object.entries(map)) {
+    result[name] = fields.map(mapDesignFieldToFieldInfo);
   }
-  return fields;
+  return result;
 }
 
 function extractFieldsFromTableConfigs(
@@ -124,7 +118,16 @@ async function loadFormDetail() {
 
     // 1) Try form_config.items (form design fields with labels)
     if (detail.form_config?.items?.length) {
-      mainFields.value = extractFieldsFromItems(detail.form_config.items);
+      const tableConfigs = detail.form_config.tableConfigs;
+      mainFields.value = extractFormDesignFields(detail.form_config.items, {
+        tableConfigs,
+        includeSystemFields: false,
+      }).map(mapDesignFieldToFieldInfo);
+      subTableFields.value = mapSubTableFieldsMap(
+        extractSubTableFieldsMapFromItems(detail.form_config.items, {
+          tableConfigs,
+        }),
+      );
     }
 
     // 2) Fallback: use tableConfigs (database table fields)
@@ -195,7 +198,7 @@ function getSampleValue(f: FieldInfo): string {
   if (t.includes('switch')) return 'false';
   if (t.includes('date') || t.includes('time'))
     return '"2025-01-01 00:00:00"';
-  if (t.includes('select') || t.includes('checkbox') || t.includes('cascader') || t.includes('tree'))
+  if (t.includes('select') || t.includes('checkbox') || t.includes('transfer') || t.includes('cascader') || t.includes('tree'))
     return '[]';
   if (t.includes('file') || t.includes('image') || t.includes('upload'))
     return '[]';

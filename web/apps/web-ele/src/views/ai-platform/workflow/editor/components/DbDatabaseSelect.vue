@@ -31,11 +31,18 @@ const emit = defineEmits<{
 const loading = ref(false);
 const options = ref<Array<{ name: string }>>([]);
 
-const supportsDatabaseCatalog = computed(() =>
-  ['postgresql', 'mysql', 'sqlserver'].includes(
-    (props.dbType || 'postgresql').toLowerCase(),
-  ),
-);
+const supportsDatabaseCatalog = computed(() => {
+  const type = (props.dbType || 'postgresql').toLowerCase();
+  return (
+    type === 'postgresql' ||
+    type === 'mysql' ||
+    type === 'sqlserver' ||
+    type === 'mssql' ||
+    type === 'azure_sql' ||
+    type === 'azuresql' ||
+    type === 'azure sql'
+  );
+});
 
 async function loadOptions(dbName: string) {
   if (!dbName || !supportsDatabaseCatalog.value) {

@@ -26,14 +26,20 @@ import {
   ElScrollbar,
 } from 'element-plus';
 
+import { IMAGE_PREVIEW_Z_INDEX } from '../shared/imagePreviewZIndex';
 import {
   getFilesInfo,
   getRecentImages,
   uploadFile as uploadFileApi,
 } from '#/api/core/file';
-import { getFileUrl } from '#/composables/useFileUrl';
+import { getFileUrl, type FormFileContext } from '#/composables/useFileUrl';
 
 import { ImageCropper } from '../../image-cropper';
+import {
+  isJsonStringListValue,
+  normalizeSelectorModelValue,
+  parseListLikeValue,
+} from '../shared/parseListLikeValue';
 
 defineOptions({
   name: 'ImageSelector',
@@ -72,6 +78,63 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<ImageSelectorEmits>();
 
 interface Props extends ImageSelectorProps {}
+
+const formFileContext = computed<FormFileContext | undefined>(() => {
+  if (
+    props.formCode &&
+    props.recordPk != null &&
+    String(props.recordPk).trim() !== ''
+  ) {
+    return { formCode: props.formCode, pk: String(props.recordPk) };
+  }
+  return undefined;
+});
+
+/** 本会话内新上传或从最近文件选入、尚未入库归属的 fileId */
+const sessionLocalFileIds = ref<Set<string>>(new Set());
+
+function markSessionLocalFile(fileId: string) {
+  if (!fileId) return;
+  const next = new Set(sessionLocalFileIds.value);
+  next.add(String(fileId));
+  sessionLocalFileIds.value = next;
+}
+
+function canUseAclFallback(fileId: string) {
+  return sessionLocalFileIds.value.has(String(fileId));
+}
+
+async function resolveFileUrl(fileId: string) {
+  const ctx = formFileContext.value;
+  if (!ctx) return getFileUrl(fileId);
+  const url = await getFileUrl(fileId, 3600, ctx);
+  if (url) return url;
+  if (canUseAclFallback(fileId)) return getFileUrl(fileId);
+  return '';
+}
+
+async function resolveFilesInfo(fileIds: string[]) {
+  const ctx = formFileContext.value;
+  if (!ctx) return getFilesInfo(fileIds);
+
+  const recordIds = fileIds.filter((id) => !canUseAclFallback(id));
+  const localIds = fileIds.filter((id) => canUseAclFallback(id));
+  const byId = new Map<string, any>();
+
+  if (recordIds.length > 0) {
+    const recordInfos = await getFilesInfo(recordIds, ctx);
+    for (const info of recordInfos || []) {
+      if (info?.id != null) byId.set(String(info.id), info);
+    }
+  }
+  if (localIds.length > 0) {
+    const localInfos = await getFilesInfo(localIds);
+    for (const info of localInfos || []) {
+      if (info?.id != null) byId.set(String(info.id), info);
+    }
+  }
+  return fileIds.map((id) => byId.get(String(id))).filter(Boolean);
+}
 
 const ASPECT_RATIO_PRESET_MAP: Record<string, number> = {
   '1:1': 1,
@@ -166,70 +229,89 @@ const cropperVisible = ref(false);
 const cropperImageSrc = ref('');
 const cropperImageData = ref<{ file: File }>();
 
+async function reloadConfirmedFromModel(newValue: typeof props.modelValue) {
+  const ids = parseListLikeValue(newValue);
+  if (ids.length === 0) {
+    confirmedImages.value = [];
+    return;
+  }
+
+  // 将 ID 转换为图片对象，先占位
+  const images = ids.map((id) => ({
+    id: String(id),
+    name: '',
+    path: '',
+    url: '',
+  }));
+  confirmedImages.value = images;
+
+  // 批量获取文件完整信息
+  resolveFilesInfo(ids)
+    .then((infos) => {
+      for (const info of infos) {
+        if (!info) continue;
+        const idx = confirmedImages.value.findIndex(
+          (item) => item.id === String(info.id),
+        );
+        if (idx !== -1 && confirmedImages.value[idx]) {
+          confirmedImages.value[idx] = {
+            ...confirmedImages.value[idx],
+            name: info.name || confirmedImages.value[idx]!.name,
+            size: info.file_size ?? info.size,
+            mime_type: info.mime_type,
+            sys_create_datetime: info.sys_create_datetime,
+          } as (typeof confirmedImages.value)[number];
+        }
+      }
+      confirmedImages.value = [...confirmedImages.value];
+    })
+    .catch(() => {});
+
+  // 异步加载每个图片的URL
+  for (const img of images) {
+    const imgId = img.id;
+    resolveFileUrl(imgId).then((url) => {
+      const updatedImages = [...confirmedImages.value];
+      const index = updatedImages.findIndex((item) => item.id === imgId);
+      if (index !== -1 && updatedImages[index]) {
+        updatedImages[index] = {
+          ...updatedImages[index],
+          url,
+        } as (typeof updatedImages)[number];
+        confirmedImages.value = updatedImages;
+      }
+    });
+  }
+}
+
 // 监听 modelValue 变化，加载已有图片
 watch(
   () => props.modelValue,
   async (newValue) => {
-    if (!newValue) {
-      confirmedImages.value = [];
-      return;
+    // json/jsonb 列回显常为 JSON 字符串，规范化为 ID 数组/单值
+    if (isJsonStringListValue(newValue)) {
+      const normalized = normalizeSelectorModelValue(newValue, props.multiple);
+      emit('update:modelValue', normalized);
+      emit('change', normalized);
     }
 
-    const ids = Array.isArray(newValue) ? newValue : [newValue];
-    if (ids.length === 0) {
-      confirmedImages.value = [];
-      return;
-    }
-
-    // 将 ID 转换为图片对象，先占位
-    const images = ids.map((id) => ({
-      id: String(id),
-      name: '',
-      path: '',
-      url: '',
-    }));
-    confirmedImages.value = images;
-
-    // 批量获取文件完整信息
-    getFilesInfo(ids.map(String))
-      .then((infos) => {
-        for (const info of infos) {
-          if (!info) continue;
-          const idx = confirmedImages.value.findIndex(
-            (item) => item.id === String(info.id),
-          );
-          if (idx !== -1 && confirmedImages.value[idx]) {
-            confirmedImages.value[idx] = {
-              ...confirmedImages.value[idx],
-              name: info.name || confirmedImages.value[idx]!.name,
-              size: info.file_size ?? info.size,
-              mime_type: info.mime_type,
-              sys_create_datetime: info.sys_create_datetime,
-            } as (typeof confirmedImages.value)[number];
-          }
-        }
-        confirmedImages.value = [...confirmedImages.value];
-      })
-      .catch(() => {});
-
-    // 异步加载每个图片的URL
-    for (const img of images) {
-      const imgId = img.id;
-      getFileUrl(imgId).then((url) => {
-        const updatedImages = [...confirmedImages.value];
-        const index = updatedImages.findIndex((item) => item.id === imgId);
-        if (index !== -1 && updatedImages[index]) {
-          updatedImages[index] = {
-            ...updatedImages[index],
-            url,
-          } as (typeof updatedImages)[number];
-          confirmedImages.value = updatedImages;
-        }
-      });
-    }
+    await reloadConfirmedFromModel(newValue);
   },
   { immediate: true },
 );
+
+// 业务上下文晚到时补拉
+watch(formFileContext, async (ctx, prev) => {
+  if (
+    !ctx ||
+    (prev && ctx.formCode === prev.formCode && ctx.pk === prev.pk)
+  ) {
+    return;
+  }
+  if (parseListLikeValue(props.modelValue).length > 0) {
+    await reloadConfirmedFromModel(props.modelValue);
+  }
+});
 
 // 计算属性：acceptString
 const acceptString = computed(() => {
@@ -289,6 +371,18 @@ const displayAsCircle = computed(
     Math.abs((resolvedAspectRatio.value ?? 1) - 1) < 0.001,
 );
 
+/** 仅接受正数像素；忽略表单设计器传入的 CSS 布局值（如 "100%"） */
+function resolveTriggerPx(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim())) {
+    const n = Number(value.trim());
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return undefined;
+}
+
 // 触发器展示样式（尺寸 + 比例）
 const triggerDisplayStyle = computed(() => {
   const style: Record<string, string> = {
@@ -296,12 +390,15 @@ const triggerDisplayStyle = computed(() => {
     flexShrink: '0',
   };
 
-  if (props.width || props.height) {
-    if (props.width) {
-      style.width = `${props.width}px`;
+  const triggerWidth = resolveTriggerPx(props.width);
+  const triggerHeight = resolveTriggerPx(props.height);
+
+  if (triggerWidth || triggerHeight) {
+    if (triggerWidth) {
+      style.width = `${triggerWidth}px`;
     }
-    if (props.height) {
-      style.height = `${props.height}px`;
+    if (triggerHeight) {
+      style.height = `${triggerHeight}px`;
     }
     style.paddingTop = '0';
     return style;
@@ -389,6 +486,7 @@ function selectRecentImage(img: {
     progress: 100,
   });
   selectedImages.value.add(img.id);
+  markSessionLocalFile(img.id);
 }
 
 // 打开对话框
@@ -596,6 +694,7 @@ async function uploadSingleImage(file: File) {
       if (item) {
         item.id = String(response.id);
         item.path = response.path || '';
+        markSessionLocalFile(item.id);
         // 使用 getFileUrl 生成正确的 API 访问 URL
         getFileUrl(String(response.id)).then((url) => {
           item.url = url;
@@ -699,6 +798,7 @@ async function handleRetryUpload(image: UploadingImage) {
     if (response && response.id) {
       image.id = String(response.id);
       image.path = response.path || '';
+      markSessionLocalFile(image.id);
       // 使用 getFileUrl 生成正确的 API 访问 URL
       getFileUrl(String(response.id)).then((url) => {
         image.url = url;
@@ -1327,7 +1427,7 @@ defineExpose({
         v-if="previewVisible"
         :url-list="previewImageUrls"
         :initial-index="previewInitialIndex"
-        :z-index="3000"
+        :z-index="IMAGE_PREVIEW_Z_INDEX"
         :hide-on-click-modal="true"
         @close="handleClosePreview"
       />
@@ -1606,7 +1706,6 @@ defineExpose({
   flex: 1;
   min-height: 400px;
   overflow: hidden;
-  background-color: hsl(var(--background));
 }
 
 .is-dragging {

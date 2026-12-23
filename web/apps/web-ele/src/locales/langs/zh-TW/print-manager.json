@@ -1,0 +1,227 @@
+{
+  "title": "列印範本",
+  "addTemplate": "新建範本",
+  "editTemplate": "編輯範本",
+  "editInfo": "編輯資訊",
+  "copy": "複製",
+  "copyTemplate": "複製範本",
+  "copyTitle": "複製範本",
+  "copyCodePlaceholder": "請輸入新範本的編碼",
+  "templateName": "範本名稱",
+  "templateCode": "範本編碼",
+  "codePattern": "字母開頭，僅字母數字底線",
+  "category": "分類",
+  "description": "描述",
+  "basicInfo": "基礎資訊",
+  "templateDesign": "範本設計",
+  "design": "設計",
+  "publish": "發佈",
+  "unpublish": "取消發佈",
+  "publishSuccess": "發佈成功",
+  "unpublishSuccess": "已取消發佈「{name}」",
+  "unpublishFailed": "取消發佈失敗",
+  "confirmUnpublish": "確定取消發佈該範本？",
+  "unpublishConfirmTitle": "取消發佈",
+  "publishConfirm": "確定發佈該列印範本？發佈前會校驗資料集別名（含表單子表虛擬別名）是否衝突；發佈後可透過腳本 $printTemplate 套打使用。",
+  "publishConfirmTitle": "發佈範本",
+  "deleteConfirm": "確定要刪除範本 \"{name}\" 嗎？",
+  "deleteConfirmTitle": "刪除確認",
+  "deleteSuccess": "已刪除「{name}」",
+  "saveSuccess": "儲存成功",
+  "createSuccess": "建立成功",
+  "copySuccess": "複製成功",
+  "statusDraft": "草稿",
+  "statusPublished": "已發佈",
+  "searchPlaceholder": "搜尋名稱/編碼",
+  "allStatus": "全部狀態",
+  "categoryOther": "其他",
+  "loadFailed": "載入失敗",
+  "placeholder": {
+    "name": "請輸入範本名稱",
+    "code": "請輸入範本編碼",
+    "description": "請輸入描述"
+  },
+  "editor": {
+    "autoSave": {
+      "saving": "儲存中...",
+      "saved": "已儲存",
+      "unsaved": "未儲存"
+    },
+    "helpTooltip": "使用說明"
+  },
+  "help": {
+    "title": "列印範本使用說明",
+    "example": "範例",
+    "overview": {
+      "title": "概述",
+      "body": "列印範本用於設計套打版式：綁定資料源 / 線上表單 / 審批上下文後，在畫布上拖入文字、表格、圖片等元素，透過雙花括號變數將業務資料填入版式，發佈後可在表單按鈕、審批流或腳本中呼叫。"
+    },
+    "quickStart": {
+      "title": "快速開始",
+      "step1": "在左側「資料集」中新增資料源、線上表單或審批上下文，並設定別名（如 order、approval）。",
+      "step2": "從元件面板拖入文字、表格、圖片、條碼等元素到畫布。",
+      "step3": "在屬性面板或變數選擇器中綁定欄位路徑（如 order.customer_name）。",
+      "step4": "填寫列印參數並點擊「套用參數」，預覽真實資料效果。",
+      "step5": "儲存後返回列表發佈範本；發佈後即可在業務側套打。"
+    },
+    "dataset": {
+      "title": "資料集",
+      "intro": "每個資料集有唯一別名。綁定路徑以別名為根，例如 alias.field。請避免別名互相衝突（含表單子表虛擬別名 alias_子表名）。",
+      "dataSource": {
+        "title": "資料源",
+        "body": "綁定已設定的 SQL / API 資料源。列表型結果適合表格 rowsBinding；物件型結果適合主表欄位。參數由資料源定義自動彙總到「列印參數」。"
+      },
+      "onlineForm": {
+        "title": "線上表單",
+        "body": "依 formRecordId（或自訂主鍵參數）拉取表單主表與子表。主表欄位為 alias.field；子表列表別名為 alias_子表名，可用作表格 rowsBinding。審批入口通常會自動注入 formRecordId。"
+      },
+      "workflow": {
+        "title": "審批上下文",
+        "body": "依 workflowInstanceId 拉取流程實例與審批/辦理記錄。會額外產出 alias_logs、alias_approvals、alias_handles、alias_by_node、alias_by_node_id，用於簽名欄與審批軌跡套打。"
+      }
+    },
+    "binding": {
+      "title": "變數綁定",
+      "intro": "文字內容使用雙花括號語法；圖片 / 條碼 / 二維碼在屬性中填寫綁定路徑（無需花括號）。",
+      "text": "文字：",
+      "image": "圖片 / 簽章：綁定可存取的圖片 URL（http(s)、相對路徑 / 或 data:）。純檔案 ID 不會自動轉成圖片。",
+      "system": "系統變數："
+    },
+    "table": {
+      "title": "表格",
+      "body": "表格既可做固定版式，也可綁定明細列表。日常改表頭顯示名：在「列」裡改「列名」即可（單行表頭自動同步）。多行/合併表頭再到「多級表頭（進階）」。",
+      "staticItem": "靜態/單欄位：不填「行資料綁定」，在「表體」點「新增表體行」，儲存格寫文案或 {'{{'}alias.field{'}}'}。",
+      "bindingItem": "明細列表：將「行資料綁定」設為列表別名（rowsBinding）；列 key 對應行欄位，執行態按資料自動產生行。",
+      "hint": "線上表單子表常用 alias_子表名；審批記錄可用 alias_approvals / alias_handles。"
+    },
+    "workflow": {
+      "title": "審批簽名欄",
+      "intro": "新增「審批上下文」資料集後（預設別名多為 approval），可用下標固定欄位，或按節點名 / 節點 ID 綁定。會簽節點純量取最後一人，operator_names 為全部辦理人拼接。",
+      "index": {
+        "title": "按審批/辦理順序（下標）",
+        "body": "按時間順序取第 N 個完成記錄（從 0 開始）。適合固定「第一審批人 / 第二審批人」欄。"
+      },
+      "byNode": {
+        "title": "按節點名 / 節點 ID",
+        "body": "節點名支援中文，但名稱中請勿包含英文句點「.」。同名審批與辦理節點會合併到同一 by_node 槽，建議優先用節點 ID。"
+      },
+      "fields": {
+        "title": "常用欄位",
+        "body": "operator_name、operator_id、comment、created_at、node_name、action、signature_file_id；節點槽另有 operator_names、operator_ids、items。"
+      }
+    },
+    "preview": {
+      "title": "預覽與參數",
+      "item1": "參數區展示目前範本所需參數（如 formRecordId、workflowInstanceId、業務過濾條件）。",
+      "item2": "修改參數後點擊「套用參數」重新整理預覽；「檢視資料」可檢查 resolve 後的原始 JSON。",
+      "item3": "必填參數未填時無法正確拉數；業務入口（表單/審批）通常會自動注入主鍵參數。"
+    },
+    "publish": {
+      "title": "發佈與呼叫",
+      "body": "僅「已發佈」範本可在執行時使用。表單按鈕、列表操作或腳本均可開啟列印預覽。",
+      "workflowHint": "流程定義可綁定 print_template_ids；審批詳情中會注入 formRecordId 與 workflowInstanceId 後開啟套打。"
+    },
+    "notes": {
+      "title": "注意事項",
+      "item1": "別名全域唯一：表單子表會佔用 alias_子表名，勿與其它資料集別名撞名。",
+      "item2": "勿將物件/陣列根節點直接插入文字（會顯示 [object Object]）；請綁定到具體欄位或用於表格 rowsBinding。",
+      "item3": "按節點名綁定時，節點名不能包含「.」。",
+      "item4": "無法識別 task_type 的完成日誌不會進入 approvals/handles（避免誤分類）。",
+      "item5": "設計器會自動儲存；發佈前請確認預覽資料與版式無誤。"
+    }
+  },
+  "dataset": {
+    "title": "資料集",
+    "selectSource": "選擇資料源",
+    "selectForm": "選擇線上表單",
+    "sourceTypeDataSource": "資料源",
+    "sourceTypeOnlineForm": "線上表單",
+    "sourceTypeWorkflowContext": "審批上下文",
+    "workflowContext": "審批上下文",
+    "workflowContextHint": "新增後可綁定實例欄位、審批/辦理列表（下標）與按節點名對應（需傳入 workflowInstanceId）",
+    "approvalLogs": "全量日誌",
+    "approvalsList": "審批記錄",
+    "handlesList": "辦理記錄",
+    "byNodeHint": "按節點名手寫綁定：{'{{'}{alias}_by_node.部門經理.operator_name{'}}'}",
+    "byNodeIdHint": "按節點ID手寫綁定：{'{{'}{alias}_by_node_id.nodeXxx.operator_name{'}}'}",
+    "workflowBindHint": "下標：{alias}_approvals.0.operator_name；按節點名：{'{{'}{alias}_by_node.部門經理.operator_name{'}}'}；按節點ID：{'{{'}{alias}_by_node_id.nodeId.operator_name{'}}'}",
+    "onlineForm": "線上表單",
+    "subTable": "子表",
+    "empty": "暫無資料集，請從上方新增",
+    "noFields": "暫無欄位",
+    "loadingFields": "載入欄位中…",
+    "loadFieldsFailed": "載入資料集欄位失敗",
+    "fieldMapping": "欄位對映",
+    "alreadyAdded": "該資料源已新增",
+    "aliasDuplicated": "資料集別名重複：{alias}",
+    "arrayKind": "明細列表",
+    "columnKey": "表格欄 key"
+  },
+  "params": {
+    "title": "列印參數",
+    "listTitle": "範本參數（來自綁定資料源/線上表單）",
+    "empty": "目前範本無參數",
+    "required": "必填",
+    "system": "系統",
+    "sources": "來源",
+    "datasetAlias": "資料集",
+    "groupShared": "多資料集共用",
+    "groupSharedTag": "共用",
+    "groupOther": "未分組",
+    "paramCode": "參數編碼",
+    "typeString": "字串",
+    "typeInteger": "整數",
+    "typeFloat": "浮點數",
+    "typeBoolean": "布林",
+    "typeDate": "日期",
+    "typeDatetime": "日期時間",
+    "buttonDefaultsTitle": "預設參數",
+    "buttonDefaultsHint": "與流程編排一致：可設固定值或對應表單/列欄位；開啟列印時解析預填，執行時仍可修改",
+    "buttonDefaultsEmpty": "所選範本暫無需要填寫的參數",
+    "schemaLoadFailed": "列印參數定義載入失敗，已保留原有預設參數設定，請稍後重試",
+    "schemaPartialFailed": "有 {count} 個範本的參數定義載入失敗，已按成功部分彙總",
+    "apply": "套用參數",
+    "reset": "重設",
+    "viewData": "檢視資料",
+    "viewDataTitle": "資料集預覽",
+    "viewDataCount": "共 {count} 筆（最多預覽 100 筆）",
+    "viewDataFailed": "載入資料集資料失敗",
+    "viewDataDatasetMissing": "找不到資料集：{alias}",
+    "missingRequired": "請填寫必填參數：{names}",
+    "refreshHint": "修改參數後點擊套用以重新整理預覽資料",
+    "autoInjectHint": "未傳 params 時，將從表單/列資料依參數名自動注入"
+  },
+  "publishDialog": {
+    "title": "發佈範本",
+    "success": "發佈成功",
+    "failed": "發佈失敗"
+  },
+  "runtime": {
+    "title": "列印",
+    "selectTemplate": "選擇範本",
+    "noTemplates": "暫無可用列印範本",
+    "preview": "預覽",
+    "print": "列印",
+    "exportPdf": "匯出 PDF",
+    "exportPng": "匯出 PNG",
+    "loading": "載入中…",
+    "printSuccess": "已傳送到印表機",
+    "exportSuccess": "匯出成功",
+    "needFormData": "請先儲存表單資料後再列印",
+    "needFormCode": "缺少表單編碼，無法列印",
+    "needRowPk": "目前列缺少主鍵，無法列印",
+    "emptyBindData": "資料源未返回資料，請檢查列印參數是否匹配（如部門 id），或在按鈕上設定參數欄位對應",
+    "hostNotReady": "列印元件未就緒，請重新整理後再試",
+    "needTemplateId": "請指定 templateId 或 templateIds",
+    "templatesNotPublished": "所選列印範本未發佈或不可用",
+    "someTemplatesNotPublished": "部分所選範本未發佈，已自動忽略",
+    "loadTemplatesFailed": "載入列印範本失敗",
+    "someTemplatesLoadFailed": "部分列印範本載入失敗",
+    "invalidTemplateContent": "範本內容損壞，無法預覽",
+    "resolveDataFailed": "解析列印資料失敗，請檢查資料源與參數",
+    "failed": "列印失敗"
+  },
+  "action": {
+    "printTemplate": "開啟列印範本預覽。可用 templateId/templateIds、params（依綁定資料源取數）或 data（直接覆蓋綁定資料；若傳入線上表單 detail / 含 sub_tables，會依範本資料集 alias 自動展開）；未傳 params 時預設從目前表單/列依參數名自動注入（autoParams，預設 true）。"
+  }
+}

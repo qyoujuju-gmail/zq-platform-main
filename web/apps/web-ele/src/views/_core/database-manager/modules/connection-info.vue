@@ -51,10 +51,15 @@ function getDbTypeColor(dbType?: string) {
     case 'postgresql': {
       return 'primary';
     }
-    case 'sqlserver': {
+    case 'sqlserver':
+    case 'mssql':
+    case 'azure_sql':
+    case 'azuresql':
+    case 'azure sql': {
       return 'danger';
     }
-    case 'oracle': {
+    case 'oracle':
+    case 'dameng': {
       return 'success';
     }
     default: {
@@ -139,6 +144,30 @@ watch(
           </ZqDescItem>
           <ZqDescItem :label="$t('database-manager.connectionIdentifier')">
             {{ node.meta?.dbName }}
+          </ZqDescItem>
+          <ZqDescItem
+            v-if="node.meta?.host"
+            :label="$t('database-connection.host')"
+          >
+            {{ node.meta.host }}
+          </ZqDescItem>
+          <ZqDescItem
+            v-if="node.meta?.port"
+            :label="$t('database-connection.port')"
+          >
+            {{ node.meta.port }}
+          </ZqDescItem>
+          <ZqDescItem
+            v-if="node.meta?.user"
+            :label="$t('database-connection.user')"
+          >
+            {{ node.meta.user }}
+          </ZqDescItem>
+          <ZqDescItem
+            v-if="node.meta?.defaultDatabase"
+            :label="$t('database-connection.defaultDatabase')"
+          >
+            {{ node.meta.defaultDatabase }}
           </ZqDescItem>
           <ZqDescItem :label="$t('database-manager.connectionHint')">
             <span class="text-muted-foreground text-sm">

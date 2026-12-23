@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 
-import { CircleHelp, Plus, Trash } from '@vben/icons';
+import { CircleHelp, Trash } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
@@ -27,6 +27,7 @@ import {
   validateConstraints,
   type TableConstraintDefinition,
 } from '#/utils/constraint-sql';
+import { isOracleLikeDbType } from '../utils/db-type-capabilities';
 
 interface FieldDefinition {
   name: string;
@@ -106,8 +107,15 @@ const foreignKeyActionOptions = computed(() => [
 ]);
 
 const supportsForeignKeyOnUpdate = computed(() => {
-  const db = (props.dbType || 'postgresql').toLowerCase();
-  return db !== 'sqlserver' && db !== 'oracle' && db !== 'mssql';
+  const type = (props.dbType || '').toLowerCase();
+  return (
+    !isOracleLikeDbType(props.dbType) &&
+    type !== 'sqlserver' &&
+    type !== 'mssql' &&
+    type !== 'azure_sql' &&
+    type !== 'azuresql' &&
+    type !== 'azure sql'
+  );
 });
 
 function getForeignKeyActionOptionsForRow(row: TableConstraintDefinition) {
@@ -346,6 +354,7 @@ function validateAll(showMessage = true): boolean {
 
 defineExpose({
   validateAll,
+  addConstraint,
 });
 
 watch(
@@ -371,21 +380,6 @@ onMounted(() => {
 
 <template>
   <div class="constraint-editor">
-    <div class="mb-3 flex items-center justify-between">
-      <div class="text-sm font-semibold">
-        {{ $t('database-manager.constraintList') }}
-      </div>
-      <ElButton
-        type="primary"
-        size="small"
-        @click="addConstraint"
-        :disabled="disabled"
-      >
-        <Plus :size="14" />
-        <span class="ml-1">{{ $t('database-manager.addConstraint') }}</span>
-      </ElButton>
-    </div>
-
     <ElTable :data="localConstraints" border stripe max-height="400">
       <ElTableColumn
         :label="$t('database-manager.serialNumber')"

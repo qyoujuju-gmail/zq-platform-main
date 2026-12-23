@@ -139,9 +139,13 @@ export async function batchUpdatePermissionStatusApi(
 /**
  * 根据菜单ID获取权限列表
  */
-export async function getPermissionsByMenuApi(menuId: string) {
+export async function getPermissionsByMenuApi(
+  menuId: string,
+  activeOnly: boolean = true,
+) {
   return requestClient.get<Permission[]>(
-    `/api/core/permission/by_menu/${menuId}`,
+    `/api/core/permission/by/menu/${menuId}`,
+    { params: { active_only: activeOnly } },
   );
 }
 

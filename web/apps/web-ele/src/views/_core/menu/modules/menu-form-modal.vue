@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { Recordable } from '@vben/types';
 
 import type { VbenFormSchema } from '#/adapter/form';
@@ -19,7 +20,7 @@ import {
   createMenuApi,
   getAllMenuTreeApi,
 } from '#/api/core/menu';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 const emit = defineEmits<{

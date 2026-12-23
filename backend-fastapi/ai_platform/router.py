@@ -8,6 +8,8 @@ from ai_platform.api.workflow_api import router as workflow_router
 from ai_platform.api.agent_api import router as agent_router
 from ai_platform.api.speech_api import router as speech_router
 from ai_platform.knowledge.api import router as knowledge_router
+from ai_platform.assistant.api import router as assistant_router
+from ai_platform.mcp import mcp_admin_router
 
 # 创建总路由
 router = APIRouter(tags=["AI平台"])
@@ -21,3 +23,5 @@ router.include_router(workflow_router)
 router.include_router(agent_router)
 router.include_router(speech_router)
 router.include_router(knowledge_router)
+router.include_router(assistant_router)
+router.include_router(mcp_admin_router)

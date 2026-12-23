@@ -114,6 +114,7 @@ class DeptService(BaseService[Dept, DeptCreate, DeptUpdate]):
             dept_data["path"] = "/"
         
         db_obj = Dept(**dept_data)
+        cls.apply_create_audit_fields(db_obj)
         db.add(db_obj)
         await db.commit()
         await db.refresh(db_obj)
@@ -152,6 +153,8 @@ class DeptService(BaseService[Dept, DeptCreate, DeptUpdate]):
         
         for field, value in update_data.items():
             setattr(db_obj, field, value)
+
+        cls.apply_update_audit_fields(db_obj)
         
         await db.commit()
         await db.refresh(db_obj)

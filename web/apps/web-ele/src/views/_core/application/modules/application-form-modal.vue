@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
   ApplicationCreateInput,
   ApplicationListItem,
@@ -15,6 +16,7 @@ import {
   ElForm,
   ElFormItem,
   ElInput,
+  ElInputNumber,
   ElMessage,
   ElOption,
   ElRow,
@@ -26,9 +28,10 @@ import {
   createApplicationApi,
   updateApplicationApi,
 } from '#/api/core/application';
-import ZqDialog from '#/components/zq-dialog/zq-dialog.vue';
+
 import { ZqIconPicker } from '#/components/zq-form/zq-icon-picker';
 import ZqMenuSelector from '#/components/zq-form/zq-menu-selector/zq-menu-selector.vue';
+import { WORKFLOW_ICONS } from '#/constants/workflow-icons';
 
 defineOptions({ name: 'ApplicationFormModal' });
 
@@ -52,6 +55,7 @@ const formData = ref<{
   description: string;
   icon: string;
   name: string;
+  sort: number;
   system_menu_ids: string[];
 }>({
   name: '',
@@ -59,6 +63,7 @@ const formData = ref<{
   description: '',
   icon: '',
   app_type: 'mixed',
+  sort: 0,
   system_menu_ids: [],
 });
 
@@ -85,6 +90,58 @@ const appTypeOptions = computed<Array<{ label: string; value: AppType }>>(
   ],
 );
 
+// 检查编码唯一性
+async function validateCodeUnique(
+  _rule: unknown,
+  value: string,
+  callback: (error?: Error) => void,
+) {
+  if (!value || isEdit.value) {
+    callback();
+    return;
+  }
+  try {
+    const res = await checkApplicationUniqueApi(
+      'code',
+      value,
+      props.application?.id,
+    );
+    if (res.data?.unique === false) {
+      callback(new Error($t('application.validation.codeExists')));
+      return;
+    }
+    callback();
+  } catch {
+    callback(new Error($t('application.validation.codeCheckFailed')));
+  }
+}
+
+// 检查名称唯一性
+async function validateNameUnique(
+  _rule: unknown,
+  value: string,
+  callback: (error?: Error) => void,
+) {
+  if (!value) {
+    callback();
+    return;
+  }
+  try {
+    const res = await checkApplicationUniqueApi(
+      'name',
+      value,
+      props.application?.id,
+    );
+    if (res.data?.unique === false) {
+      callback(new Error($t('application.validation.nameExists')));
+      return;
+    }
+    callback();
+  } catch {
+    callback(new Error($t('application.validation.codeCheckFailed')));
+  }
+}
+
 // 表单验证规则
 const rules = computed(() => ({
   name: [
@@ -97,6 +154,10 @@ const rules = computed(() => ({
       min: 2,
       max: 100,
       message: $t('application.validation.nameLength'),
+      trigger: 'blur',
+    },
+    {
+      validator: validateNameUnique,
       trigger: 'blur',
     },
   ],
@@ -115,6 +176,10 @@ const rules = computed(() => ({
       min: 2,
       max: 100,
       message: $t('application.validation.codeLength'),
+      trigger: 'blur',
+    },
+    {
+      validator: validateCodeUnique,
       trigger: 'blur',
     },
   ],
@@ -137,7 +202,8 @@ watch(visible, (val) => {
           description: props.application.description || '',
           icon: props.application.icon || '',
           app_type: props.application.app_type as AppType,
-          system_menu_ids: (props.application as any).system_menu_ids || [],
+          sort: props.application.sort ?? 0,
+          system_menu_ids: props.application.system_menu_ids || [],
         }
       : {
           name: '',
@@ -145,38 +211,11 @@ watch(visible, (val) => {
           description: '',
           icon: '',
           app_type: 'mixed',
+          sort: 0,
           system_menu_ids: [],
         };
   }
 });
-
-// 检查编码唯一性
-async function checkCodeUnique(code: string): Promise<boolean> {
-  try {
-    const res = await checkApplicationUniqueApi(
-      'code',
-      code,
-      props.application?.id,
-    );
-    return res.data?.unique ?? true;
-  } catch {
-    return true;
-  }
-}
-
-// 检查名称唯一性
-async function checkNameUnique(name: string): Promise<boolean> {
-  try {
-    const res = await checkApplicationUniqueApi(
-      'name',
-      name,
-      props.application?.id,
-    );
-    return res.data?.unique ?? true;
-  } catch {
-    return true;
-  }
-}
 
 // 提交表单
 async function handleConfirm() {
@@ -188,22 +227,6 @@ async function handleConfirm() {
 
   dialogRef.value?.setConfirmLoading(true);
   try {
-    // 检查编码唯一性
-    const codeUnique = await checkCodeUnique(formData.value.code);
-    if (!codeUnique) {
-      ElMessage.error('应用编码已存在');
-      dialogRef.value?.setConfirmLoading(false);
-      return;
-    }
-
-    // 检查名称唯一性
-    const nameUnique = await checkNameUnique(formData.value.name);
-    if (!nameUnique) {
-      ElMessage.error('应用名称已存在');
-      dialogRef.value?.setConfirmLoading(false);
-      return;
-    }
-
     if (isEdit.value && props.application) {
       const updateData: ApplicationUpdateInput = {
         name: formData.value.name,
@@ -211,6 +234,7 @@ async function handleConfirm() {
         description: formData.value.description,
         icon: formData.value.icon,
         app_type: formData.value.app_type,
+        sort: formData.value.sort,
         system_menu_ids: formData.value.system_menu_ids,
       };
       await updateApplicationApi(props.application.id, updateData);
@@ -222,6 +246,7 @@ async function handleConfirm() {
         description: formData.value.description,
         icon: formData.value.icon,
         app_type: formData.value.app_type,
+        sort: formData.value.sort,
         system_menu_ids: formData.value.system_menu_ids,
       };
       await createApplicationApi(createData);
@@ -231,7 +256,7 @@ async function handleConfirm() {
     visible.value = false;
     emit('success');
   } catch {
-    ElMessage.error(isEdit.value ? '更新失败' : '创建失败');
+    // 错误提示由 request 拦截器统一处理
   } finally {
     dialogRef.value?.setConfirmLoading(false);
   }
@@ -318,8 +343,17 @@ function handleCancel() {
           <ElFormItem :label="$t('application.appIcon')" prop="icon">
             <ZqIconPicker
               v-model="formData.icon"
-              prefix="lucide"
+              :icons="WORKFLOW_ICONS"
               :auto-fetch-api="false"
+              class="w-full"
+            />
+          </ElFormItem>
+        </ElCol>
+        <ElCol :span="24">
+          <ElFormItem :label="$t('common.sort')" prop="sort">
+            <ElInputNumber
+              v-model="formData.sort"
+              controls-position="right"
               class="w-full"
             />
           </ElFormItem>

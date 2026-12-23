@@ -6,9 +6,56 @@ Data Source Schema - 数据源数据验证模式
 from datetime import datetime
 from typing import Optional, List, Any, Dict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.base_schema import CSTDatetime
+from app.db_dialect import parse_json_value
+
+_JSON_DICT_FIELDS = (
+    "api_headers",
+    "api_body",
+    "api_auth_config",
+    "api_success_condition",
+    "list_config",
+    "tree_config",
+    "page_config",
+    "field_mapping",
+    "chart_config",
+    "sql_ai_config",
+)
+_JSON_LIST_FIELDS = (
+    "api_query_params",
+    "static_data",
+    "params",
+)
+
+
+def normalize_data_source_payload(data: Any) -> Any:
+    """将达梦等库返回的 JSON 字符串字段规范化为 dict/list。"""
+    if hasattr(data, "__table__"):
+        payload = {column.name: getattr(data, column.name) for column in data.__table__.columns}
+    elif isinstance(data, dict):
+        payload = dict(data)
+    else:
+        return data
+
+    for field in _JSON_DICT_FIELDS:
+        if field in payload:
+            payload[field] = parse_json_value(payload.get(field), {}) or {}
+    for field in _JSON_LIST_FIELDS:
+        if field in payload:
+            payload[field] = parse_json_value(payload.get(field), []) or []
+    return payload
+
+
+def apply_data_source_json_fields(instance: Any) -> None:
+    """就地修正 ORM 实例上的 JSON 字段（供执行逻辑使用）。"""
+    payload = normalize_data_source_payload(instance)
+    if not isinstance(payload, dict):
+        return
+    for field in _JSON_DICT_FIELDS + _JSON_LIST_FIELDS:
+        if field in payload:
+            setattr(instance, field, payload[field])
 
 
 class DataSourceBase(BaseModel):
@@ -48,6 +95,10 @@ class DataSourceBase(BaseModel):
     db_connection: str = Field(default='default', description="数据库连接")
     db_database: str = Field(default='', description="SQL执行目标库/catalog")
     db_schema: str = Field(default='', description="SQL执行目标模式/schema")
+    sql_ai_config: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="SQL AI助手上下文：选表/字段/关系",
+    )
     
     # 静态数据
     static_data: List[Any] = Field(default_factory=list, description="静态数据")
@@ -62,6 +113,10 @@ class DataSourceBase(BaseModel):
         description="数据预处理（排序/条数，在结果转换前作用于原始数组）",
     )
     tree_config: Dict[str, Any] = Field(default_factory=dict, description="树形配置")
+    page_config: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="分页配置: page_param/page_size_param/default_page_size/list_path/total_path/count_sql/auto_count",
+    )
     field_mapping: Dict[str, str] = Field(default_factory=dict, description="字段映射")
     chart_config: Dict[str, Any] = Field(default_factory=dict, description="图表配置")
     
@@ -106,6 +161,7 @@ class DataSourceUpdate(BaseModel):
     db_connection: Optional[str] = None
     db_database: Optional[str] = None
     db_schema: Optional[str] = None
+    sql_ai_config: Optional[Dict[str, Any]] = None
     
     static_data: Optional[List[Any]] = None
     params: Optional[List[Dict[str, Any]]] = None
@@ -113,6 +169,7 @@ class DataSourceUpdate(BaseModel):
     result_type: Optional[str] = None
     list_config: Optional[Dict[str, Any]] = None
     tree_config: Optional[Dict[str, Any]] = None
+    page_config: Optional[Dict[str, Any]] = None
     field_mapping: Optional[Dict[str, str]] = None
     chart_config: Optional[Dict[str, Any]] = None
     
@@ -129,6 +186,11 @@ class DataSourceResponse(DataSourceBase):
     sys_update_datetime: Optional[CSTDatetime] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_json_fields(cls, data: Any) -> Any:
+        return normalize_data_source_payload(data)
 
 
 class DataSourceSimpleOut(BaseModel):
@@ -192,6 +254,7 @@ class DataSourceTestRequest(BaseModel):
     result_type: str = "list"
     list_config: Dict[str, Any] = Field(default_factory=dict)
     tree_config: Dict[str, Any] = Field(default_factory=dict)
+    page_config: Dict[str, Any] = Field(default_factory=dict)
     field_mapping: Dict[str, str] = Field(default_factory=dict)
     chart_config: Dict[str, Any] = Field(default_factory=dict)
 
@@ -228,6 +291,12 @@ class TableRelation(BaseModel):
     relationType: str = Field(default="many-to-one", description="关系类型")
 
 
+class AIChatMessage(BaseModel):
+    """AI 对话消息"""
+    role: str = Field(..., description="角色: user / assistant")
+    content: str = Field(default="", description="消息内容")
+
+
 class AIGenerateSqlRequest(BaseModel):
     """AI 生成 SQL 请求"""
     model_config = ConfigDict(protected_namespaces=())
@@ -241,6 +310,22 @@ class AIGenerateSqlRequest(BaseModel):
     table_relations: List[TableRelation] = Field(default_factory=list, description="表关系列表")
     include_table_relations: bool = Field(default=True, description="是否包含表关系信息")
     model_id: str = Field(..., description="LLM 模型 ID")
+    conversation_history: List[AIChatMessage] = Field(
+        default_factory=list,
+        description="对话历史",
+    )
+    current_sql: str = Field(default="", description="当前 SQL（增量修改上下文）")
+    enable_thinking: bool = Field(default=True, description="是否启用思考模式")
+    sql_type: str = Field(
+        default="query",
+        description="SQL 生成模式：query=只读查询，execute=允许 INSERT/UPDATE/DELETE（流程 SQL 执行节点）",
+    )
+
+    @field_validator('sql_type')
+    @classmethod
+    def normalize_sql_type(cls, value: str) -> str:
+        normalized = str(value or 'query').strip().lower()
+        return normalized if normalized in ('query', 'execute') else 'query'
 
 
 class AIGenerateSqlResponse(BaseModel):
@@ -248,3 +333,9 @@ class AIGenerateSqlResponse(BaseModel):
     sql: str = Field(..., description="生成的 SQL 语句")
     thought: str = Field(default="", description="生成思路")
     params: List[Dict[str, Any]] = Field(default_factory=list, description="推荐的参数定义")
+    intent: str = Field(default="code", description="意图: code / chat")
+    edit_mode: Optional[str] = Field(default=None, description="replace / write")
+    replacements: List[Dict[str, str]] = Field(
+        default_factory=list,
+        description="局部替换列表",
+    )

@@ -15,6 +15,7 @@ import {
   ElDialog,
   ElIcon,
   ElMessage,
+  ElMessageBox,
   ElScrollbar,
 } from 'element-plus';
 
@@ -23,17 +24,23 @@ import {
   updateFormApi,
 } from '#/api/online-dev/form-manager';
 import FormDesign from '#/components/form-design/index.vue';
+import { normalizeCustomBlocksInItems } from '#/components/form-design/custom-blocks/normalize';
 import { useFormDesignStore } from '#/components/form-design/store/formDesignStore';
 
+import { useAppContextStore } from '#/store/app-context';
+
+import { extractFormDesignFields } from '../utils/extractFormDesignFields';
 import { validateBeforeSave, validateFormConfig } from '../utils/formValidator';
 import DataSourceConfig from '../modules/data-source-config.vue';
 import { applyFormDbConfigToTableConfigs } from '../utils/sync-form-db-config';
 import { validateFormTablesBeforeSave } from '../utils/validate-form-tables';
-import ListDesign from '../modules/list-design.vue';
+import ViewDesignShell from '../views/ViewDesignShell.vue';
+import { syncListConfigFromViews } from '../views/views-config';
 
 const route = useRoute();
 const router = useRouter();
 const formDesignStore = useFormDesignStore();
+const appContextStore = useAppContextStore();
 
 const formId = route.params.id as string;
 const loading = ref(false);
@@ -54,11 +61,12 @@ const tableConfigs = ref<TableConfig[]>([]);
 // 表单设计字段列表（扁平化）
 const formFields = ref<any[]>([]);
 
-// 列表设计组件引用
-const listDesignRef = ref();
+// 视图设计组件引用
+const viewDesignRef = ref<InstanceType<typeof ViewDesignShell>>();
 
-// 列表设计数据
+// 视图设计数据（兼容校验）
 const listDesignData = ref<Record<string, any>>({});
+const viewsDesignData = ref<Record<string, any>>({});
 
 const steps = [
   { title: $t('form-manager.editor.steps.database'), index: 1 },
@@ -79,191 +87,21 @@ const isLastStep = computed(() => currentStep.value === steps.length - 1);
 
 // 提取子表配置给列表设计器使用
 const subTablesForListDesign = computed(() => {
+  const main = tableConfigs.value.find((t) => t.type === 'main');
+  const mainPk =
+    main?.fields?.find((f: any) => f?.isPrimaryKey)?.name || 'id';
   return tableConfigs.value
     .filter((t) => t.type === 'sub')
     .map((t) => ({
       tableName: t.tableName,
       alias: t.alias,
       foreignKey: t.foreignKey || '',
-      relatedField: t.relatedField || 'id',
+      relatedField: t.relatedField || mainPk,
     }));
 });
 
-// 根据数据库字段类型判断是否为数值类型
-function isNumericDbType(dbType: string): boolean {
-  if (!dbType) return false;
-  const type = dbType.toLowerCase();
-  return (
-    type.includes('int') ||
-    type.includes('decimal') ||
-    type.includes('numeric') ||
-    type.includes('float') ||
-    type.includes('double') ||
-    type.includes('real') ||
-    type.includes('money')
-  );
-}
-
-// 从 tableConfigs 中查找字段的数据库类型
-function getFieldDbType(fieldName: string): string {
-  const mainTable = tableConfigs.value.find((t) => t.type === 'main');
-  if (mainTable) {
-    const field = mainTable.fields.find((f: any) => f.name === fieldName);
-    if (field) return field.type || '';
-  }
-  return '';
-}
-
-// 递归提取表单字段
-function extractFields(items: any[]): any[] {
-  const layoutTypes = new Set([
-    'alert',
-    'button',
-    'button-dropdown',
-    'collapse',
-    'divider',
-    'grid',
-    'html',
-    'spacer',
-    'steps',
-    'sub-table',
-    'tabs',
-    'text',
-    'timeline',
-    'title',
-    'qrcode-generator',
-    'barcode-generator',
-  ]);
-
-  const fields: any[] = [];
-  const seenFields = new Set<string>();
-
-  items.forEach((item) => {
-    if (layoutTypes.has(item.type)) {
-      if (item.columns && Array.isArray(item.columns)) {
-        item.columns.forEach((col: any) => {
-          if (col.children && Array.isArray(col.children)) {
-            extractFields(col.children).forEach((f) => {
-              if (!seenFields.has(f.field)) {
-                seenFields.add(f.field);
-                fields.push(f);
-              }
-            });
-          }
-        });
-      }
-      if (item.items && Array.isArray(item.items)) {
-        item.items.forEach((subItem: any) => {
-          if (subItem.children && Array.isArray(subItem.children)) {
-            extractFields(subItem.children).forEach((f) => {
-              if (!seenFields.has(f.field)) {
-                seenFields.add(f.field);
-                fields.push(f);
-              }
-            });
-          }
-        });
-      }
-      if (item.children && Array.isArray(item.children)) {
-        extractFields(item.children).forEach((f) => {
-          if (!seenFields.has(f.field)) {
-            seenFields.add(f.field);
-            fields.push(f);
-          }
-        });
-      }
-      return;
-    }
-
-    if (item.field && !seenFields.has(item.field)) {
-      seenFields.add(item.field);
-      const dbType = getFieldDbType(item.field);
-      fields.push({
-        label: item.label,
-        field: item.field,
-        component: item.type,
-        options: item.options,
-        props: item.props,
-        dbType,
-        isNumeric: isNumericDbType(dbType),
-        dataSourceType: item.dataSource?.type || item.props?.dataSourceType,
-        formCode:
-          item.dataSource?.formCode ||
-          item.formSelectorConfig?.formCode ||
-          item.props?.formCode,
-        valueField:
-          item.formSelectorConfig?.valueField ||
-          item.props?.valueField ||
-          item.dataSource?.formValueField ||
-          'id',
-        labelField:
-          item.formSelectorConfig?.labelField ||
-          item.props?.labelField ||
-          item.dataSource?.formLabelField ||
-          'name',
-        dictCode: item.dataSource?.dictCode || item.props?.dictCode,
-        dataSourceCode:
-          item.dataSource?.dataSourceCode || item.props?.dataSourceCode,
-        columns: item.props?.columns,
-        searchFields: item.props?.searchFields,
-      });
-    }
-  });
-
-  // 添加系统字段
-  const mainTable = tableConfigs.value.find((t) => t.type === 'main');
-  if (mainTable) {
-    const systemFields = new Set([
-      'sys_create_datetime',
-      'sys_creator_id',
-      'sys_dept_id',
-      'sys_modifier_id',
-      'sys_update_datetime',
-    ]);
-    const existingFieldNames = new Set(fields.map((f) => f.field));
-
-    mainTable.fields.forEach((dbField: any) => {
-      if (
-        systemFields.has(dbField.name) &&
-        !existingFieldNames.has(dbField.name)
-      ) {
-        const dbType = dbField.type || '';
-        let component = 'input';
-        let props: any;
-
-        switch (dbField.name) {
-          case 'sys_create_datetime':
-          case 'sys_update_datetime': {
-            component = 'date-picker';
-            props = { type: 'datetimerange' };
-            break;
-          }
-          case 'sys_creator_id':
-          case 'sys_modifier_id': {
-            component = 'user-select';
-            break;
-          }
-          case 'sys_dept_id': {
-            component = 'dept-select';
-            break;
-          }
-        }
-
-        fields.push({
-          label: dbField.comment || dbField.name,
-          field: dbField.name,
-          component,
-          options: undefined,
-          props,
-          dbType,
-          isNumeric: isNumericDbType(dbType),
-          isSystemField: true,
-        });
-      }
-    });
-  }
-
-  return fields;
+function extractFields(items: any[]) {
+  return extractFormDesignFields(items, { tableConfigs: tableConfigs.value });
 }
 
 // 校验相关
@@ -342,18 +180,52 @@ async function loadFormData() {
 
     // 恢复表配置
     if (form.form_config?.tableConfigs) {
-      tableConfigs.value = form.form_config.tableConfigs;
+      tableConfigs.value = form.form_config.tableConfigs.map((t: any) => {
+        const fields = t.fields || [];
+        const pkNames = fields
+          .filter((f: any) => f?.isPrimaryKey)
+          .map((f: any) => f.name)
+          .filter(Boolean);
+        const pkFieldName =
+          pkNames.length === 1
+            ? pkNames[0]
+            : pkNames.includes('id')
+              ? 'id'
+              : pkNames[0] || 'id';
+        return {
+          ...t,
+          pkStrategy:
+            t.pkStrategy ||
+            (pkFieldName === 'id' ? 'auto_uuid' : 'form_field'),
+        };
+      });
       await applyFormDbConfigToTableConfigs(
         tableConfigs.value,
         form.db_config,
       );
+
+      // 视图数据源：以运行时主表为准，避免历史配置漂移导致保存时把主表改回基表
+      const mainTableConfig = tableConfigs.value.find(
+        (t: any) => t.type === 'main',
+      );
+      if (mainTableConfig) {
+        const isView = (form as any).main_table_object_type === 'view';
+        if (isView) {
+          mainTableConfig.tableName = form.main_table;
+          mainTableConfig.objectType = 'view';
+        } else {
+          mainTableConfig.objectType = 'table';
+        }
+      }
     }
 
     // 恢复表单设计（保证 items 为数组，避免属性面板递归遍历报错）
     if (form.form_config?.items) {
-      formDesignStore.formConf.items = Array.isArray(form.form_config.items)
+      const items = Array.isArray(form.form_config.items)
         ? form.form_config.items
         : [];
+      normalizeCustomBlocksInItems(items);
+      formDesignStore.formConf.items = items;
     }
 
     // 恢复表单属性配置
@@ -401,11 +273,12 @@ async function loadFormData() {
       formDesignStore.formConf.lifecycleHooks = form.form_config.lifecycleHooks;
     }
 
-    // 恢复列表设计
-    if (form.list_config) {
-      listDesignData.value = form.list_config;
+    // 恢复视图设计
+    if (form.views_config || form.list_config) {
+      viewsDesignData.value = form.views_config || {};
+      listDesignData.value = form.list_config || {};
       setTimeout(() => {
-        listDesignRef.value?.setData(form.list_config);
+        viewDesignRef.value?.setData(form.views_config, form.list_config);
       }, 0);
     }
   } catch (error: any) {
@@ -428,8 +301,12 @@ async function handleSave(showMessage = true) {
       return;
     }
 
-    if (listDesignRef.value) {
-      listDesignData.value = listDesignRef.value.getData();
+    if (viewDesignRef.value) {
+      viewsDesignData.value = viewDesignRef.value.getData();
+      listDesignData.value = syncListConfigFromViews(
+        viewsDesignData.value,
+        listDesignData.value,
+      );
     }
 
     // 保存前校验
@@ -440,6 +317,7 @@ async function handleSave(showMessage = true) {
       tableConfigs.value,
       listDesignData.value,
       currentFormFields,
+      viewsDesignData.value,
     );
 
     const criticalErrors = saveValidationErrors.filter(
@@ -489,6 +367,8 @@ async function doSave(showMessage = true) {
     }
 
     const mainTable = tableConfigs.value.find((t) => t.type === 'main');
+    const mainPkField =
+      mainTable?.fields?.find((f: any) => f?.isPrimaryKey)?.name || 'id';
 
     const subTables = tableConfigs.value
       .filter((t) => t.type === 'sub')
@@ -498,7 +378,7 @@ async function doSave(showMessage = true) {
         table_database: t.meta?.database || '',
         alias: t.alias,
         foreign_key: t.foreignKey || '',
-        related_field: t.relatedField || 'id',
+        related_field: t.relatedField || mainPkField,
         relation_type: t.relationType || 'one-to-many',
         sort: 0,
       }));
@@ -527,6 +407,7 @@ async function doSave(showMessage = true) {
         tableConfigs: tableConfigs.value,
       },
       list_config: listDesignData.value,
+      views_config: viewsDesignData.value,
       sub_tables: subTables,
     };
 
@@ -545,12 +426,12 @@ async function doSave(showMessage = true) {
   }
 }
 
-// 返回上一页
+// 返回列表
 function handleBack() {
   // 清空表单设计
   formDesignStore.formConf.items = [];
   formDesignStore.setActive(null);
-  router.back();
+  router.push(appContextStore.getContextPath('/online-dev/form-manager'));
 }
 
 // 监听主表变化
@@ -571,10 +452,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-screen w-full flex-col">
+  <div class="bg-background-deep flex h-screen w-full flex-col">
     <!-- Header -->
     <header
-      class="bg-background-deep z-10 mx-4 mt-4 flex h-14 shrink-0 items-center justify-between rounded-[8px] px-4"
+      class=" z-10 mx-4 mt-3 flex h-14 shrink-0 items-center justify-between rounded-[8px] px-4"
     >
       <div class="flex items-center gap-4">
         <ElButton link :icon="ArrowLeft" @click="handleBack" />
@@ -669,34 +550,44 @@ onMounted(() => {
       <!-- 步骤1: 数据库设计 -->
       <div
         v-show="currentStep === 0"
-        class="absolute inset-0 flex flex-col overflow-hidden py-4"
+        class="absolute inset-0 flex flex-col overflow-hidden pt-3"
       >
         <div
-          class="bg-card min-h-0 flex-1 w-full overflow-hidden rounded-lg"
+          class="min-h-0 flex-1 w-full overflow-hidden rounded-lg"
         >
-          <DataSourceConfig v-model="tableConfigs" class="h-full w-full" />
+          <DataSourceConfig
+            v-model="tableConfigs"
+            class="h-full w-full"
+          />
         </div>
       </div>
 
       <!-- 步骤2: 表单设计 -->
-      <div v-show="currentStep === 1" class="absolute inset-0 overflow-hidden">
+      <div v-show="currentStep === 1" class="absolute inset-0 overflow-hidden pt-3">
         <FormDesign
           :data-source="tableConfigs"
           :form-code="formCode"
+          :form-name="formName"
           :form-db-config="tableConfigs.find((t) => t.type === 'main')?.meta?.dbName"
+          :enable-ai-generate="true"
         />
       </div>
 
-      <!-- 步骤3: 列表设计 -->
+      <!-- 步骤3: 视图设计 -->
       <div
         v-show="currentStep === 2"
-        class="absolute inset-0 flex items-start justify-center overflow-hidden"
+        class="absolute inset-0 overflow-hidden pt-3"
       >
-        <ListDesign
-          ref="listDesignRef"
+        <ViewDesignShell
+          ref="viewDesignRef"
           :form-code="formCode"
           :form-fields="formFields"
           :form-type="formType"
+          :pk-field="
+            tableConfigs.find((t) => t.type === 'main')?.fields?.find(
+              (f) => f.isPrimaryKey,
+            )?.name || 'id'
+          "
           :sub-tables="subTablesForListDesign"
         />
       </div>

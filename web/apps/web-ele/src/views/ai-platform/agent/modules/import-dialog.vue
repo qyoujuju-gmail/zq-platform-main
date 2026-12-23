@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
   AgentImportCheckResult,
   AgentImportInput,
@@ -23,7 +24,7 @@ import {
   checkImportAgentApi,
   importAgentConfigApi,
 } from '#/api/ai-platform/ai-platform';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 interface Props {

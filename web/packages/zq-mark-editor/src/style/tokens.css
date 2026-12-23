@@ -1,0 +1,52 @@
+/* Mark theme tokens — map from Element Plus vars without overriding --el-* */
+
+:root {
+  --bg-titlebar: var(--el-bg-color, #ffffff);
+  --bg-sidebar: var(--el-bg-color-page, #fafafa);
+  --bg-sidebar-icon: var(--el-fill-color, #e8e8ed);
+  --bg-editor: var(--el-bg-color, #ffffff);
+  --bg-statusbar: var(--el-fill-color-light, #f5f5f7);
+  --bg-hover: var(--el-fill-color-light, rgba(0, 0, 0, 0.04));
+  --bg-active: var(--el-fill-color, rgba(0, 0, 0, 0.07));
+  --bg-input: var(--el-fill-color-blank, #ffffff);
+
+  --text-primary: var(--el-text-color-primary, #1d1d1f);
+  --text-secondary: var(--el-text-color-regular, #3a3a3c);
+  --text-tertiary: var(--el-text-color-secondary, #8e8e93);
+  --text-placeholder: var(--el-text-color-placeholder, #c7c7cc);
+
+  --border-color: var(--el-border-color-lighter, rgba(0, 0, 0, 0.06));
+  --border-strong: var(--el-border-color, rgba(0, 0, 0, 0.12));
+  --accent-color: var(--el-color-primary, #007aff);
+  --accent-shadow: color-mix(in srgb, var(--accent-color) 12%, transparent);
+
+  --scrollbar-thumb: rgba(0, 0, 0, 0.15);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.25);
+}
+
+html.dark,
+.dark,
+[data-theme='dark'] {
+  --scrollbar-thumb: rgba(255, 255, 255, 0.15);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.25);
+}
+
+.zq-mark-doc,
+.zq-editor {
+  color: var(--text-primary);
+}
+
+.zq-mark-doc {
+  /* Tab 栏与宿主左侧边栏一致：透出页面底，不铺编辑器实色 */
+  background: transparent;
+}
+
+.zq-editor {
+  background: var(--bg-editor);
+}
+
+.zq-mark-doc ::selection,
+.zq-editor ::selection {
+  background: var(--accent-color);
+  color: #ffffff;
+}

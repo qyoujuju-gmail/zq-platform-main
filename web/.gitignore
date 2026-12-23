@@ -1,4 +1,7 @@
 node_modules
+.pnpm-store-local
+node_modules_old
+node_modules_broken
 .DS_Store
 dist
 dist-ssr

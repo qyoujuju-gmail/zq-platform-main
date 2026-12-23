@@ -3,11 +3,13 @@ import type {
   Agent,
   AgentUpdateInput,
   KnowledgeBaseSimpleItem,
+  McpRemoteServer,
+  McpToolItem,
   ModelListItem,
   WorkflowListItem,
 } from '#/api/ai-platform/ai-platform';
 
-import { onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import {
@@ -24,6 +26,10 @@ import { $t } from '@vben/locales';
 import {
   ElButton,
   ElCard,
+  ElCheckbox,
+  ElCheckboxGroup,
+  ElCollapse,
+  ElCollapseItem,
   ElDivider,
   ElForm,
   ElFormItem,
@@ -45,6 +51,8 @@ import {
   getActiveModelsApi,
   getAgentDetailApi,
   getKnowledgeBaseSimpleListApi,
+  getMcpServersApi,
+  getMcpToolsApi,
   getWorkflowListApi,
   publishAgentApi,
   updateAgentApi,
@@ -99,6 +107,12 @@ const formData = reactive<AgentUpdateInput>({
     annotation_reply_enabled: false,
     annotation_threshold: 0.9,
   },
+  mcp_server_ids: [],
+  tool_config: {
+    enable_platform_tools: false,
+    platform_tool_names: null,
+    platform_allow_write: false,
+  },
 });
 
 // 模型列表
@@ -109,6 +123,40 @@ const workflowList = ref<WorkflowListItem[]>([]);
 
 // 知识库列表
 const knowledgeBaseList = ref<KnowledgeBaseSimpleItem[]>([]);
+
+// 外部 MCP / 平台工具
+const allMcpServers = ref<McpRemoteServer[]>([]);
+const platformTools = ref<McpToolItem[]>([]);
+const selectedPlatformTools = ref<string[]>([]);
+const mcpAdvancedOpen = ref<string[]>([]);
+
+const mcpServerList = computed(() => {
+  const bound = new Set(formData.mcp_server_ids || []);
+  return allMcpServers.value.filter(
+    (s) => s.status === 'enabled' || bound.has(s.id),
+  );
+});
+
+const readPlatformTools = computed(() =>
+  platformTools.value.filter((t) => t.risk === 'read'),
+);
+const writePlatformTools = computed(() =>
+  platformTools.value.filter((t) => t.risk === 'write'),
+);
+
+const scoreThresholdTooltip = computed(() => {
+  const mode = formData.knowledge_config?.retrieval_mode || 'hybrid';
+  if (mode === 'vector') {
+    return $t('ai-platform.agent.knowledgeBase.scoreThresholdTooltipVector');
+  }
+  if (mode === 'fulltext') {
+    return $t('ai-platform.agent.knowledgeBase.scoreThresholdTooltipFulltext');
+  }
+  return $t('ai-platform.agent.knowledgeBase.scoreThresholdTooltipHybrid');
+});
+const scoreThresholdInactive = computed(
+  () => (formData.knowledge_config?.retrieval_mode || 'hybrid') === 'hybrid',
+);
 
 // 人设输入
 const personalityInput = ref('');
@@ -143,6 +191,15 @@ function getFormDataFromAgent(a: Agent): AgentUpdateInput {
       score_threshold: 0.5,
       retrieval_mode: 'hybrid',
     },
+    mcp_server_ids: a.mcp_server_ids || [],
+    tool_config: {
+      enable_platform_tools: Boolean(a.tool_config?.enable_platform_tools),
+      platform_tool_names:
+        a.tool_config?.platform_tool_names === undefined
+          ? null
+          : a.tool_config?.platform_tool_names,
+      platform_allow_write: Boolean(a.tool_config?.platform_allow_write),
+    },
   };
 }
 
@@ -153,6 +210,11 @@ async function loadAgent() {
     const data = await getAgentDetailApi(agentId);
     agent.value = data;
     Object.assign(formData, getFormDataFromAgent(data));
+    const names = formData.tool_config?.platform_tool_names;
+    selectedPlatformTools.value =
+      names == null
+        ? platformTools.value.map((t) => t.name)
+        : [...names];
   } catch (error) {
     console.error('加载智能体失败:', error);
     ElMessage.error($t('ai-platform.agent.loadFailed'));
@@ -169,6 +231,32 @@ async function loadModels() {
   } catch (error) {
     console.error('加载模型列表失败:', error);
   }
+}
+
+async function loadMcpOptions() {
+  try {
+    const [serversRes, tools] = await Promise.all([
+      getMcpServersApi({ page: 1, pageSize: 100 }),
+      getMcpToolsApi(),
+    ]);
+    allMcpServers.value = serversRes?.items || [];
+    platformTools.value = tools || [];
+    if (
+      formData.tool_config?.platform_tool_names == null &&
+      selectedPlatformTools.value.length === 0
+    ) {
+      selectedPlatformTools.value = platformTools.value.map((t) => t.name);
+    }
+  } catch (error) {
+    console.error('加载 MCP 选项失败:', error);
+  }
+}
+
+function isFullPlatformSelection(selected: string[], allNames: string[]) {
+  if (allNames.length === 0) return selected.length === 0;
+  if (selected.length !== allNames.length) return false;
+  const selectedSet = new Set(selected);
+  return allNames.every((name) => selectedSet.has(name));
 }
 
 // 加载工作流列表
@@ -189,6 +277,17 @@ async function loadWorkflows() {
 async function handleSave() {
   saving.value = true;
   try {
+    const allNames = platformTools.value.map((t) => t.name);
+    const selected = selectedPlatformTools.value;
+    formData.tool_config = {
+      enable_platform_tools: Boolean(
+        formData.tool_config?.enable_platform_tools,
+      ),
+      platform_allow_write: Boolean(formData.tool_config?.platform_allow_write),
+      platform_tool_names: isFullPlatformSelection(selected, allNames)
+        ? null
+        : [...selected],
+    };
     await updateAgentApi(agentId, formData);
     ElMessage.success($t('ai-platform.agent.saveSuccess'));
     await loadAgent();
@@ -203,6 +302,17 @@ async function handleSave() {
 async function handlePublish() {
   try {
     // 先自动保存
+    const allNames = platformTools.value.map((t) => t.name);
+    const selected = selectedPlatformTools.value;
+    formData.tool_config = {
+      enable_platform_tools: Boolean(
+        formData.tool_config?.enable_platform_tools,
+      ),
+      platform_allow_write: Boolean(formData.tool_config?.platform_allow_write),
+      platform_tool_names: isFullPlatformSelection(selected, allNames)
+        ? null
+        : [...selected],
+    };
     await updateAgentApi(agentId, formData);
     ElMessage.success($t('ai-platform.agent.saveSuccess'));
 
@@ -305,8 +415,10 @@ async function loadKnowledgeBases() {
   }
 }
 
-onMounted(() => {
-  loadAgent();
+onMounted(async () => {
+  // 先拉 MCP 选项，避免与 loadAgent 竞态导致平台工具勾选为空
+  await loadMcpOptions();
+  await loadAgent();
   loadModels();
   loadWorkflows();
   loadKnowledgeBases();
@@ -1049,11 +1161,7 @@ onMounted(() => {
                               }}</span>
                               <ElTooltip
                                 placement="top"
-                                :content="
-                                  $t(
-                                    'ai-platform.agent.knowledgeBase.scoreThresholdTooltip',
-                                  )
-                                "
+                                :content="scoreThresholdTooltip"
                               >
                                 <CircleHelp
                                   class="text-muted-foreground h-3.5 w-3.5 cursor-help"
@@ -1068,6 +1176,16 @@ onMounted(() => {
                             :step="0.05"
                             show-input
                           />
+                          <div
+                            v-if="scoreThresholdInactive"
+                            class="text-muted-foreground mt-1 text-xs"
+                          >
+                            {{
+                              $t(
+                                'ai-platform.agent.knowledgeBase.scoreThresholdInactiveHint',
+                              )
+                            }}
+                          </div>
                         </ElFormItem>
                       </div>
 
@@ -1137,6 +1255,158 @@ onMounted(() => {
                         />
                       </ElFormItem>
                     </template>
+                  </ElForm>
+                </ElTabPane>
+
+                <!-- MCP 工具（仅自主规划模式） -->
+                <ElTabPane
+                  v-if="formData.mode === 'autonomous'"
+                  :label="$t('ai-platform.agent.mcpTools.title')"
+                  name="mcp"
+                >
+                  <ElForm label-position="top">
+                    <ElFormItem
+                      :label="$t('ai-platform.agent.mcpTools.externalServers')"
+                    >
+                      <ElSelect
+                        v-model="formData.mcp_server_ids"
+                        clearable
+                        filterable
+                        multiple
+                        :placeholder="
+                          $t('ai-platform.agent.mcpTools.externalPlaceholder')
+                        "
+                        style="width: 100%"
+                      >
+                        <ElOption
+                          v-for="s in mcpServerList"
+                          :key="s.id"
+                          :label="
+                            s.status === 'enabled'
+                              ? s.name
+                              : `${s.name} (${$t('ai-platform.agent.mcpTools.disabled')})`
+                          "
+                          :value="s.id"
+                        >
+                          <div class="flex items-center justify-between gap-2">
+                            <span>
+                              {{ s.name }}
+                              <span
+                                v-if="s.status !== 'enabled'"
+                                class="text-muted-foreground ml-1 text-xs"
+                              >
+                                ({{ $t('ai-platform.agent.mcpTools.disabled') }})
+                              </span>
+                            </span>
+                            <ElTag
+                              size="small"
+                              :type="
+                                s.status !== 'enabled'
+                                  ? 'info'
+                                  : s.last_test_ok === true
+                                    ? 'success'
+                                    : s.last_test_ok === false
+                                      ? 'danger'
+                                      : 'info'
+                              "
+                            >
+                              {{
+                                s.status !== 'enabled'
+                                  ? $t('ai-platform.agent.mcpTools.disabled')
+                                  : s.last_test_ok === true
+                                    ? $t('ai-platform.agent.mcpTools.testedOk')
+                                    : s.last_test_ok === false
+                                      ? $t(
+                                          'ai-platform.agent.mcpTools.testedFail',
+                                        )
+                                      : $t(
+                                          'ai-platform.agent.mcpTools.untested',
+                                        )
+                              }}
+                            </ElTag>
+                          </div>
+                        </ElOption>
+                      </ElSelect>
+                      <div class="text-muted-foreground mt-1 text-xs">
+                        {{ $t('ai-platform.agent.mcpTools.externalHint') }}
+                      </div>
+                    </ElFormItem>
+
+                    <ElCollapse v-model="mcpAdvancedOpen" class="mt-2">
+                      <ElCollapseItem
+                        :title="$t('ai-platform.agent.mcpTools.platformTitle')"
+                        name="platform"
+                      >
+                        <ElFormItem
+                          :label="
+                            $t('ai-platform.agent.mcpTools.enablePlatform')
+                          "
+                        >
+                          <ElSwitch
+                            v-model="formData.tool_config!.enable_platform_tools"
+                          />
+                          <div class="text-muted-foreground mt-1 text-xs">
+                            {{
+                              $t('ai-platform.agent.mcpTools.enablePlatformHint')
+                            }}
+                          </div>
+                        </ElFormItem>
+
+                        <template
+                          v-if="formData.tool_config?.enable_platform_tools"
+                        >
+                          <ElFormItem
+                            :label="$t('ai-platform.agent.mcpTools.readTools')"
+                          >
+                            <ElCheckboxGroup v-model="selectedPlatformTools">
+                              <ElCheckbox
+                                v-for="t in readPlatformTools"
+                                :key="t.name"
+                                :label="t.name"
+                                :value="t.name"
+                              >
+                                {{ t.name }}
+                              </ElCheckbox>
+                            </ElCheckboxGroup>
+                          </ElFormItem>
+
+                          <ElFormItem
+                            :label="
+                              $t('ai-platform.agent.mcpTools.allowPlatformWrite')
+                            "
+                          >
+                            <ElSwitch
+                              v-model="
+                                formData.tool_config!.platform_allow_write
+                              "
+                            />
+                            <div class="text-muted-foreground mt-1 text-xs">
+                              {{
+                                $t(
+                                  'ai-platform.agent.mcpTools.allowPlatformWriteHint',
+                                )
+                              }}
+                            </div>
+                          </ElFormItem>
+
+                          <ElFormItem
+                            v-if="formData.tool_config?.platform_allow_write"
+                            :label="$t('ai-platform.agent.mcpTools.writeTools')"
+                          >
+                            <ElCheckboxGroup v-model="selectedPlatformTools">
+                              <ElCheckbox
+                                v-for="t in writePlatformTools"
+                                :key="t.name"
+                                :label="t.name"
+                                :value="t.name"
+                              >
+                                {{ t.name }}
+                              </ElCheckbox>
+                            </ElCheckboxGroup>
+                          </ElFormItem>
+                        </template>
+                      </ElCollapseItem>
+                    </ElCollapse>
                   </ElForm>
                 </ElTabPane>
 

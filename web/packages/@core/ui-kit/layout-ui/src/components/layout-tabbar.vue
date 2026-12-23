@@ -21,7 +21,10 @@ const style = computed((): CSSProperties => {
 </script>
 
 <template>
-  <section :style="style" class="bg-background flex w-full transition-all">
+  <section
+    :style="style"
+    class="layout-tabbar bg-background flex w-full transition-all"
+  >
     <slot></slot>
   </section>
 </template>

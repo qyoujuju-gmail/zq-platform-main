@@ -62,7 +62,9 @@ class SQLServerHandler(HandlerTransactionMixin):
         self.port = port
         self.user = user
         self.password = password
-        self.database = database or "master"
+        # 保留用户配置的原始库名；连接时再用 master 兜底
+        self.configured_database = (database or "").strip()
+        self.database = self.configured_database or "master"
         self.extra_options = extra_options or {}
         self.conn = None
         self._pool = None
@@ -142,11 +144,64 @@ class SQLServerHandler(HandlerTransactionMixin):
         else:
             await self._run_sql_command(sql)
 
+    def _is_azure_target(self) -> bool:
+        host_l = (self.host or "").lower().strip()
+        if host_l.endswith(".database.windows.net") or host_l.endswith(
+            ".database.secure.windows.net"
+        ):
+            return True
+        auth = str((self.extra_options or {}).get("authentication") or "").lower()
+        return "activedirectory" in auth
+
+    def _single_database_result(self, name: str) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": name,
+                "owner": "",
+                "collation": "",
+                "size": "",
+                "size_bytes": 0,
+            }
+        ]
+
+    async def _fallback_configured_database(self) -> List[Dict[str, Any]]:
+        """Azure SQL / 受限账号：无法列库时回退为已配置的默认库。"""
+        fallback_db = (self.configured_database or "").strip()
+        if not fallback_db or fallback_db.lower() == "master":
+            return []
+        if await self.connect(fallback_db):
+            return self._single_database_result(fallback_db)
+        logger.error(
+            "Fallback database connect failed: database=%s detail=%s",
+            fallback_db,
+            self._last_connect_error,
+        )
+        return []
+
     async def get_databases(self) -> List[Dict[str, Any]]:
         try:
-            if not await self.connect("master"):
-                return []
-            query = """
+            fallback_db = (self.configured_database or "").strip()
+            # Azure SQL Database 单库场景：优先直接连默认库，避免强依赖 master
+            if self._is_azure_target() and fallback_db and fallback_db.lower() != "master":
+                azure_result = await self._fallback_configured_database()
+                if azure_result:
+                    return azure_result
+
+            connected = await self.connect("master")
+            if not connected:
+                return await self._fallback_configured_database()
+
+            # 先用不依赖 sys.master_files 的查询（Azure / 权限受限更稳）
+            simple_query = """
+                SELECT d.name,
+                       SUSER_SNAME(d.owner_sid) AS owner,
+                       d.collation_name AS collation,
+                       CAST(NULL AS BIGINT) AS size_bytes
+                FROM sys.databases d
+                WHERE d.state = 0
+                ORDER BY d.name
+            """
+            size_query = """
                 SELECT d.name,
                        SUSER_SNAME(d.owner_sid) AS owner,
                        d.collation_name AS collation,
@@ -159,15 +214,34 @@ class SQLServerHandler(HandlerTransactionMixin):
                 WHERE d.state = 0
                 ORDER BY d.name
             """
-            databases = await self._execute_query(query)
+            try:
+                databases = await self._execute_query(
+                    simple_query if self._is_azure_target() else size_query
+                )
+            except Exception as query_exc:
+                logger.warning(
+                    "List databases query failed, retry simple query: %s", query_exc
+                )
+                try:
+                    databases = await self._execute_query(simple_query)
+                except Exception as simple_exc:
+                    logger.error("Simple list databases query failed: %s", simple_exc)
+                    return await self._fallback_configured_database()
+
+            if not databases:
+                return await self._fallback_configured_database()
+
             for db in databases:
                 size_bytes = int(db.get("size_bytes") or 0)
-                db["size"] = format_size(size_bytes)
+                db["size"] = format_size(size_bytes) if size_bytes else ""
                 db["size_bytes"] = size_bytes
             return databases
         except Exception as e:
             logger.error("Failed to get databases: %s", e)
-            return []
+            try:
+                return await self._fallback_configured_database()
+            except Exception:
+                return []
         finally:
             await self.close()
 
@@ -304,6 +378,7 @@ class SQLServerHandler(HandlerTransactionMixin):
         try:
             if not await self.connect(database):
                 return []
+            # 用 EXISTS / 标量子查询，避免 UNIQUE 多约束、扩展属性多行导致列重复
             query = """
                 SELECT c.COLUMN_NAME AS column_name,
                        c.DATA_TYPE AS data_type,
@@ -313,43 +388,51 @@ class SQLServerHandler(HandlerTransactionMixin):
                        c.NUMERIC_PRECISION AS numeric_precision,
                        c.NUMERIC_SCALE AS numeric_scale,
                        c.ORDINAL_POSITION AS ordinal_position,
-                       CASE WHEN pk.COLUMN_NAME IS NOT NULL THEN 1 ELSE 0 END AS is_primary_key,
-                       CASE WHEN uq.COLUMN_NAME IS NOT NULL THEN 1 ELSE 0 END AS is_unique,
-                       ep.value AS description
+                       CASE WHEN EXISTS (
+                           SELECT 1
+                           FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                           JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku
+                             ON tc.CONSTRAINT_NAME = ku.CONSTRAINT_NAME
+                            AND tc.TABLE_SCHEMA = ku.TABLE_SCHEMA
+                            AND tc.TABLE_NAME = ku.TABLE_NAME
+                           WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
+                             AND ku.TABLE_SCHEMA = c.TABLE_SCHEMA
+                             AND ku.TABLE_NAME = c.TABLE_NAME
+                             AND ku.COLUMN_NAME = c.COLUMN_NAME
+                       ) THEN 1 ELSE 0 END AS is_primary_key,
+                       CASE WHEN EXISTS (
+                           SELECT 1
+                           FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                           JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku
+                             ON tc.CONSTRAINT_NAME = ku.CONSTRAINT_NAME
+                            AND tc.TABLE_SCHEMA = ku.TABLE_SCHEMA
+                            AND tc.TABLE_NAME = ku.TABLE_NAME
+                           WHERE tc.CONSTRAINT_TYPE = 'UNIQUE'
+                             AND ku.TABLE_SCHEMA = c.TABLE_SCHEMA
+                             AND ku.TABLE_NAME = c.TABLE_NAME
+                             AND ku.COLUMN_NAME = c.COLUMN_NAME
+                             AND (
+                                 SELECT COUNT(*)
+                                 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku2
+                                 WHERE ku2.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+                                   AND ku2.TABLE_SCHEMA = tc.TABLE_SCHEMA
+                                   AND ku2.TABLE_NAME = tc.TABLE_NAME
+                             ) = 1
+                       ) THEN 1 ELSE 0 END AS is_unique,
+                       (
+                           SELECT TOP 1 CAST(ep.value AS nvarchar(max))
+                           FROM sys.extended_properties ep
+                           WHERE ep.class = 1
+                             AND ep.major_id = st.object_id
+                             AND ep.minor_id = sc.column_id
+                             AND ep.name = N'MS_Description'
+                       ) AS description
                 FROM INFORMATION_SCHEMA.COLUMNS c
-                LEFT JOIN (
-                    SELECT ku.TABLE_SCHEMA, ku.TABLE_NAME, ku.COLUMN_NAME
-                    FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-                    JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku
-                      ON tc.CONSTRAINT_NAME = ku.CONSTRAINT_NAME
-                     AND tc.TABLE_SCHEMA = ku.TABLE_SCHEMA
-                     AND tc.TABLE_NAME = ku.TABLE_NAME
-                    WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
-                ) pk ON pk.TABLE_SCHEMA = c.TABLE_SCHEMA
-                    AND pk.TABLE_NAME = c.TABLE_NAME
-                    AND pk.COLUMN_NAME = c.COLUMN_NAME
-                LEFT JOIN (
-                    SELECT ku.TABLE_SCHEMA, ku.TABLE_NAME, ku.COLUMN_NAME
-                    FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-                    JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku
-                      ON tc.CONSTRAINT_NAME = ku.CONSTRAINT_NAME
-                     AND tc.TABLE_SCHEMA = ku.TABLE_SCHEMA
-                     AND tc.TABLE_NAME = ku.TABLE_NAME
-                    WHERE tc.CONSTRAINT_TYPE = 'UNIQUE'
-                      AND (SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k2
-                            WHERE k2.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
-                              AND k2.TABLE_SCHEMA = tc.TABLE_SCHEMA
-                              AND k2.TABLE_NAME = tc.TABLE_NAME) = 1
-                ) uq ON uq.TABLE_SCHEMA = c.TABLE_SCHEMA
-                    AND uq.TABLE_NAME = c.TABLE_NAME
-                    AND uq.COLUMN_NAME = c.COLUMN_NAME
                 LEFT JOIN sys.schemas ss ON ss.name = c.TABLE_SCHEMA
-                LEFT JOIN sys.tables st ON st.schema_id = ss.schema_id AND st.name = c.TABLE_NAME
-                LEFT JOIN sys.columns sc ON sc.object_id = st.object_id AND sc.name = c.COLUMN_NAME
-                LEFT JOIN sys.extended_properties ep
-                  ON ep.major_id = sc.object_id
-                 AND ep.minor_id = sc.column_id
-                 AND ep.name = 'MS_Description'
+                LEFT JOIN sys.tables st
+                  ON st.schema_id = ss.schema_id AND st.name = c.TABLE_NAME
+                LEFT JOIN sys.columns sc
+                  ON sc.object_id = st.object_id AND sc.name = c.COLUMN_NAME
                 WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?
                 ORDER BY c.ORDINAL_POSITION
             """
@@ -644,7 +727,7 @@ class SQLServerHandler(HandlerTransactionMixin):
         self, table_name: str, data: Dict[str, Any], schema_name: str = None
     ) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema_name = schema_name or "dbo"
             full_table = quote_table(schema_name, table_name, "sqlserver")
@@ -659,13 +742,14 @@ class SQLServerHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def update_data(
         self, table_name: str, data: Dict[str, Any], where: str, schema_name: str = None
     ) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema_name = schema_name or "dbo"
             full_table = quote_table(schema_name, table_name, "sqlserver")
@@ -682,13 +766,14 @@ class SQLServerHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def delete_data(
         self, table_name: str, where: str, schema_name: str = None
     ) -> Dict[str, Any]:
         try:
-            if not await self.connect():
+            if not self.conn and not await self.connect():
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             schema_name = schema_name or "dbo"
             full_table = quote_table(schema_name, table_name, "sqlserver")
@@ -702,7 +787,8 @@ class SQLServerHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def execute_ddl(
         self, sql: str, database: str = None, schema_name: str = None
@@ -710,6 +796,10 @@ class SQLServerHandler(HandlerTransactionMixin):
         try:
             if not await self.connect(database):
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
+            target_db = (database or self.database or "").strip()
+            if target_db and target_db.lower() != (self.database or "").lower():
+                await self._execute_command(f"USE {quote_identifier(target_db, 'sqlserver')}")
+            _ = schema_name
             statements = split_sql_statements(sql)
             if not statements:
                 return {"success": False, "message": "无有效SQL语句", "affected_rows": 0}

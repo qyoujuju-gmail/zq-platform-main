@@ -35,8 +35,24 @@
   "createFailed": "{failed} permissions failed to create: {errors}",
   "createError": "Failed to create permissions",
   "getRoutesFailed": "Failed to get routes list",
+  "getExistingPermissionsFailed": "Failed to load existing permissions. Added marks may be incomplete.",
   "autoGenerateApi": "Auto Generate API Permissions",
   "quickAddApiPermission": "Quick Add API Permission",
+  "alreadyAdded": "Added",
+  "hideAlreadyAdded": "Hide added",
+  "selectUnaddedRoute": "Please select APIs that have not been added yet",
+  "codeAlreadyExistsInMenu": "Permission code already exists: {codes}",
+  "duplicateNameInSelection": "Duplicate permission names: {names}",
+  "duplicateCodeCannotFix": "Duplicate permission codes: {codes} (not enough path segments to auto-fix)",
+  "selectPathSegment": "Select path segment",
+  "selectAll": "Select all",
+  "unselectAll": "Deselect all",
+  "noRoutes": "No routes available",
+  "routeListStats": "{total} total, {added} added, {selected} selected",
+  "noneCreatedAllSkipped": "All selected APIs already exist. No new permissions were created.",
+  "nameDuplicate": "Duplicate permission name",
+  "codeDuplicate": "Duplicate permission code",
+  "codeExists": "This code is already used in the current menu",
   "permissionTypes": {
     "button": "Button Permission",
     "api": "API Permission",
@@ -66,9 +82,9 @@
   },
   "validationErrors": {
     "nameRequired": "Permission name is required",
-    "nameMaxLength": "Permission name can be at most 64 characters",
+    "nameMaxLength": "Permission name can be at most 225 characters",
     "codeRequired": "Permission code is required",
-    "codeMaxLength": "Permission code can be at most 64 characters",
+    "codeMaxLength": "Permission code can be at most 225 characters",
     "codeFormat": "Permission code can only contain letters, numbers, underscores and colons"
   }
 }

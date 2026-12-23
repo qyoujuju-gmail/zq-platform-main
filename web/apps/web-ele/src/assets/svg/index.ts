@@ -1,3 +1,4 @@
+import dmsqlIcon from './dmsql.svg';
 import mssqlIcon from './mssql.svg';
 import mysqlIcon from './mysql.svg';
 import oracleIcon from './oracle.svg';
@@ -10,7 +11,13 @@ const DB_TYPE_ICON_MAP: Record<string, string> = {
   psql: psqlIcon,
   sqlserver: mssqlIcon,
   mssql: mssqlIcon,
+  azure_sql: mssqlIcon,
+  azuresql: mssqlIcon,
+  'azure sql': mssqlIcon,
   oracle: oracleIcon,
+  dameng: dmsqlIcon,
+  dm: dmsqlIcon,
+  dm8: dmsqlIcon,
 };
 
 /**
@@ -24,4 +31,4 @@ export function getDatabaseTypeIcon(dbType?: string): string {
   return DB_TYPE_ICON_MAP[normalized] || psqlIcon;
 }
 
-export { mssqlIcon, mysqlIcon, oracleIcon, psqlIcon };
+export { dmsqlIcon, mssqlIcon, mysqlIcon, oracleIcon, psqlIcon };

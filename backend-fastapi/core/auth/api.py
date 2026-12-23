@@ -21,6 +21,8 @@ from core.auth.schema import (
     LoginUserInfo,
     CaptchaResponse,
     LoginCaptchaStatusResponse,
+    LoginPublicKeyResponse,
+    PasswordPolicyResponse,
     SmsSendCodeRequest,
     SmsSendCodeResponse,
     SmsLoginRequest,
@@ -28,6 +30,11 @@ from core.auth.schema import (
 from core.auth.captcha_service import CaptchaService
 from core.auth.login_config_service import LoginConfigService
 from core.auth.login_guard_service import LoginGuardService
+from core.auth.password_crypto_service import (
+    decrypt_login_password,
+    get_public_key_info,
+)
+from core.auth.password_policy_service import PasswordPolicyService
 from core.auth.sms_login_service import SmsLoginService
 from core.user.service import UserService
 from core.login_log.service import LoginLogService
@@ -214,6 +221,28 @@ async def get_login_captcha_required(
     return LoginCaptchaStatusResponse(captchaRequired=required)
 
 
+@router.get(
+    "/auth/login/public-key",
+    response_model=LoginPublicKeyResponse,
+    summary="获取登录密码加密公钥",
+)
+async def get_login_public_key():
+    """获取 RSA 公钥；前端在开启加密时用其对 password 做 RSA-OAEP 加密。"""
+    info = await get_public_key_info()
+    return LoginPublicKeyResponse(**info)
+
+
+@router.get(
+    "/auth/password-policy",
+    response_model=PasswordPolicyResponse,
+    summary="获取密码复杂度策略",
+)
+async def get_password_policy():
+    """供改密/重置等表单读取当前密码策略（需登录）。"""
+    data = await PasswordPolicyService.get_policy_public()
+    return PasswordPolicyResponse(**data)
+
+
 @router.post("/login", response_model=TokenResponse, summary="用户登录")
 async def login(
     request: Request,
@@ -224,7 +253,7 @@ async def login(
     用户登录（JSON格式，供前端使用）
     
     - **username**: 用户名
-    - **password**: 密码
+    - **password**: 密码（开启密码传输加密时为 RSA-OAEP 密文；开关见安全配置-密码配置）
     - **captcha_id/captcha_code**: 连续失败 3 次后必填
     
     返回access_token和refresh_token
@@ -238,9 +267,11 @@ async def login(
         data.captcha_id,
         data.captcha_code,
     )
+
+    plain_password = await decrypt_login_password(data.password)
     
     # 验证用户
-    user = await UserService.authenticate(db, data.username, data.password)
+    user = await UserService.authenticate(db, data.username, plain_password)
     if not user:
         await _raise_login_auth_failed(
             db=db,
@@ -362,7 +393,7 @@ async def login_oauth2(
     用户登录（OAuth2表单格式，供Swagger使用）
     
     - **username**: 用户名
-    - **password**: 密码
+    - **password**: 密码（开启「登录密码传输加密」时须为 RSA 密文；Swagger 调试请先关闭该开关或改用 JSON /login）
     
     返回access_token和refresh_token（标准OAuth2格式）
     """
@@ -370,8 +401,10 @@ async def login_oauth2(
     client_info = get_client_info(request)
     device_id = get_device_id(request)
     
+    plain_password = await decrypt_login_password(form_data.password)
+
     # 验证用户
-    user = await UserService.authenticate(db, form_data.username, form_data.password)
+    user = await UserService.authenticate(db, form_data.username, plain_password)
     if not user:
         # 记录登录失败日志
         await LoginLogService.record_login(

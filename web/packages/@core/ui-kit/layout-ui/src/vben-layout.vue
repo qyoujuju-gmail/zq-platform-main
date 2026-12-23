@@ -493,7 +493,7 @@ const idMainContent = ELEMENT_ID_MAIN_CONTENT;
 </script>
 
 <template>
-  <div class="bg-background-deep relative flex min-h-full w-full">
+  <div class="layout-root bg-background-deep relative flex min-h-full w-full">
     <LayoutSidebar
       v-if="sidebarEnableState"
       v-model:collapse="sidebarCollapse"
@@ -543,7 +543,7 @@ const idMainContent = ELEMENT_ID_MAIN_CONTENT;
 
     <div
       ref="contentRef"
-      class="flex flex-1 flex-col overflow-hidden transition-all duration-300 ease-in"
+      class="layout-main flex min-h-0 flex-1 flex-col overflow-hidden transition-all duration-300 ease-in"
     >
       <div
         :class="[
@@ -553,7 +553,7 @@ const idMainContent = ELEMENT_ID_MAIN_CONTENT;
           SCROLL_FIXED_CLASS,
         ]"
         :style="headerWrapperStyle"
-        class="bg-background-deep overflow-hidden transition-all duration-200"
+        class="layout-header-wrapper bg-background-deep overflow-hidden transition-all duration-200"
       >
         <LayoutHeader
           v-if="headerVisible"
@@ -576,7 +576,7 @@ const idMainContent = ELEMENT_ID_MAIN_CONTENT;
               class="my-0 mr-1 rounded-md"
               @click="handleHeaderToggle"
             >
-              <IconifyIcon v-if="!sidebarCollapse" icon="ep:fold" />
+              <IconifyIcon v-if="showSidebar" icon="ep:fold" />
               <IconifyIcon v-else icon="ep:expand" />
             </VbenIconButton>
           </template>

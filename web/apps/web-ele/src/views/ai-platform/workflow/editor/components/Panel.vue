@@ -13,7 +13,7 @@ const props = defineProps<{
 
 const emit = defineEmits(['close', 'update:node']);
 
-const { updateNodeData } = useVueFlow();
+const { updateNodeData, updateNode } = useVueFlow();
 
 // 全屏状态
 const isFullscreen = ref(false);
@@ -135,6 +135,15 @@ const components: Record<string, any> = {
   knowledge_retrieval: defineAsyncComponent(
     () => import('../panels/KnowledgeRetrievalPanel.vue'),
   ),
+  message_push: defineAsyncComponent(
+    () => import('../panels/MessagePushPanel.vue'),
+  ),
+  excel_parse: defineAsyncComponent(
+    () => import('../panels/ExcelParsePanel.vue'),
+  ),
+  word_generate: defineAsyncComponent(
+    () => import('../panels/WordGeneratePanel.vue'),
+  ),
 };
 
 const CurrentPanel = computed(() => {
@@ -143,10 +152,15 @@ const CurrentPanel = computed(() => {
 });
 
 const handleUpdate = (newData: any) => {
-  // 使用 VueFlow 的 updateNodeData 方法安全更新节点数据
-  // 这样不会触发节点重新渲染导致消失
-  if (props.node?.id) {
-    updateNodeData(props.node.id, newData);
+  if (!props.node?.id) {
+    return;
+  }
+  const nextLabel =
+    typeof newData?.label === 'string' ? newData.label.trim() : undefined;
+  updateNodeData(props.node.id, newData);
+  // 同步顶层 label，与右键重命名、新建节点行为一致
+  if (nextLabel !== undefined) {
+    updateNode(props.node.id, { label: nextLabel });
   }
 };
 </script>

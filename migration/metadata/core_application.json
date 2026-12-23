@@ -1,0 +1,25 @@
+[
+ {
+  "name": "焊接管理",
+  "code": "WeldManager",
+  "description": "",
+  "icon": "",
+  "cover": "",
+  "app_type": "mixed",
+  "status": "published",
+  "home_path": "form-render/weld_record_entry",
+  "version": 2,
+  "config": "{}",
+  "owner_id": null,
+  "team_ids": "[]",
+  "system_menu_ids": "[]",
+  "id": "EBajY5BkFSbO4bmNMgEIm",
+  "sort": 0,
+  "is_deleted": false,
+  "sys_create_datetime": "2026-09-09T00:06:10.496349",
+  "sys_update_datetime": "2026-11-24T20:02:11.506857",
+  "sys_creator_id": "m4Z2NeLinCR0hTVC4U1r3",
+  "sys_modifier_id": null,
+  "sys_dept_id": "VIuj9dmCz5Tsr4n2Z-dP-"
+ }
+]

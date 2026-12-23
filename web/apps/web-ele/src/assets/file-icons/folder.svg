@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="folderFront" x1="12" y1="28" x2="84" y2="82" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FDE68A"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="folderBack" x1="12" y1="18" x2="84" y2="46" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FBBF24"/>
+      <stop offset="1" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#folderBack)" d="
+    M14 34
+    A14 14 0 0 1 28 20
+    H40
+    A7 7 0 0 1 45.6 22.8
+    L49.4 28
+    A5 5 0 0 0 53.4 30
+    H68
+    A14 14 0 0 1 82 44
+    V46
+    H14
+    Z"/>
+  <path fill="url(#folderFront)" d="
+    M14 42
+    A14 14 0 0 1 28 28
+    H68
+    A14 14 0 0 1 82 42
+    V64
+    A14 14 0 0 1 68 78
+    H28
+    A14 14 0 0 1 14 64
+    Z"/>
+  <path fill="#fff" fill-opacity=".28" d="
+    M28 28 H68
+    A14 14 0 0 1 77.5 35
+    H18.5
+    A14 14 0 0 1 28 28
+    Z"/>
+</svg>

@@ -1,21 +1,49 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { $t } from '@vben/locales';
-import { reactive, ref, watch } from 'vue';
+import { computed, provide, reactive, ref, watch } from 'vue';
 
 import { ElForm, ElMessage } from 'element-plus';
 
-import { ZqDialog } from '#/components/zq-dialog';
+
+import { resolveFormContainerStyle } from '#/utils/form-container-style';
 import { applyItemDefaultValue } from '../utils/defaultValueResolver';
+import { ensureSubmitCodeGenerators } from '../utils/ensureSubmitCodeGenerators';
+import {
+  ensureSubTableRowAutoUuid,
+  normalizeNestedChildTables,
+  resolveSubTablePkField,
+} from '../utils/nestedChildTables';
 import { getSubTableInitialRowCount } from '../utils/subTableHelpers';
 import PreviewItem from './PreviewItem.vue';
 
 const props = defineProps<{
   conf: any;
+  formCode?: string;
 }>();
 
 const visible = ref(false);
 const formData = reactive<any>({});
 const formRef = ref();
+
+const formItems = computed(() => props.conf?.items || []);
+
+const formContainerStyle = computed(() =>
+  resolveFormContainerStyle(props.conf || {}, {
+    defaultPadding: 20,
+    defaultMaxWidth: false,
+    defaultBackground: 'transparent',
+  }),
+);
+
+provide(
+  'codeGeneratorFormItems',
+  computed(() => formItems.value),
+);
+provide(
+  'formDesignTableConfigs',
+  computed(() => props.conf?.tableConfigs || []),
+);
 
 // 递归初始化数据
 function initFormData(items: any[]) {
@@ -27,15 +55,27 @@ function initFormData(items: any[]) {
     } else if (item.field) {
       if (applyItemDefaultValue(formData, item, item.options)) {
         // 已应用配置的默认值
-      } else if (item.type === 'checkbox') {
+      } else if (item.type === 'checkbox' || item.type === 'transfer') {
         formData[item.field] = [];
       } else if (['input-number', 'rate', 'slider'].includes(item.type)) {
         formData[item.field] = 0;
       } else if (item.type === 'switch') {
         formData[item.field] = false;
+      } else if (item.type === 'code-editor' || item.type === 'zq-mark') {
+        formData[item.field] = '';
+      } else if (item.type === 'json-visual-editor') {
+        formData[item.field] =
+          item.props?.rootAsObject === false ? null : {};
       } else if (item.type === 'sub-table') {
         formData[item.field] = [];
         const min = getSubTableInitialRowCount(item.props);
+        const hasNestedChildren =
+          normalizeNestedChildTables(item.props?.nestedChildTables).length > 0;
+        const pkField = resolveSubTablePkField(
+          item,
+          props.conf?.tableConfigs,
+          'id',
+        );
         for (let i = 0; i < min; i++) {
           const newRow: any = { _id: `${Date.now()}_${Math.random()}` };
           if (item.children) {
@@ -43,10 +83,18 @@ function initFormData(items: any[]) {
               const colDefaults: Record<string, any> = {};
               if (applyItemDefaultValue(colDefaults, col, col.options)) {
                 newRow[col.field] = colDefaults[col.field];
+              } else if (col.type === 'code-editor' || col.type === 'zq-mark') {
+                newRow[col.field] = '';
+              } else if (col.type === 'json-visual-editor') {
+                newRow[col.field] =
+                  col.props?.rootAsObject === false ? null : {};
               } else {
                 newRow[col.field] = null;
               }
             });
+          }
+          if (hasNestedChildren) {
+            ensureSubTableRowAutoUuid(newRow, pkField);
           }
           formData[item.field].push(newRow);
         }
@@ -79,6 +127,13 @@ const handleSubmit = async () => {
   if (!formRef.value) return;
   try {
     await formRef.value.validate();
+    if (props.formCode && props.conf?.items) {
+      await ensureSubmitCodeGenerators(
+        props.conf.items,
+        formData,
+        props.formCode,
+      );
+    }
     ElMessage.success($t('form-design.message.validateSuccess'));
     console.log($t('form-design.preview.submitData'), formData);
   } catch {
@@ -98,18 +153,7 @@ defineExpose({ open });
     :confirm-text="$t('form-design.preview.submit')"
     @confirm="handleSubmit"
   >
-    <div
-      :style="{
-        padding: `${conf.formPaddingTop ?? conf.formPadding ?? 20}px ${conf.formPaddingRight ?? conf.formPadding ?? 20}px ${conf.formPaddingBottom ?? conf.formPadding ?? 20}px ${conf.formPaddingLeft ?? conf.formPadding ?? 20}px`,
-        margin: `${conf.formMarginTop ?? conf.formMargin ?? 0}px ${conf.formMarginRight ?? conf.formMargin ?? 0}px ${conf.formMarginBottom ?? conf.formMargin ?? 0}px ${conf.formMarginLeft ?? conf.formMargin ?? 0}px`,
-        width: conf.formWidth || '100%',
-        maxWidth: conf.formMaxWidth || 'none',
-        backgroundColor: conf.formBackground || 'transparent',
-        border: conf.formBorder ? '1px solid var(--el-border-color)' : 'none',
-        borderRadius: conf.formBorder ? `${conf.formBorderRadius || 4}px` : '0',
-        boxShadow: conf.formShadow ? '0 2px 12px 0 rgba(0, 0, 0, 0.1)' : 'none',
-      }"
-    >
+    <div :style="formContainerStyle">
       <ElForm
         ref="formRef"
         :model="formData"
@@ -126,6 +170,8 @@ defineExpose({ open });
           :key="item.id"
           :item="item"
           :model-value="formData"
+          :form-code="formCode"
+          preview-mode
         />
       </ElForm>
     </div>

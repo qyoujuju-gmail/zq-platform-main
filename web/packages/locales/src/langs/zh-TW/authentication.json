@@ -12,6 +12,8 @@
   "passwordTip": "請輸入密碼",
   "verifyRequiredTip": "請先完成驗證",
   "passwordErrorTip": "密碼錯誤",
+  "passwordEncryptError": "密碼加密失敗，請重新整理頁面後重試",
+  "passwordEncryptTooLong": "密碼過長，無法加密傳輸，請縮短後重試",
   "rememberMe": "記住賬號",
   "createAnAccount": "創建一個賬號",
   "createAccount": "創建賬號",

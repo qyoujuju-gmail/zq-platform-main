@@ -20,6 +20,7 @@ const props = defineProps<{
 
 const store = useDashboardDesignStore();
 const route = useRoute();
+// defaultValue 为空时从 route.query[paramKey] 预填（URL 参数 → 筛选组件，本地补丁 §051）
 const selectValue = ref<any>(
   props.widget.props.defaultValue ||
     route.query[props.widget.props.paramKey] ||
@@ -118,15 +119,11 @@ function handleClear() {
 watch(
   () => props.widget.props.defaultValue,
   (val) => {
-    if (
-      !props.isDesignMode &&
-      val !== undefined &&
-      val !== null &&
-      val !== ''
-    ) {
+    if (!props.isDesignMode && val !== undefined) {
       selectValue.value = val;
       if (paramKey.value) {
-        store.updateGlobalParam(paramKey.value, val);
+        // 初值用队列合并写入：同一轮挂载的多个筛选器只触发一次整页刷新
+        store.queueGlobalParam(paramKey.value, val);
       }
     }
   },
@@ -136,10 +133,6 @@ watch(
 onMounted(() => {
   if (props.widget.props.optionSource === 'dataSource') {
     loadDynamicOptions();
-  }
-  // URL 参数预填后，把初始值同步进全局筛选参数（否则 URL 值只停在 selectValue 里）
-  if (!props.isDesignMode && paramKey.value) {
-    store.updateGlobalParam(paramKey.value, selectValue.value);
   }
 });
 </script>

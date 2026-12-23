@@ -10,6 +10,8 @@
   "password": "Password",
   "usernameTip": "Please enter username",
   "passwordErrorTip": "Password is incorrect",
+  "passwordEncryptError": "Failed to encrypt password, please refresh and try again",
+  "passwordEncryptTooLong": "Password is too long to encrypt, please use a shorter one",
   "passwordTip": "Please enter password",
   "verifyRequiredTip": "Please complete the verification first",
   "rememberMe": "Remember Me",

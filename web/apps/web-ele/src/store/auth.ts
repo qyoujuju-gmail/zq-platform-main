@@ -141,6 +141,11 @@ export const useAuthStore = defineStore('auth', () => {
       }
     }
 
+    // 必须通过 action 清除 token，同步清理 localStorage 共享存储。
+    // resetAllStores 的 $reset 不会触发 setAccessToken，导致刷新后 token 被 bootstrap 恢复。
+    accessStore.setAccessToken(null);
+    accessStore.setRefreshToken(null);
+
     try {
       resetAllStores();
     } catch (error) {

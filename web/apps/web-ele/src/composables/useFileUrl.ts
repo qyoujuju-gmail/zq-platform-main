@@ -5,10 +5,18 @@
  * 支持两种访问模式：
  * - 私有文件：需要临时访问令牌，URL会自动缓存和刷新
  * - 公开文件：直接返回URL，无需认证
+ * - 表单业务上下文：跟随 form:view 签发令牌（FormFileContext）
  */
 import { ref, watch } from 'vue';
 
-import { getFileUrlWithToken, getPublicFileUrl } from '#/api/core/file';
+import {
+  getFileUrlWithToken,
+  getPublicFileUrl,
+  recordRecentOpened,
+} from '#/api/core/file';
+import type { FormFileContext } from '#/api/online-dev/form-data-api';
+
+export type { FormFileContext };
 
 // 全局URL缓存（临时令牌URL）
 const urlCache = new Map<string, { expiresAt: number; url: string }>();
@@ -19,14 +27,44 @@ const blobCache = new Map<string, string>();
 // 正在进行的请求去重（避免同一 fileId 并发重复请求）
 const pendingRequests = new Map<string, Promise<string>>();
 
+// 失败短时负缓存：避免 403/网络错误时组件重渲染反复打接口
+const failedCache = new Map<string, number>();
+const FAILED_CACHE_TTL_MS = 30_000;
+
 // Blob 缓存最大条目数，防止内存无限增长
 const BLOB_CACHE_MAX_SIZE = 500;
+
+// 超过此大小不再缓存为 Blob（大文件预览直接用令牌 URL 流式访问）
+const BLOB_CACHE_MAX_BYTES = 5 * 1024 * 1024;
 
 // 默认过期时间（秒）
 const DEFAULT_EXPIRES_IN = 3600;
 
 // 提前刷新时间（秒）- 在过期前5分钟刷新
 const REFRESH_BEFORE = 300;
+
+function isFailedRecently(cacheKey: string): boolean {
+  const until = failedCache.get(cacheKey);
+  if (until == null) return false;
+  if (until > Date.now()) return true;
+  failedCache.delete(cacheKey);
+  return false;
+}
+
+function markFailed(cacheKey: string) {
+  failedCache.set(cacheKey, Date.now() + FAILED_CACHE_TTL_MS);
+}
+
+function clearFailed(cacheKey: string) {
+  failedCache.delete(cacheKey);
+}
+
+function resolveCacheKey(fileId: string, formContext?: FormFileContext) {
+  if (formContext?.formCode && formContext?.pk) {
+    return `${formContext.formCode}:${formContext.pk}:${fileId}`;
+  }
+  return fileId;
+}
 
 /**
  * 清理过期的缓存
@@ -52,76 +90,92 @@ export function getFileUrlPublic(fileId: string): string {
 
 /**
  * 获取临时令牌URL（内部方法，不含 Blob 缓存）
+ * 仅当缓存剩余有效期能覆盖本次请求的 expiresIn 时才复用，
+ * 避免媒体预览申请 4h 令牌却命中此前 1h 缓存
  */
 async function getTokenUrl(
   fileId: string,
   expiresIn: number = DEFAULT_EXPIRES_IN,
+  formContext?: FormFileContext,
 ): Promise<string> {
+  const cacheKey = resolveCacheKey(fileId, formContext);
   const now = Date.now();
-  const cached = urlCache.get(fileId);
+  const cached = urlCache.get(cacheKey);
+  const requiredExpiresAt = now + expiresIn * 1000 - REFRESH_BEFORE * 1000;
 
-  if (cached && cached.expiresAt - REFRESH_BEFORE * 1000 > now) {
+  if (cached && cached.expiresAt >= requiredExpiresAt) {
     return cached.url;
   }
 
-  const result = await getFileUrlWithToken(fileId, expiresIn);
-  const expiresAt = new Date(result.expiresAt).getTime();
-  const url = `/basic-api${result.url}`;
-  urlCache.set(fileId, { url, expiresAt });
+  const result = await getFileUrlWithToken(fileId, expiresIn, formContext);
+  // 以本地时间 + expiresIn 计算过期，避免后端 UTC 无时区字符串被 Date 误解析
+  const expiresAt = Date.now() + expiresIn * 1000;
+  const path = result?.url || '';
+  if (!path) {
+    throw new Error('empty file access url');
+  }
+  const url = path.startsWith('http')
+    ? path
+    : `/basic-api${path.startsWith('/') ? '' : '/'}${path}`;
+  urlCache.set(cacheKey, { url, expiresAt });
   return url;
 }
 
 /**
+ * 获取流式访问 URL（临时令牌 HTTP 地址，绝不转成 Blob）
+ * 音视频预览必须用此方法，以便浏览器 Range 拖动进度条
+ */
+export async function getFileStreamUrl(
+  fileId: string,
+  expiresIn: number = DEFAULT_EXPIRES_IN,
+  formContext?: FormFileContext,
+): Promise<string> {
+  if (!fileId) return '';
+  return getTokenUrl(fileId, expiresIn, formContext);
+}
+
+/**
  * 获取带 download=true 的文件下载 URL（HTTP 地址，非 blob ObjectURL）
+ * 大文件应直接用此 URL 触发浏览器下载，避免整文件进内存
  */
 export async function getFileDownloadUrl(
   fileId: string,
   expiresIn: number = DEFAULT_EXPIRES_IN,
+  formContext?: FormFileContext,
 ): Promise<string> {
-  const tokenUrl = await getTokenUrl(fileId, expiresIn);
+  const tokenUrl = await getTokenUrl(fileId, expiresIn, formContext);
   if (!tokenUrl) return '';
   return `${tokenUrl}${tokenUrl.includes('?') ? '&' : '?'}download=true`;
 }
 
 /**
- * 触发浏览器下载文件
+ * 触发浏览器下载文件（流式直链，支持大文件，不把文件读入 JS 内存）
  */
 export async function downloadFileById(
   fileId: string,
   fileName: string = 'download',
   expiresIn: number = DEFAULT_EXPIRES_IN,
+  formContext?: FormFileContext,
 ): Promise<void> {
   if (!fileId) return;
 
-  const cachedBlobUrl = blobCache.get(fileId);
-  if (cachedBlobUrl) {
-    const link = document.createElement('a');
-    link.href = cachedBlobUrl;
-    link.download = fileName;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    return;
-  }
-
-  const downloadUrl = await getFileDownloadUrl(fileId, expiresIn);
+  const downloadUrl = await getFileDownloadUrl(fileId, expiresIn, formContext);
   if (!downloadUrl) {
     throw new Error('empty download url');
   }
 
-  const response = await fetch(downloadUrl);
-  if (!response.ok) {
-    throw new Error(`下载失败: ${response.status}`);
-  }
-  const blob = await response.blob();
-  const objectUrl = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = fileName;
+  link.href = downloadUrl;
+  link.download = fileName || 'download';
+  link.rel = 'noopener';
+  // 同源代理下由后端 Content-Disposition: attachment 保证另存为
   document.body.append(link);
   link.click();
   link.remove();
-  window.URL.revokeObjectURL(objectUrl);
+
+  void recordRecentOpened(fileId).catch(() => {
+    // ignore
+  });
 }
 
 /**
@@ -135,22 +189,31 @@ export async function downloadFileById(
  *
  * @param fileId 文件ID
  * @param expiresIn 过期时间（秒）
+ * @param formContext 表单业务上下文
  * @returns Promise<string> 文件访问URL
  */
 export async function getFileUrl(
   fileId: string,
   expiresIn: number = DEFAULT_EXPIRES_IN,
+  formContext?: FormFileContext,
 ): Promise<string> {
   if (!fileId) return '';
 
+  const cacheKey = resolveCacheKey(fileId, formContext);
+
   // 1. Blob 缓存命中，直接返回
-  const blobUrl = blobCache.get(fileId);
+  const blobUrl = blobCache.get(cacheKey);
   if (blobUrl) {
     return blobUrl;
   }
 
-  // 2. 去重：如果已有相同 fileId 的请求在进行中，等待它完成
-  const pending = pendingRequests.get(fileId);
+  // 1.5 近期失败：直接返回空，避免列表/卡片重渲染打爆接口
+  if (isFailedRecently(cacheKey)) {
+    return '';
+  }
+
+  // 2. 去重：如果已有相同 cacheKey 的请求在进行中，等待它完成
+  const pending = pendingRequests.get(cacheKey);
   if (pending) {
     return pending;
   }
@@ -158,13 +221,23 @@ export async function getFileUrl(
   // 3. 发起新请求
   const request = (async () => {
     try {
-      const tokenUrl = await getTokenUrl(fileId, expiresIn);
+      const tokenUrl = await getTokenUrl(fileId, expiresIn, formContext);
+      clearFailed(cacheKey);
 
-      // 尝试 fetch 并缓存为 Blob ObjectURL
+      // 尝试 fetch 并缓存为 Blob ObjectURL（仅小文件，避免大文件撑爆内存）
       try {
         const response = await fetch(tokenUrl);
         if (response.ok) {
+          const contentLength = Number(
+            response.headers.get('content-length') || 0,
+          );
+          if (contentLength > BLOB_CACHE_MAX_BYTES) {
+            return tokenUrl;
+          }
           const blob = await response.blob();
+          if (blob.size > BLOB_CACHE_MAX_BYTES) {
+            return tokenUrl;
+          }
           // 限制缓存大小：超出时清理最早的条目
           if (blobCache.size >= BLOB_CACHE_MAX_SIZE) {
             const firstKey = blobCache.keys().next().value;
@@ -175,7 +248,7 @@ export async function getFileUrl(
             }
           }
           const objectUrl = URL.createObjectURL(blob);
-          blobCache.set(fileId, objectUrl);
+          blobCache.set(cacheKey, objectUrl);
           return objectUrl;
         }
       } catch {
@@ -185,15 +258,16 @@ export async function getFileUrl(
       return tokenUrl;
     } catch (error) {
       console.error('获取文件URL失败:', error);
-      const cached = urlCache.get(fileId);
+      const cached = urlCache.get(cacheKey);
       if (cached) return cached.url;
+      markFailed(cacheKey);
       return '';
     } finally {
-      pendingRequests.delete(fileId);
+      pendingRequests.delete(cacheKey);
     }
   })();
 
-  pendingRequests.set(fileId, request);
+  pendingRequests.set(cacheKey, request);
   return request;
 }
 
@@ -201,15 +275,17 @@ export async function getFileUrl(
  * 批量获取文件URL
  * @param fileIds 文件ID数组
  * @param expiresIn 过期时间（秒）
+ * @param formContext 表单业务上下文
  * @returns Promise<Map<string, string>> 文件ID到URL的映射
  */
 export async function getFileUrls(
   fileIds: string[],
   expiresIn: number = DEFAULT_EXPIRES_IN,
+  formContext?: FormFileContext,
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   const promises = fileIds.map(async (fileId) => {
-    const url = await getFileUrl(fileId, expiresIn);
+    const url = await getFileUrl(fileId, expiresIn, formContext);
     result.set(fileId, url);
   });
 
@@ -220,17 +296,45 @@ export async function getFileUrls(
 /**
  * 清除文件URL缓存
  * @param fileId 可选，指定文件ID；不传则清除所有缓存
+ * @param formContext 与写入缓存时一致的业务上下文；仅传 fileId 时清除该文件在所有上下文下的缓存
  */
-export function clearFileUrlCache(fileId?: string) {
+export function clearFileUrlCache(
+  fileId?: string,
+  formContext?: FormFileContext,
+) {
   if (fileId) {
-    urlCache.delete(fileId);
-    const blobUrl = blobCache.get(fileId);
-    if (blobUrl) {
-      URL.revokeObjectURL(blobUrl);
-      blobCache.delete(fileId);
+    const keysToDelete: string[] = [];
+    if (formContext?.formCode && formContext?.pk) {
+      keysToDelete.push(resolveCacheKey(fileId, formContext));
+    } else {
+      // 无上下文：清除裸 key，以及所有 `*:fileId` 形式的业务上下文缓存
+      for (const key of urlCache.keys()) {
+        if (key === fileId || key.endsWith(`:${fileId}`)) {
+          keysToDelete.push(key);
+        }
+      }
+      for (const key of blobCache.keys()) {
+        if (
+          (key === fileId || key.endsWith(`:${fileId}`)) &&
+          !keysToDelete.includes(key)
+        ) {
+          keysToDelete.push(key);
+        }
+      }
+    }
+
+    for (const cacheKey of keysToDelete) {
+      urlCache.delete(cacheKey);
+      clearFailed(cacheKey);
+      const blobUrl = blobCache.get(cacheKey);
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobCache.delete(cacheKey);
+      }
     }
   } else {
     urlCache.clear();
+    failedCache.clear();
     for (const url of blobCache.values()) {
       URL.revokeObjectURL(url);
     }
@@ -256,6 +360,7 @@ export function useFileUrl(
   fileId: (() => string | undefined) | string | undefined,
   options: {
     expiresIn?: number;
+    formContext?: FormFileContext | (() => FormFileContext | undefined);
     immediate?: boolean;
   } = {},
 ) {
@@ -272,6 +377,13 @@ export function useFileUrl(
     return fileId;
   };
 
+  const getFormContext = () => {
+    if (typeof options.formContext === 'function') {
+      return options.formContext();
+    }
+    return options.formContext;
+  };
+
   async function refresh() {
     const id = getFileIdValue();
     if (!id) {
@@ -283,9 +395,10 @@ export function useFileUrl(
     error.value = null;
 
     try {
+      const ctx = getFormContext();
       // 清除缓存以强制刷新
-      clearFileUrlCache(id);
-      url.value = await getFileUrl(id, expiresIn);
+      clearFileUrlCache(id, ctx);
+      url.value = await getFileUrl(id, expiresIn, ctx);
     } catch (error_) {
       error.value = error_ as Error;
       console.error('获取文件URL失败:', error_);
@@ -305,7 +418,7 @@ export function useFileUrl(
     error.value = null;
 
     try {
-      url.value = await getFileUrl(id, expiresIn);
+      url.value = await getFileUrl(id, expiresIn, getFormContext());
     } catch (error_) {
       error.value = error_ as Error;
       console.error('获取文件URL失败:', error_);
@@ -323,6 +436,20 @@ export function useFileUrl(
         url.value = '';
       }
     });
+  }
+
+  // 业务上下文变化时重新拉取（避免先无后有导致仍用 ACL URL）
+  if (typeof options.formContext === 'function') {
+    watch(
+      () => {
+        const ctx = getFormContext();
+        return ctx ? `${ctx.formCode}:${ctx.pk}` : '';
+      },
+      () => {
+        const id = getFileIdValue();
+        if (id) load();
+      },
+    );
   }
 
   // 立即加载
@@ -347,6 +474,7 @@ export function useFileUrls(
   fileIds: (() => string[]) | string[],
   options: {
     expiresIn?: number;
+    formContext?: FormFileContext | (() => FormFileContext | undefined);
     immediate?: boolean;
   } = {},
 ) {
@@ -363,6 +491,13 @@ export function useFileUrls(
     return fileIds;
   };
 
+  const getFormContext = () => {
+    if (typeof options.formContext === 'function') {
+      return options.formContext();
+    }
+    return options.formContext;
+  };
+
   async function load() {
     const ids = getFileIdsValue();
     if (!ids || ids.length === 0) {
@@ -374,7 +509,7 @@ export function useFileUrls(
     error.value = null;
 
     try {
-      urls.value = await getFileUrls(ids, expiresIn);
+      urls.value = await getFileUrls(ids, expiresIn, getFormContext());
     } catch (error_) {
       error.value = error_ as Error;
       console.error('批量获取文件URL失败:', error_);
@@ -385,7 +520,8 @@ export function useFileUrls(
 
   async function refresh() {
     const ids = getFileIdsValue();
-    ids.forEach((id) => clearFileUrlCache(id));
+    const ctx = getFormContext();
+    ids.forEach((id) => clearFileUrlCache(id, ctx));
     await load();
   }
 
@@ -394,6 +530,18 @@ export function useFileUrls(
     watch(fileIds, () => {
       load();
     });
+  }
+
+  if (typeof options.formContext === 'function') {
+    watch(
+      () => {
+        const ctx = getFormContext();
+        return ctx ? `${ctx.formCode}:${ctx.pk}` : '';
+      },
+      () => {
+        load();
+      },
+    );
   }
 
   // 立即加载

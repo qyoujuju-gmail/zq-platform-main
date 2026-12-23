@@ -5,7 +5,11 @@
 """
 from typing import Any, Dict, Optional
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+
+PAGE_TYPE_DASHBOARD = "dashboard"
+PAGE_TYPE_CUSTOM = "custom"
+VALID_PAGE_TYPES = frozenset({PAGE_TYPE_DASHBOARD, PAGE_TYPE_CUSTOM})
 
 
 # ============ 页面元数据 Schema ============
@@ -15,7 +19,16 @@ class PageMetaBase(BaseModel):
     application_id: Optional[str] = Field(None, description="所属应用ID")
     name: str = Field(..., description="页面名称")
     code: str = Field(..., pattern=r"^[a-zA-Z][a-zA-Z0-9_]*$", description="页面编码（字母开头，只能包含字母、数字和下划线）")
+    page_type: str = Field(PAGE_TYPE_DASHBOARD, description="页面类型: dashboard/custom")
     category: str = Field("", description="分类")
+
+    @field_validator('page_type')
+    @classmethod
+    def validate_page_type(cls, value: str) -> str:
+        normalized = (value or PAGE_TYPE_DASHBOARD).strip()
+        if normalized not in VALID_PAGE_TYPES:
+            raise ValueError(f"无效的 page_type: {value}")
+        return normalized
     description: str = Field("", description="描述")
     sort: int = Field(0, description="排序")
 
@@ -37,8 +50,10 @@ class PageMetaUpdateIn(BaseModel):
 class PageMetaOut(BaseModel):
     """页面详情输出"""
     id: str
+    application_id: Optional[str] = None
     name: str
     code: str
+    page_type: str
     category: str
     description: str
     status: str
@@ -59,6 +74,7 @@ class PageMetaListOut(BaseModel):
     application_code: str = ""
     name: str
     code: str
+    page_type: str
     category: str
     description: str
     status: str
@@ -76,6 +92,7 @@ class PageExportOut(BaseModel):
     """页面配置导出"""
     name: str
     code: str
+    page_type: str
     category: str
     description: str
     page_config: Dict[str, Any]
@@ -96,10 +113,19 @@ class PageImportIn(BaseModel):
     """页面配置导入"""
     application_id: Optional[str] = Field(None, description="所属应用ID")
     name: str = Field(..., description="页面名称")
-    code: str = Field(..., description="页面编码")
+    code: str = Field(..., pattern=r"^[a-zA-Z][a-zA-Z0-9_]*$", description="页面编码")
+    page_type: str = Field(PAGE_TYPE_DASHBOARD, description="页面类型: dashboard/custom")
     category: str = Field("", description="分类")
     description: str = Field("", description="描述")
     page_config: Dict[str, Any] = Field(default_factory=dict, description="页面设计配置")
+
+    @field_validator('page_type')
+    @classmethod
+    def validate_page_type(cls, value: str) -> str:
+        normalized = (value or PAGE_TYPE_DASHBOARD).strip()
+        if normalized not in VALID_PAGE_TYPES:
+            raise ValueError(f"无效的 page_type: {value}")
+        return normalized
 
 
 # ============ 发布配置 Schema ============

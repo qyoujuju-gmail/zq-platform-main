@@ -3,6 +3,11 @@
  */
 import { requestClient } from '#/api/request';
 
+/** URL 路径段编码（表名/视图名可能含 #、空格等特殊字符） */
+function encodeObjectName(name: string): string {
+  return encodeURIComponent(name);
+}
+
 // ==================== 类型定义 ====================
 
 /**
@@ -187,6 +192,7 @@ export interface CreateSchemaParams {
   database?: string;
   name: string;
   owner?: string;
+  password?: string;
 }
 
 /**
@@ -277,7 +283,7 @@ export async function getSchemasApi(dbName: string, database?: string) {
 }
 
 /**
- * 创建 Schema（PostgreSQL）
+ * 创建 Schema（PostgreSQL / SQL Server / 达梦）
  */
 export async function createSchemaApi(
   dbName: string,
@@ -325,10 +331,17 @@ export async function getTablesApi(
   dbName: string,
   database?: string,
   schemaName?: string,
+  includeViews = false,
 ) {
   return requestClient.get<TableInfo[]>(
     `/api/core/database_manager/${dbName}/tables`,
-    { params: { database, schema_name: schemaName } },
+    {
+      params: {
+        database,
+        schema_name: schemaName,
+        include_views: includeViews || undefined,
+      },
+    },
   );
 }
 
@@ -342,7 +355,7 @@ export async function getTableStructureApi(
   schemaName?: string,
 ) {
   return requestClient.get<TableStructure>(
-    `/api/core/database_manager/${dbName}/tables/${tableName}/structure`,
+    `/api/core/database_manager/${dbName}/tables/${encodeObjectName(tableName)}/structure`,
     { params: { database, schema_name: schemaName } },
   );
 }
@@ -357,7 +370,7 @@ export async function getTableColumnsApi(
   schemaName?: string,
 ) {
   return requestClient.get<ColumnInfo[]>(
-    `/api/core/database_manager/${dbName}/tables/${tableName}/columns`,
+    `/api/core/database_manager/${dbName}/tables/${encodeObjectName(tableName)}/columns`,
     { params: { database, schema_name: schemaName } },
   );
 }
@@ -372,7 +385,7 @@ export async function getTableIndexesApi(
   schemaName?: string,
 ) {
   return requestClient.get<IndexInfo[]>(
-    `/api/core/database_manager/${dbName}/tables/${tableName}/indexes`,
+    `/api/core/database_manager/${dbName}/tables/${encodeObjectName(tableName)}/indexes`,
     { params: { database, schema_name: schemaName } },
   );
 }
@@ -387,7 +400,7 @@ export async function getTableConstraintsApi(
   schemaName?: string,
 ) {
   return requestClient.get<ConstraintInfo[]>(
-    `/api/core/database_manager/${dbName}/tables/${tableName}/constraints`,
+    `/api/core/database_manager/${dbName}/tables/${encodeObjectName(tableName)}/constraints`,
     { params: { database, schema_name: schemaName } },
   );
 }
@@ -428,7 +441,7 @@ export async function getTableDDLApi(
   schemaName?: string,
 ): Promise<{ ddl: string }> {
   return requestClient.get(
-    `/api/core/database_manager/${dbName}/tables/${tableName}/ddl`,
+    `/api/core/database_manager/${dbName}/tables/${encodeObjectName(tableName)}/ddl`,
     { params: { database, schema_name: schemaName } },
   );
 }
@@ -457,7 +470,7 @@ export async function getViewStructureApi(
   schemaName?: string,
 ): Promise<any> {
   return requestClient.get(
-    `/api/core/database_manager/${dbName}/views/${viewName}/structure`,
+    `/api/core/database_manager/${dbName}/views/${encodeObjectName(viewName)}/structure`,
     {
       params: { schema_name: schemaName },
     },
@@ -473,7 +486,7 @@ export async function getViewDefinitionApi(
   schemaName?: string,
 ): Promise<{ definition: string }> {
   return requestClient.get(
-    `/api/core/database_manager/${dbName}/views/${viewName}/definition`,
+    `/api/core/database_manager/${dbName}/views/${encodeObjectName(viewName)}/definition`,
     {
       params: { schema_name: schemaName },
     },
@@ -489,7 +502,7 @@ export async function getViewDependenciesApi(
   schemaName?: string,
 ): Promise<string[]> {
   return requestClient.get(
-    `/api/core/database_manager/${dbName}/views/${viewName}/dependencies`,
+    `/api/core/database_manager/${dbName}/views/${encodeObjectName(viewName)}/dependencies`,
     {
       params: { schema_name: schemaName },
     },

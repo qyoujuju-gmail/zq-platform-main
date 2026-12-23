@@ -11,6 +11,7 @@ const props = defineProps<{
 
 const DESC_KEYS: Record<string, string> = {
   list: 'data-source.resultTypeListDesc',
+  paged: 'data-source.resultTypePagedDesc',
   tree: 'data-source.resultTypeTreeDesc',
   object: 'data-source.resultTypeObjectDesc',
   value: 'data-source.resultTypeValueDesc',
@@ -20,6 +21,7 @@ const DESC_KEYS: Record<string, string> = {
   'chart-radar': 'data-source.resultTypeChartRadarDesc',
   'chart-scatter': 'data-source.resultTypeChartScatterDesc',
   'chart-heatmap': 'data-source.resultTypeChartHeatmapDesc',
+  'chart-table': 'data-source.resultTypeChartTableDesc',
 };
 
 const descKey = computed(() => DESC_KEYS[props.resultType] ?? '');

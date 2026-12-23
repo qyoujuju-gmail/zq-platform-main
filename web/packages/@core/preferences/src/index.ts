@@ -21,12 +21,17 @@ const clearPreferencesCache =
 const initPreferences =
   preferencesManager.initPreferences.bind(preferencesManager);
 
+// SPA 内切换应用上下文时重绑偏好（namespace + 全量状态）
+const switchPreferencesContext =
+  preferencesManager.switchPreferencesContext.bind(preferencesManager);
+
 export {
   clearPreferencesCache,
   initPreferences,
   preferences,
   preferencesManager,
   resetPreferences,
+  switchPreferencesContext,
   updatePreferences,
 };
 

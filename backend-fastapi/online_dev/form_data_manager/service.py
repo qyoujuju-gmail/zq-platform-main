@@ -17,12 +17,12 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from online_dev.form_manager.model import FormMeta, FormSubTable
+from app.db_dialect import get_platform_schema
 from online_dev.form_data_manager.db_adapter import (
-    PLATFORM_SCHEMA,
     FormDataDbAdapter,
     create_form_data_adapter,
     create_platform_adapter,
@@ -38,11 +38,51 @@ from online_dev.form_data_manager.exceptions import (
     ColumnNotFoundError,
     FormDataValidationError,
     ForeignKeyConstraintError,
+    ViewSourceReadOnlyError,
 )
+from online_dev.form_data_manager.fd_field_template import collect_fd_fields_from_template
+from online_dev.form_data_manager.attachment_import import (
+    collect_attachment_fields,
+    flatten_list_columns,
+    should_resolve_attachment_from_zip,
+    resolve_attachment_value,
+    validate_attachment_names,
+)
+from online_dev.form_data_manager.zip_import import (
+    ZipImportError,
+    ZipImportPackage,
+    is_template_hint_cell,
+    is_xlsx_bytes,
+    is_zip_bytes,
+    split_attachment_names,
+    unpack_import_zip,
+)
+from online_dev.form_data_manager.zip_export import (
+    ZipExportError,
+    UniqueAttachmentNamer,
+    build_export_zip,
+    format_attachment_cell,
+    parse_stored_file_ids,
+)
+from online_dev.form_data_manager.progress_heartbeat import ProgressHeartbeat
 from online_dev.form_data_manager.db_error_handler import (
     translate_db_error,
     format_error_message,
     is_aborted_transaction_error,
+)
+from online_dev.form_data_manager.unique_constraint_meta import (
+    build_unique_groups_sql,
+    resolve_unique_check_plan,
+    rows_to_unique_groups,
+)
+from online_dev.form_data_manager.pk_resolve import (
+    DEFAULT_PK_FIELD,
+    PK_STRATEGY_AUTO_UUID,
+    PK_STRATEGY_DB_DEFAULT,
+    PK_STRATEGY_FORM_FIELD,
+    db_supports_db_default_strategy,
+    resolve_main_pk,
+    resolve_sub_pk_map,
 )
 from core.database_manager.service import AsyncDatabaseManagerService
 from app.timezone import APP_TIMEZONE
@@ -76,13 +116,139 @@ MAX_IMPORT_EXPORT_ROWS = get_max_import_rows()
 SERVER_MEMORY_GB = get_server_memory_gb()
 logger.info(f"服务器内存: {SERVER_MEMORY_GB}GB, 导入导出行数上限: {MAX_IMPORT_EXPORT_ROWS}")
 
+DEFAULT_LABEL_SEPARATOR = "-"
+
 
 def _import_match_key(data: Dict[str, Any], fields: List[str]) -> Optional[tuple]:
-    """取一行的复合匹配键；任一字段为空/空白 → None（不做 NULL 匹配，与单字段语义一致）"""
+    """取一行的复合匹配键；任一字段为空/空白 → None（不做 NULL 匹配，与单字段语义一致）
+
+    本地补丁 §022：导入更新/upsert 支持多字段复合键（match_field 逗号分隔，多字段为 AND）。
+    """
     vals = [data.get(f) for f in fields]
     if any(v is None or (isinstance(v, str) and v.strip() == "") for v in vals):
         return None
     return tuple(str(v) for v in vals)
+
+
+def _normalize_label_fields(
+    fields: Any,
+    legacy_field: Any = None,
+) -> List[str]:
+    """规范化显示字段列表：优先非空数组，其次遗留单字段。"""
+    normalized: List[str] = []
+    if isinstance(fields, list):
+        normalized = [
+            str(f).strip() for f in fields if f is not None and str(f).strip()
+        ]
+    elif isinstance(fields, str) and fields.strip():
+        normalized = [fields.strip()]
+    if not normalized and legacy_field is not None and str(legacy_field).strip():
+        normalized = [str(legacy_field).strip()]
+    return normalized
+
+
+def _resolve_label_separator(*candidates: Any) -> str:
+    for sep in candidates:
+        if sep is not None:
+            return str(sep)
+    return DEFAULT_LABEL_SEPARATOR
+
+
+def _label_fields_from_form_selector(
+    fsc: Optional[Dict[str, Any]] = None,
+    props: Optional[Dict[str, Any]] = None,
+) -> tuple:
+    fsc = fsc or {}
+    props = props or {}
+    fields = _normalize_label_fields(
+        fsc.get("labelFields") or props.get("labelFields"),
+        fsc.get("labelField") or props.get("labelField") or "name",
+    )
+    if not fields:
+        fields = ["name"]
+    sep = _resolve_label_separator(
+        fsc.get("labelSeparator"),
+        props.get("labelSeparator"),
+    )
+    return fields, sep
+
+
+def _label_fields_from_data_source(
+    ds: Optional[Dict[str, Any]] = None,
+    props: Optional[Dict[str, Any]] = None,
+) -> tuple:
+    ds = ds or {}
+    props = props or {}
+    fields = _normalize_label_fields(
+        ds.get("formLabelFields")
+        or props.get("formLabelFields")
+        or props.get("labelFields"),
+        ds.get("formLabelField")
+        or ds.get("labelField")
+        or props.get("labelField")
+        or "name",
+    )
+    if not fields:
+        fields = ["name"]
+    sep = _resolve_label_separator(
+        ds.get("formLabelSeparator"),
+        props.get("formLabelSeparator"),
+        props.get("labelSeparator"),
+    )
+    return fields, sep
+
+
+def _label_fields_from_column(col: Optional[Dict[str, Any]] = None) -> tuple:
+    col = col or {}
+    fields = _normalize_label_fields(
+        col.get("labelFields") or col.get("formLabelFields"),
+        col.get("labelField") or col.get("formLabelField") or "name",
+    )
+    if not fields:
+        fields = ["name"]
+    sep = _resolve_label_separator(
+        col.get("labelSeparator"),
+        col.get("formLabelSeparator"),
+    )
+    return fields, sep
+
+
+def _attach_display_label_fields(
+    config: Dict[str, Any],
+    fields: List[str],
+    separator: str,
+) -> Dict[str, Any]:
+    """写入 display_column（兼容）+ display_columns / label_separator。"""
+    next_config = dict(config)
+    next_config["display_column"] = fields[0] if fields else "name"
+    next_config["display_columns"] = list(fields) if fields else ["name"]
+    next_config["label_separator"] = separator
+    return next_config
+
+
+def _format_joined_label_parts(
+    row: Dict[str, Any],
+    fields: List[str],
+    separator: str,
+) -> str:
+    parts: List[str] = []
+    for field in fields:
+        value = row.get(field)
+        if value is not None and str(value).strip() != "":
+            parts.append(str(value))
+    return separator.join(parts)
+
+
+def _resolve_display_columns_from_config(config: Dict[str, Any]) -> tuple:
+    columns = config.get("display_columns")
+    if isinstance(columns, list):
+        normalized = [str(c).strip() for c in columns if c is not None and str(c).strip()]
+        if normalized:
+            sep = _resolve_label_separator(config.get("label_separator"))
+            return normalized, sep
+    single = config.get("display_column") or "name"
+    sep = _resolve_label_separator(config.get("label_separator"))
+    return [str(single)], sep
 
 
 class FormDataService:
@@ -91,6 +257,12 @@ class FormDataService:
     
     根据表单配置动态操作数据表，支持主表和子表的 CRUD 操作
     """
+
+    _BUILTIN_SYSTEM_RELATION_FIELDS = {
+        "sys_creator_id": {"relation_table": "core_user", "display_column": "name"},
+        "sys_modifier_id": {"relation_table": "core_user", "display_column": "name"},
+        "sys_dept_id": {"relation_table": "core_dept", "display_column": "name"},
+    }
 
     def __init__(
         self,
@@ -122,9 +294,31 @@ class FormDataService:
         self._form_code = form_meta.code
         self._form_config = form_meta.form_config or {}
         self._list_config = form_meta.list_config or {}
-        # 子表字段类型/标签缓存（导出图片时识别子表图片列用，§071）
+        # 主键字段 / 新增策略（从 tableConfigs 解析，缺省 id + auto_uuid）
+        self.main_pk_field, self.main_pk_strategy = resolve_main_pk(
+            self._form_config, form_meta.main_table
+        )
+        self.sub_pk_map = resolve_sub_pk_map(
+            self._form_config,
+            [st.table_name for st in (sub_tables or [])],
+        )
+        # 主表 UNIQUE 约束列分组缓存（区分单列 / 复合）
+        self._unique_constraint_groups_cache: Optional[List[List[str]]] = None
+        # 子表字段类型缓存（用于图片导出：子表自身也注册成表单时取它的 form_config）
         self._sub_field_map_cache: Dict[str, Dict[str, Dict[str, str]]] = {}
-    
+
+    def _get_sub_pk_field(self, table_name: str) -> str:
+        pk_field, _ = self.sub_pk_map.get(
+            table_name, (DEFAULT_PK_FIELD, PK_STRATEGY_AUTO_UUID)
+        )
+        return pk_field
+
+    def _get_sub_pk_strategy(self, table_name: str) -> str:
+        _, strategy = self.sub_pk_map.get(
+            table_name, (DEFAULT_PK_FIELD, PK_STRATEGY_AUTO_UUID)
+        )
+        return strategy
+
     async def _resolve_schema(self, db: AsyncSession, schema: str) -> Optional[str]:
         """
         解析 schema 中的变量
@@ -161,6 +355,14 @@ class FormDataService:
                         return schema.replace(f'{{{{{var_name}}}}}', app_code)
         
         return schema
+
+    async def _resolve_sub_table_schema(
+        self, db: AsyncSession, sub_table: FormSubTable
+    ) -> Optional[str]:
+        """解析子表 schema（含 {{application_code}} 等模板变量）。"""
+        if not sub_table.table_schema:
+            return None
+        return await self._resolve_schema(db, sub_table.table_schema) or None
 
     @classmethod
     async def create_service(cls, db: AsyncSession, form_code: str) -> "FormDataService":
@@ -215,55 +417,224 @@ class FormDataService:
         adapter = await self._get_platform_adapter(db)
         return await adapter.execute_command(sql, params)
 
-    def _resolve_exec_database(self, database: Optional[str] = None) -> Optional[str]:
-        """第三方 PostgreSQL 执行/事务时切换连接库（连接未配置 default 时用表单/子表 database）。"""
-        if not self.db_adapter.is_external or self.db_adapter.db_type != "postgresql":
+    def _build_platform_table_ref(self, table: str) -> str:
+        """构建平台库表引用（达梦平台表名为大写，如 CORE_USER）。"""
+        pb = self._platform_sql_builder
+        schema = get_platform_schema()
+        table_name = table
+        schema_name = schema
+        if pb.db_type == "dameng":
+            table_name = (table or "").upper()
+            if schema_name:
+                schema_name = schema_name.upper()
+        return pb.build_table_name(table_name, schema=schema_name)
+
+    def _quote_platform_identifier(self, name: str) -> str:
+        """平台库列名引用（达梦平台列为大写，如 ID、NAME）。"""
+        pb = self._platform_sql_builder
+        col = name
+        if pb.db_type == "dameng":
+            col = (name or "").upper()
+        return pb.quote_identifier(col)
+
+    def _exec_database_for(
+        self,
+        adapter: FormDataDbAdapter,
+        table_database: Optional[str] = None,
+    ) -> Optional[str]:
+        """PostgreSQL 执行/事务时切换连接库（基于目标 adapter + 表 database）。"""
+        if adapter.db_type != "postgresql":
             return None
-        explicit = (database or "").strip()
-        if explicit:
-            return explicit
-        form_db = (self.form_meta.main_table_database or "").strip()
-        if form_db:
-            return form_db
-        conn_default = (getattr(self.db_adapter, "default_database", "") or "").strip()
-        return conn_default or None
+        db_name = (table_database or "").strip()
+        if db_name:
+            return db_name
+        return (getattr(adapter, "default_database", "") or "").strip() or None
+
+    def _resolve_exec_database(self, database: Optional[str] = None) -> Optional[str]:
+        """当前表单业务 adapter 的 PG 连接库名（含 main_table_database 回退）。"""
+        effective = (database or "").strip()
+        if not effective:
+            effective = (self.form_meta.main_table_database or "").strip()
+        return self._exec_database_for(self.db_adapter, effective or None)
 
     def _table_exec_database(self, table_database: Optional[str] = None) -> Optional[str]:
         """主表/子表操作对应的 PG 连接库名（子表 table_database 优先，否则主表）。"""
         effective = (table_database or "").strip() or (
             self.form_meta.main_table_database or ""
         ).strip()
-        return self._resolve_exec_database(effective or None)
+        return self._exec_database_for(self.db_adapter, effective or None)
 
     @asynccontextmanager
     async def _business_transaction(self, database: Optional[str] = None):
-        """业务库事务：第三方走 handler 事务域，default 与平台 Session 一致。"""
-        if self.db_adapter.is_external:
-            exec_db = self._resolve_exec_database(database)
-            async with self.db_adapter.transaction(database=exec_db):
-                yield
-        else:
+        """业务库事务：统一经 database_manager Handler 事务域。"""
+        exec_db = self._exec_database_for(self.db_adapter, database)
+        async with self.db_adapter.transaction(database=exec_db):
             yield
 
     async def _create_savepoint(self, db: AsyncSession, name: str) -> None:
-        if self.db_adapter.is_external:
-            await self.db_adapter.create_savepoint(name)
-        else:
-            await db.execute(text(f"SAVEPOINT {name}"))
+        await self.db_adapter.create_savepoint(name)
 
     async def _release_savepoint(self, db: AsyncSession, name: str) -> None:
-        if self.db_adapter.is_external:
-            await self.db_adapter.release_savepoint(name)
-        else:
-            await db.execute(text(f"RELEASE SAVEPOINT {name}"))
+        await self.db_adapter.release_savepoint(name)
 
     async def _rollback_to_savepoint(self, db: AsyncSession, name: str) -> None:
-        if self.db_adapter.is_external:
-            await self.db_adapter.rollback_to_savepoint(name)
-        else:
-            await db.execute(text(f"ROLLBACK TO SAVEPOINT {name}"))
+        await self.db_adapter.rollback_to_savepoint(name)
 
     # ============ 字段白名单 ============
+
+    def _collect_nested_edges_for_child(
+        self, child_table_name: str
+    ) -> List[Dict[str, str]]:
+        """
+        收集表单配置中指向某孙表的嵌套边：
+        { parentTable, parentFkField }。
+        """
+        edges: List[Dict[str, str]] = []
+        if not child_table_name:
+            return edges
+
+        form_config = self._form_config or {}
+        items = form_config.get("items", []) or []
+
+        def traverse(item_list: List[Dict]):
+            for item in item_list or []:
+                item_type = item.get("type", "")
+                if item_type == "sub-table":
+                    parent_table = str(item.get("field") or "").strip()
+                    nested_list = (item.get("props") or {}).get("nestedChildTables") or []
+                    if parent_table and isinstance(nested_list, list):
+                        for nested in nested_list:
+                            if not isinstance(nested, dict):
+                                continue
+                            if str(nested.get("childTable") or "").strip() != child_table_name:
+                                continue
+                            fk = str(nested.get("parentFkField") or "").strip()
+                            if not fk:
+                                continue
+                            edges.append(
+                                {
+                                    "parentTable": parent_table,
+                                    "parentFkField": fk,
+                                }
+                            )
+                    # 子表 children 内一般不再嵌套 sub-table，仍递归兼容布局
+                    traverse(item.get("children") or [])
+                    continue
+
+                if item.get("columns"):
+                    for col in item["columns"]:
+                        traverse(col.get("children") or [])
+                if item.get("items"):
+                    for sub_item in item["items"]:
+                        traverse(sub_item.get("children") or [])
+                if item.get("children"):
+                    traverse(item.get("children") or [])
+
+        traverse(items)
+        return edges
+
+    def _collect_nested_parent_fk_fields(self, child_table_name: str) -> Set[str]:
+        """
+        收集表单配置中指向某子表的嵌套外键列（nestedChildTables.parentFkField）。
+
+        孙表行上的业务外键可能不出现在子表 children 中（Dialog 内隐藏并回写），
+        但仍需允许写入，否则 create/update 会被字段白名单丢弃。
+        """
+        return {
+            edge["parentFkField"]
+            for edge in self._collect_nested_edges_for_child(child_table_name)
+            if edge.get("parentFkField")
+        }
+
+    def _uses_nested_parent_fk_as_main_fk(self, sub_table: FormSubTable) -> bool:
+        """
+        孙表 FormSubTable.foreign_key 与嵌套 parentFkField 同列时，
+        该列应存父行主键，而不是主表主键。
+        """
+        fk = str(getattr(sub_table, "foreign_key", None) or "").strip()
+        if not fk:
+            return False
+        return fk in self._collect_nested_parent_fk_fields(sub_table.table_name)
+
+    def _apply_sub_row_main_link(
+        self,
+        filtered: Dict[str, Any],
+        sub_table: FormSubTable,
+        main_pk: Any,
+        source_row: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """写入子表与主表的关联；嵌套父行外键同列时保留前端回写的父行 ID。"""
+        fk = sub_table.foreign_key
+        if self._uses_nested_parent_fk_as_main_fk(sub_table):
+            if filtered.get(fk) in (None, "") and source_row:
+                stamped = source_row.get(fk)
+                if stamped not in (None, ""):
+                    filtered[fk] = stamped
+            return
+        filtered[fk] = main_pk
+
+    def _collect_parent_row_ids_for_nested_child(
+        self,
+        child_table_name: str,
+        loaded_subs: Dict[str, List[Dict[str, Any]]],
+        *,
+        fk_field: Optional[str] = None,
+    ) -> List[Any]:
+        parent_ids: List[Any] = []
+        seen: Set[str] = set()
+        for edge in self._collect_nested_edges_for_child(child_table_name):
+            if fk_field and edge.get("parentFkField") != fk_field:
+                continue
+            parent_table = edge.get("parentTable") or ""
+            if not parent_table:
+                continue
+            parent_pk_field = self._get_sub_pk_field(parent_table)
+            for row in loaded_subs.get(parent_table) or []:
+                if not row:
+                    continue
+                pid = row.get(parent_pk_field)
+                if pid is None or pid == "":
+                    continue
+                key = str(pid)
+                if key in seen:
+                    continue
+                seen.add(key)
+                parent_ids.append(pid)
+        return parent_ids
+
+    def _heal_nested_child_rows_stamped_with_main_pk(
+        self,
+        sub_table: FormSubTable,
+        rows: List[Dict[str, Any]],
+        main_pk: Any,
+        loaded_subs: Dict[str, List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """
+        兼容历史错误数据：嵌套外键被写成主表 PK 时，若父表仅一行则回填为该父行 PK，
+        便于编辑弹窗按父行过滤。
+        """
+        if not rows or not self._uses_nested_parent_fk_as_main_fk(sub_table):
+            return rows
+        parent_ids = self._collect_parent_row_ids_for_nested_child(
+            sub_table.table_name,
+            loaded_subs,
+            fk_field=sub_table.foreign_key,
+        )
+        if len(parent_ids) != 1:
+            return rows
+        only_parent = parent_ids[0]
+        fk = sub_table.foreign_key
+        healed: List[Dict[str, Any]] = []
+        for row in rows:
+            if row and str(row.get(fk) if row.get(fk) is not None else "") == str(
+                main_pk
+            ):
+                next_row = dict(row)
+                next_row[fk] = only_parent
+                healed.append(next_row)
+            else:
+                healed.append(row)
+        return healed
 
     def _get_allowed_fields(self, table_type: str = "main", table_name: str = None) -> Set[str]:
         """
@@ -286,8 +657,34 @@ class FormDataService:
                     traverse(children, sub_table_name)
                     continue
 
+                # 自定义区块：在线脚本 template 内的 fd-field
+                if item_type == "custom-block":
+                    template_html = (item.get("props") or {}).get("templateHtml") or ""
+                    template_fields = collect_fd_fields_from_template(
+                        template_html,
+                        table_type=table_type,
+                        sub_table_name=table_name,
+                    )
+                    fields.update(template_fields)
+                    continue
+
                 # 布局/展示组件，递归处理或跳过
-                if item_type in ("grid", "tabs", "collapse", "steps", "divider", "alert", "timeline", "text", "html", "spacer", "title", "button"):
+                if item_type in (
+                    "grid",
+                    "tabs",
+                    "zq-tabs",
+                    "collapse",
+                    "zq-collapse",
+                    "steps",
+                    "divider",
+                    "alert",
+                    "timeline",
+                    "text",
+                    "html",
+                    "spacer",
+                    "title",
+                    "button",
+                ):
                     # 步骤组件进度字段（progressField）未作为独立表单项，需显式加入白名单
                     if item_type == "steps" and table_type == "main" and in_sub_table is None:
                         progress_field = (item.get("props") or {}).get("progressField")
@@ -299,6 +696,8 @@ class FormDataService:
                     if item.get("items"):
                         for sub_item in item["items"]:
                             traverse(sub_item.get("children", []), in_sub_table)
+                    if item.get("children"):
+                        traverse(item.get("children", []), in_sub_table)
                     continue
 
                 # 普通字段（排除虚拟字段，虚拟字段不对应数据库列）
@@ -313,8 +712,15 @@ class FormDataService:
 
         traverse(items)
 
-        # 始终允许 id 字段
-        fields.add("id")
+        # 始终允许主键字段
+        if table_type == "main":
+            fields.add(self.main_pk_field)
+        elif table_name:
+            fields.add(self._get_sub_pk_field(table_name))
+            # 嵌套孙表业务外键（指向父行），即使未放入 children 也需可写
+            fields.update(self._collect_nested_parent_fk_fields(table_name))
+        else:
+            fields.add(DEFAULT_PK_FIELD)
 
         return fields
 
@@ -665,7 +1071,14 @@ class FormDataService:
                 """
                 params = {"schema": schema_name, "table": table}
             elif sb.db_type == "mysql":
-                db_name = database or "information_schema"
+                db_name = (database or "").strip() or (
+                    getattr(adapter, "default_database", "") or ""
+                ).strip()
+                if not db_name:
+                    logger.warning(
+                        "MySQL 列 introspection 缺少 database，且连接无 default_database"
+                    )
+                    return []
                 sql = """
                     SELECT column_name 
                     FROM information_schema.columns 
@@ -682,7 +1095,7 @@ class FormDataService:
                     AND table_name = :table
                 """
                 params = {"schema": schema_name, "table": table}
-            elif sb.db_type == "oracle":
+            elif sb.db_type in ("oracle", "dameng"):
                 owner = (schema or "").upper()
                 sql = """
                     SELECT column_name
@@ -694,9 +1107,7 @@ class FormDataService:
             else:
                 return []
             
-            exec_db = None
-            if adapter.is_external and adapter.db_type == "postgresql":
-                exec_db = (database or "").strip() or self._resolve_exec_database()
+            exec_db = self._exec_database_for(adapter, database)
             result = await adapter.execute_query(sql, params, database=exec_db)
             return [row["column_name"] for row in result]
         except Exception as e:
@@ -792,8 +1203,6 @@ class FormDataService:
             filters = await self._convert_relation_name_to_id(db, filters)
             # 转换日期字符串为 date 对象（PostgreSQL asyncpg 需要）
             filters = self._convert_date_strings(filters)
-            # 转换数值字符串为原生数值类型（PostgreSQL asyncpg 需要）
-            filters = self._convert_numeric_strings(filters)
 
         _t2 = time.perf_counter()
         logger.info(f"[list 耗时] 关联字段转换+日期转换: {(_t2 - _t1) * 1000:.1f}ms")
@@ -872,7 +1281,7 @@ class FormDataService:
         logger.info(f"[list 耗时] 序列化: {(_t6 - _t5) * 1000:.1f}ms")
 
         # 填充关联字段的显示名称
-        relation_fields = self._get_relation_fields()
+        relation_fields = self._resolve_relation_fields()
         logger.debug(f"识别到的关联字段: {relation_fields}")
         if relation_fields and items:
             items = await self._fill_relation_display_names(db, items, relation_fields)
@@ -927,7 +1336,6 @@ class FormDataService:
         if filters:
             filters = await self._convert_relation_name_to_id(db, filters)
             filters = self._convert_date_strings(filters)
-            filters = self._convert_numeric_strings(filters)
 
         if search and search_fields:
             if not filters:
@@ -950,14 +1358,15 @@ class FormDataService:
                     direction = "DESC" if sort_order.lower() == "desc" else "ASC"
                     order_fields.append((valid_sort_field, direction))
 
-        # 确保 id 作为 tie-breaker 保证排序唯一性
-        id_already = any(f == "id" for f, _ in order_fields)
+        # 确保主键作为 tie-breaker 保证排序唯一性
+        pk_field = self.main_pk_field
+        id_already = any(f == pk_field for f, _ in order_fields)
         if not id_already:
             last_dir = order_fields[-1][1] if order_fields else "DESC"
-            order_fields.append(("id", last_dir))
+            order_fields.append((pk_field, last_dir))
 
         if not order_fields:
-            order_fields = [("id", "DESC")]
+            order_fields = [(pk_field, "DESC")]
 
         # 解码游标
         cursor_values = None
@@ -1012,7 +1421,7 @@ class FormDataService:
 
         items = [self._serialize_row(row) for row in rows]
 
-        relation_fields = self._get_relation_fields()
+        relation_fields = self._resolve_relation_fields()
         if relation_fields and items:
             items = await self._fill_relation_display_names(db, items, relation_fields)
 
@@ -1141,7 +1550,7 @@ class FormDataService:
         items = [self._serialize_row(row) for row in rows]
 
         # 填充关联字段的显示名称
-        relation_fields = self._get_relation_fields()
+        relation_fields = self._resolve_relation_fields()
         if relation_fields and items:
             items = await self._fill_relation_display_names(db, items, relation_fields)
 
@@ -1154,7 +1563,11 @@ class FormDataService:
             has_is_deleted = await self._check_column_exists(db, table, schema, database, "is_deleted")
             
             # 批量查询所有节点的子节点数量
-            ids = [item.get('id') for item in items if item.get('id')]
+            ids = [
+                item.get(self.main_pk_field)
+                for item in items
+                if item.get(self.main_pk_field) is not None
+            ]
             if ids:
                 # 构建 IN 查询
                 placeholders = ", ".join([f":id_{i}" for i in range(len(ids))])
@@ -1177,7 +1590,7 @@ class FormDataService:
                     
                     # 为每个节点设置 has_children 标记
                     for item in items:
-                        item_id = item.get('id')
+                        item_id = item.get(self.main_pk_field)
                         item['has_children'] = child_count_map.get(item_id, 0) > 0
                 except Exception as e:
                     logger.warning(f"查询子节点数量失败: {e}")
@@ -1323,13 +1736,15 @@ class FormDataService:
                     traverse(item.get("children", []), field)
                     continue
 
-                if item_type in ("grid", "tabs", "collapse", "steps", "divider", "alert", "timeline", "text", "html", "spacer", "title", "button"):
+                if item_type in ("grid", "tabs", "zq-tabs", "collapse", "zq-collapse", "steps", "divider", "alert", "timeline", "text", "html", "spacer", "title", "button"):
                     if item.get("columns"):
                         for col in item["columns"]:
                             traverse(col.get("children", []), in_sub_table)
                     if item.get("items"):
                         for sub_item in item["items"]:
                             traverse(sub_item.get("children", []), in_sub_table)
+                    if item.get("children"):
+                        traverse(item.get("children", []), in_sub_table)
                     continue
 
                 if field and in_sub_table is None:
@@ -1349,6 +1764,119 @@ class FormDataService:
         
         return list(unique_fields)
 
+    async def _get_unique_constraint_groups(
+            self,
+            db: AsyncSession,
+    ) -> List[List[str]]:
+        """读取主表 UNIQUE 约束列分组（带缓存；失败时返回空，回退为仅配置校验）。"""
+        if self._unique_constraint_groups_cache is not None:
+            return self._unique_constraint_groups_cache
+
+        groups: List[List[str]] = []
+        try:
+            built = build_unique_groups_sql(self.sql_builder.db_type)
+            if built:
+                sql, param_keys = built
+                table = self.form_meta.main_table
+                schema = await self._resolve_schema(
+                    db, self.form_meta.main_table_schema
+                ) or None
+                database = self.form_meta.main_table_database or None
+                params: Dict[str, Any] = {}
+                if "schema" in param_keys:
+                    if self.sql_builder.db_type in ("oracle", "dameng"):
+                        params["schema"] = (schema or "").upper()
+                        params["table"] = (table or "").upper()
+                    elif self.sql_builder.db_type == "sqlserver":
+                        params["schema"] = schema or "dbo"
+                        params["table"] = table
+                    else:
+                        params["schema"] = schema or "public"
+                        params["table"] = table
+                if "database" in param_keys:
+                    db_name = (database or "").strip() or (
+                        getattr(self.db_adapter, "default_database", "") or ""
+                    ).strip()
+                    if not db_name:
+                        self._unique_constraint_groups_cache = []
+                        return []
+                    params["database"] = db_name
+                    params["table"] = table
+                exec_db = self._table_exec_database(database)
+                rows = await self.db_adapter.execute_query(
+                    sql, params, database=exec_db
+                )
+                groups = rows_to_unique_groups(rows)
+        except Exception as e:
+            logger.warning(f"读取主表 UNIQUE 约束失败，回退单字段校验: {e}")
+            groups = []
+
+        self._unique_constraint_groups_cache = groups
+        return groups
+
+    async def _resolve_unique_validation_plan(
+            self,
+            db: AsyncSession,
+    ) -> Tuple[List[str], List[List[str]]]:
+        """结合 uniqueCheck 配置与库中 UNIQUE 约束，得到单列/复合校验计划。"""
+        return resolve_unique_check_plan(
+            self._get_unique_check_fields(),
+            await self._get_unique_constraint_groups(db),
+        )
+
+    async def check_composite_unique(
+            self,
+            db: AsyncSession,
+            columns: List[str],
+            data: Dict[str, Any],
+            exclude_id: str = None,
+    ) -> bool:
+        """检查复合唯一约束列组合是否可用（True=可用）。"""
+        if not columns:
+            return True
+
+        values = []
+        for col in columns:
+            value = data.get(col)
+            if value is None or value == '':
+                # 与单字段校验一致：空值不参与唯一拦截
+                return True
+            values.append(value)
+
+        table = self.form_meta.main_table
+        schema = await self._resolve_schema(db, self.form_meta.main_table_schema) or None
+        database = self.form_meta.main_table_database or None
+        table_name = self.sql_builder.build_table_name(table, schema, database)
+
+        where_parts = []
+        params: Dict[str, Any] = {}
+        for idx, col in enumerate(columns):
+            key = f"v{idx}"
+            quoted = self.sql_builder.quote_identifier(col)
+            where_parts.append(f"{quoted} = :{key}")
+            params[key] = values[idx]
+
+        where_clause = " AND ".join(where_parts)
+        if exclude_id:
+            quoted_id = self.sql_builder.quote_identifier(self.main_pk_field)
+            where_clause += f" AND {quoted_id} != :exclude_id"
+            params["exclude_id"] = exclude_id
+
+        has_is_deleted = await self._check_column_exists(
+            db, table, schema, database, "is_deleted"
+        )
+        if has_is_deleted:
+            where_clause += self.sql_builder.is_deleted_and_clause()
+
+        sql = f"""
+            SELECT COUNT(*) as cnt
+            FROM {table_name}
+            WHERE {where_clause}
+        """
+        result = await self._execute_query(db, sql, params)
+        count = result[0]["cnt"] if result else 0
+        return count == 0
+
     async def _validate_unique_fields(
             self,
             db: AsyncSession,
@@ -1363,16 +1891,18 @@ class FormDataService:
             data: 待写入的主表数据
             exclude_id: 编辑时排除的记录ID
         """
-        unique_fields = self._get_unique_check_fields()
-        if not unique_fields:
+        single_fields, composite_groups = await self._resolve_unique_validation_plan(db)
+        if not single_fields and not composite_groups:
             return
 
         duplicate_fields = []
-        for field_name in unique_fields:
+        for field_name in single_fields:
             value = data.get(field_name)
             if value is None or value == '':
                 continue
-            is_unique = await self.check_unique(db, field_name, str(value), exclude_id)
+            is_unique = await self.check_unique(
+                db, field_name, str(value), exclude_id, _skip_composite_guard=True
+            )
             if not is_unique:
                 duplicate_fields.append(field_name)
 
@@ -1383,6 +1913,16 @@ class FormDataService:
                 f"以下字段的值已存在: {', '.join(messages)}",
                 fields=duplicate_fields,
             )
+
+        for group in composite_groups:
+            is_unique = await self.check_composite_unique(db, group, data, exclude_id)
+            if not is_unique:
+                field_labels = self._get_field_labels(group)
+                messages = [f"'{field_labels.get(f, f)}'" for f in group]
+                raise UniqueConstraintError(
+                    f"以下字段的组合值已存在: {', '.join(messages)}",
+                    fields=list(group),
+                )
 
     def _get_field_labels(self, field_names: List[str]) -> Dict[str, str]:
         """获取字段名到标签的映射"""
@@ -1414,7 +1954,9 @@ class FormDataService:
             db: AsyncSession,
             field_name: str,
             value: str,
-            exclude_id: str = None
+            exclude_id: str = None,
+            *,
+            _skip_composite_guard: bool = False,
     ) -> bool:
         """
         检查字段值在主表中是否唯一
@@ -1424,10 +1966,22 @@ class FormDataService:
             field_name: 字段名
             value: 字段值
             exclude_id: 排除的记录ID（编辑时排除自身）
+            _skip_composite_guard: 内部已按计划过滤时跳过复合列守卫
         
         Returns:
             True 表示唯一（可用），False 表示已存在
         """
+        if not _skip_composite_guard:
+            groups = await self._get_unique_constraint_groups(db)
+            single_from_db = {g[0] for g in groups if len(g) == 1}
+            for group in groups:
+                if (
+                    len(group) > 1
+                    and field_name in group
+                    and field_name not in single_from_db
+                ):
+                    return True
+
         table = self.form_meta.main_table
         schema = await self._resolve_schema(db, self.form_meta.main_table_schema) or None
         database = self.form_meta.main_table_database or None
@@ -1446,7 +2000,7 @@ class FormDataService:
 
         # 编辑时排除自身
         if exclude_id:
-            quoted_id = self.sql_builder.quote_identifier("id")
+            quoted_id = self.sql_builder.quote_identifier(self.main_pk_field)
             where_clause += f" AND {quoted_id} != :exclude_id"
             params["exclude_id"] = exclude_id
 
@@ -1492,8 +2046,18 @@ class FormDataService:
         
         return find_field(items)
 
-    async def get(self, db: AsyncSession, pk: Any) -> Dict[str, Any]:
-        """获取单条数据（含子表）"""
+    async def get(
+        self,
+        db: AsyncSession,
+        pk: Any,
+        *,
+        apply_field_perms: bool = True,
+    ) -> Dict[str, Any]:
+        """获取单条数据（含子表）
+
+        :param apply_field_perms: 是否应用字段级隐藏/脱敏。附件归属校验应传 False，
+            避免隐藏/脱敏导致 fileId 丢失而误判无权。
+        """
         table = self.form_meta.main_table
         schema = await self._resolve_schema(db, self.form_meta.main_table_schema) or None
         database = self.form_meta.main_table_database or None
@@ -1503,7 +2067,7 @@ class FormDataService:
             table=table,
             schema=schema,
             database=database,
-            where={"id": pk}
+            where={self.main_pk_field: pk}
         )
         rows = await self._execute_query(db, sql, params)
 
@@ -1512,36 +2076,134 @@ class FormDataService:
 
         result = self._serialize_row(rows[0])
 
-        # 查询子表数据
+        # 查询子表数据：先普通子表，再嵌套孙表（依赖父行主键）
         result["sub_tables"] = {}
+        deferred_nested: List[FormSubTable] = []
         for sub_table in self.sub_tables:
+            if self._uses_nested_parent_fk_as_main_fk(sub_table):
+                deferred_nested.append(sub_table)
+                continue
             sub_data = await self._query_sub_table_data(db, sub_table, pk)
             result["sub_tables"][sub_table.table_name] = sub_data
 
-        # 填充关联字段的显示名称和虚拟字段
-        relation_fields = self._get_relation_fields()
-        all_relation_fields = self._get_all_selector_relation_fields(relation_fields)
-        if all_relation_fields:
-            await self._fill_relation_display_names(db, [result], all_relation_fields)
+        for sub_table in deferred_nested:
+            sub_data = await self._query_sub_table_data(
+                db,
+                sub_table,
+                pk,
+                loaded_subs=result["sub_tables"],
+            )
+            result["sub_tables"][sub_table.table_name] = (
+                self._heal_nested_child_rows_stamped_with_main_pk(
+                    sub_table,
+                    sub_data,
+                    pk,
+                    result["sub_tables"],
+                )
+            )
+
+        # 填充关联字段的显示名称和虚拟字段（与 list/看板共用解析逻辑）
+        relation_fields = self._resolve_relation_fields()
+        if relation_fields:
+            await self._fill_relation_display_names(db, [result], relation_fields)
         filled = await self._fill_virtual_fields(db, [result], relation_fields, context="form")
         if filled:
             result = filled[0]
 
         # 应用字段权限过滤
-        result = await self.apply_field_permissions(result, db)
+        if apply_field_perms:
+            result = await self.apply_field_permissions(result, db)
 
         return result
+
+    async def _query_nested_child_via_parent(
+        self,
+        db: AsyncSession,
+        sub_table: FormSubTable,
+        main_pk: Any,
+        loaded_subs: Dict[str, List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """按父行主键 IN 查询嵌套孙表，并兼容历史误写主表 PK 的行。"""
+        schema = await self._resolve_sub_table_schema(db, sub_table)
+        database = sub_table.table_database or None
+        sub_pk_field = self._get_sub_pk_field(sub_table.table_name)
+        parent_ids = self._collect_parent_row_ids_for_nested_child(
+            sub_table.table_name,
+            loaded_subs,
+            fk_field=sub_table.foreign_key,
+        )
+
+        rows_by_id: Dict[Any, Dict[str, Any]] = {}
+
+        async def _load(where: Dict[str, Any]) -> None:
+            sql, params = self.sql_builder.build_select(
+                table=sub_table.table_name,
+                schema=schema,
+                database=database,
+                where=where,
+            )
+            rows = await self._execute_query(
+                db,
+                sql,
+                params,
+                database=self._table_exec_database(database),
+            )
+            for row in rows:
+                serialized = self._serialize_row(row)
+                rid = serialized.get(sub_pk_field)
+                if rid is None:
+                    continue
+                rows_by_id[rid] = serialized
+
+        if parent_ids:
+            await _load(
+                {
+                    sub_table.foreign_key: {
+                        "type": "in",
+                        "value": parent_ids,
+                    }
+                }
+            )
+        # 历史错误：外键被写成主表 PK
+        await _load({sub_table.foreign_key: main_pk})
+        return list(rows_by_id.values())
 
     async def _query_sub_table_data(
             self,
             db: AsyncSession,
             sub_table: FormSubTable,
-            main_pk: Any
+            main_pk: Any,
+            *,
+            loaded_subs: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     ) -> List[Dict[str, Any]]:
         """查询子表数据"""
+        if self._uses_nested_parent_fk_as_main_fk(sub_table):
+            resolved_subs = dict(loaded_subs or {})
+            for edge in self._collect_nested_edges_for_child(sub_table.table_name):
+                parent_name = edge.get("parentTable") or ""
+                if not parent_name or parent_name in resolved_subs:
+                    continue
+                parent_st = next(
+                    (
+                        s
+                        for s in self.sub_tables
+                        if s.table_name == parent_name
+                    ),
+                    None,
+                )
+                if parent_st is None:
+                    continue
+                resolved_subs[parent_name] = await self._query_sub_table_data(
+                    db, parent_st, main_pk
+                )
+            return await self._query_nested_child_via_parent(
+                db, sub_table, main_pk, resolved_subs
+            )
+
+        schema = await self._resolve_sub_table_schema(db, sub_table)
         sql, params = self.sql_builder.build_select(
             table=sub_table.table_name,
-            schema=sub_table.table_schema or None,
+            schema=schema,
             database=sub_table.table_database or None,
             where={sub_table.foreign_key: main_pk}
         )
@@ -1747,69 +2409,6 @@ class FormDataService:
         
         return converted
 
-    # 表单字段类型 -> Python 原生数值类型（用于转换 URL 查询参数中的数值字符串）
-    _NUMERIC_FIELD_CASTS = {
-        "int": int,
-        "integer": int,
-        "bigint": int,
-        "smallint": int,
-        "decimal": Decimal,
-        "numeric": Decimal,
-        "float": float,
-        "double": float,
-        "real": float,
-    }
-
-    @staticmethod
-    def _cast_numeric_value(value: Any, cast) -> Any:
-        """将数值字符串转换为原生数值类型，转换失败时原样返回"""
-        if isinstance(value, str):
-            try:
-                return cast(value.strip())
-            except (ArithmeticError, TypeError, ValueError):
-                return value
-        return value
-
-    def _convert_numeric_strings(self, filters: Dict[str, Any]) -> Dict[str, Any]:
-        """将过滤器中的数值字符串转换为原生数值类型（PostgreSQL asyncpg 需要）
-
-        列表查询参数来自 URL，解析后均为字符串。asyncpg 允许把字符串绑定到
-        numeric/float 列（会自行解析），但绑定到 integer 列会直接抛 DataError
-        （'str' object cannot be interpreted as an integer），导致精确查询报 500。
-        这里按表单字段类型显式转换，转换失败时保留原值以免误伤非数值内容。
-        """
-        if not filters:
-            return filters
-
-        field_types = self._get_field_types()
-        converted: Dict[str, Any] = {}
-
-        for field, value in filters.items():
-            cast = self._NUMERIC_FIELD_CASTS.get(field_types.get(field, "").lower())
-
-            if cast is None:
-                converted[field] = value
-                continue
-
-            if isinstance(value, dict):
-                filter_value = value.get("value")
-                if isinstance(filter_value, list):
-                    converted[field] = {
-                        **value,
-                        "value": [
-                            self._cast_numeric_value(v, cast) for v in filter_value
-                        ],
-                    }
-                else:
-                    converted[field] = {
-                        **value,
-                        "value": self._cast_numeric_value(filter_value, cast),
-                    }
-            else:
-                converted[field] = self._cast_numeric_value(value, cast)
-
-        return converted
-
     async def _convert_form_data_filter_to_ids(
         self,
         db: AsyncSession,
@@ -1858,7 +2457,7 @@ class FormDataService:
         table_name = rel_builder.build_table_name(table, schema, rel_database)
         key_col = rel_builder.quote_identifier(relation_key)
         display_col = rel_builder.quote_identifier(display_column)
-        rel_exec_db = self._table_exec_database(rel_database)
+        rel_exec_db = self._exec_database_for(rel_adapter, rel_database)
 
         has_is_deleted = await self._check_column_exists(
             db,
@@ -1989,7 +2588,7 @@ class FormDataService:
                     
                     # 根据名称查询平台关联表获取 ID（始终在平台 PG）
                     pb = self._platform_sql_builder
-                    table_name = pb.build_table_name(relation_table, schema=PLATFORM_SCHEMA)
+                    table_name = self._build_platform_table_ref(relation_table)
                     
                     # 处理不同的过滤类型
                     if isinstance(value, dict) and "type" in value:
@@ -2009,23 +2608,23 @@ class FormDataService:
                         
                         if filter_type == "like":
                             query_sql = f"""
-                                SELECT {pb.quote_identifier("id")}
+                                SELECT {self._quote_platform_identifier("id")}
                                 FROM {table_name}
-                                WHERE {pb.quote_identifier(display_column)} LIKE :search_value
+                                WHERE {self._quote_platform_identifier(display_column)} LIKE :search_value
                                 AND {pb.is_deleted_predicate()}
                             """
                             params = {"search_value": f"%{filter_value}%"}
                         else:
                             case_sensitive = value.get("case_sensitive", True)
                             if case_sensitive:
-                                where_clause = f"{pb.quote_identifier(display_column)} = :search_value"
+                                where_clause = f"{self._quote_platform_identifier(display_column)} = :search_value"
                             else:
                                 where_clause = (
-                                    f"LOWER({pb.quote_identifier(display_column)}) "
+                                    f"LOWER({self._quote_platform_identifier(display_column)}) "
                                     f"= LOWER(:search_value)"
                                 )
                             query_sql = f"""
-                                SELECT {pb.quote_identifier("id")}
+                                SELECT {self._quote_platform_identifier("id")}
                                 FROM {table_name}
                                 WHERE {where_clause}
                                 AND {pb.is_deleted_predicate()}
@@ -2033,9 +2632,9 @@ class FormDataService:
                             params = {"search_value": filter_value}
                     else:
                         query_sql = f"""
-                            SELECT {pb.quote_identifier("id")}
+                            SELECT {self._quote_platform_identifier("id")}
                             FROM {table_name}
-                            WHERE {pb.quote_identifier(display_column)} LIKE :search_value
+                            WHERE {self._quote_platform_identifier(display_column)} LIKE :search_value
                             AND {pb.is_deleted_predicate()}
                         """
                         params = {"search_value": f"%{value}%"}
@@ -2090,10 +2689,13 @@ class FormDataService:
                 if item_type == "grid":
                     for col in item.get("columns", []):
                         traverse_items(col.get("children", []))
-                elif item_type in ("collapse", "steps"):
-                    for panel in item.get("items", []):
-                        traverse_items(panel.get("children", []))
-                elif item_type == "tabs":
+                elif item_type in ("collapse", "zq-collapse", "steps"):
+                    if item_type == "zq-collapse":
+                        traverse_items(item.get("children", []))
+                    else:
+                        for panel in item.get("items", []):
+                            traverse_items(panel.get("children", []))
+                elif item_type in ("tabs", "zq-tabs"):
                     for panel in item.get("items", []):
                         traverse_items(panel.get("children", []))
                 elif item_type == "sub-table":
@@ -2125,15 +2727,23 @@ class FormDataService:
                     display_field_name = col.get("displayFieldName", "")
                     form_code = col.get("formCode", "")
                     relation_key = col.get("valueField", "id") or "id"
-                    display_column = display_field_name or col.get("labelField", "name") or "name"
-                    relation_fields[field] = {
-                        "display_field": display_field,
-                        "relation_type": "form_data",
-                        "form_code": form_code,
-                        "relation_key": relation_key,
-                        "display_column": display_column,
-                    }
-                    logger.debug(f"字段 {field} 组件未找到，从列配置恢复: formCode={form_code}, displayColumn={display_column}")
+                    label_fields, label_sep = _label_fields_from_column(col)
+                    if display_field_name:
+                        label_fields = [display_field_name]
+                    relation_fields[field] = _attach_display_label_fields(
+                        {
+                            "display_field": display_field,
+                            "relation_type": "form_data",
+                            "form_code": form_code,
+                            "relation_key": relation_key,
+                        },
+                        label_fields,
+                        label_sep,
+                    )
+                    logger.debug(
+                        f"字段 {field} 组件未找到，从列配置恢复: formCode={form_code}, "
+                        f"displayColumns={label_fields}"
+                    )
                 else:
                     logger.warning(f"字段 {field} 在表单配置中未找到对应组件")
                 continue
@@ -2208,42 +2818,56 @@ class FormDataService:
                 # form-selector 组件直接处理
                 if component_type == "form-selector" and form_code:
                     relation_key = form_selector_config.get("valueField", "id") or "id"
-                    label_field = form_selector_config.get("labelField", "name") or "name"
-                    relation_fields[field] = {
-                        "display_field": display_field,
-                        "relation_type": "form_data",
-                        "form_code": form_code,
-                        "relation_key": relation_key,
-                        "display_column": display_field_name or label_field,
-                    }
-                    logger.debug(f"字段 {field} 配置了表单选择器关联: formCode={form_code}, relationKey={relation_key}, displayColumn={display_field_name or label_field}")
-                elif component_type in ["select", "tree-select", "radio", "checkbox", "cascader", "table-selector"] and data_source_type == "formData" and form_code:
+                    label_fields, label_sep = _label_fields_from_form_selector(
+                        form_selector_config, props
+                    )
+                    if display_field_name:
+                        label_fields = [display_field_name]
+                    relation_fields[field] = _attach_display_label_fields(
+                        {
+                            "display_field": display_field,
+                            "relation_type": "form_data",
+                            "form_code": form_code,
+                            "relation_key": relation_key,
+                        },
+                        label_fields,
+                        label_sep,
+                    )
+                    logger.debug(
+                        f"字段 {field} 配置了表单选择器关联: formCode={form_code}, "
+                        f"relationKey={relation_key}, displayColumns={label_fields}"
+                    )
+                elif component_type in ["select", "tree-select", "radio", "checkbox", "transfer", "cascader", "table-selector"] and data_source_type == "formData" and form_code:
                     relation_key = data_source.get("formValueField") or data_source.get("valueField", "id") or "id"
-                    label_field = data_source.get("formLabelField") or data_source.get("labelField", "name") or "name"
-                    relation_fields[field] = {
-                        "display_field": display_field,
-                        "relation_type": "form_data",
-                        "form_code": form_code,
-                        "relation_key": relation_key,
-                        "display_column": display_field_name or label_field,
-                    }
-                    logger.debug(f"字段 {field} 配置了表单数据关联: formCode={form_code}, relationKey={relation_key}, displayColumn={display_field_name or label_field}")
+                    label_fields, label_sep = _label_fields_from_data_source(
+                        data_source, props
+                    )
+                    if display_field_name:
+                        label_fields = [display_field_name]
+                    relation_fields[field] = _attach_display_label_fields(
+                        {
+                            "display_field": display_field,
+                            "relation_type": "form_data",
+                            "form_code": form_code,
+                            "relation_key": relation_key,
+                        },
+                        label_fields,
+                        label_sep,
+                    )
+                    logger.debug(
+                        f"字段 {field} 配置了表单数据关联: formCode={form_code}, "
+                        f"relationKey={relation_key}, displayColumns={label_fields}"
+                    )
                 else:
                     logger.warning(f"字段 {field} 未配置 relationTable 且无法自动推断")
         
-        # 添加系统字段的关联配置（这些字段不在表单配置中，但需要关联查询）
-        system_field_mapping = {
-            "sys_creator_id": {"relation_table": "core_user", "display_column": "name"},
-            "sys_modifier_id": {"relation_table": "core_user", "display_column": "name"},
-            "sys_dept_id": {"relation_table": "core_dept", "display_column": "name"},
-        }
-        
+        # 添加系统字段的关联配置（列中显式配置了 displayField 时优先使用列配置）
         for col in columns:
             field = col.get("field")
             display_field = col.get("displayField")
-            
-            if field in system_field_mapping and display_field:
-                config = system_field_mapping[field]
+
+            if field in self._BUILTIN_SYSTEM_RELATION_FIELDS and display_field:
+                config = self._BUILTIN_SYSTEM_RELATION_FIELDS[field]
                 relation_fields[field] = {
                     "display_field": display_field,
                     "relation_table": config["relation_table"],
@@ -2270,19 +2894,25 @@ class FormDataService:
                 logger.debug(f"字段 {field} 配置了字典数据源: dictCode={data_source['dictCode']}, displayField={display_field}")
             elif ds_type == "formData" and data_source.get("formCode"):
                 component_type = component.get("type", "")
-                if component_type in ["select", "tree-select", "radio", "checkbox", "cascader", "table-selector"]:
+                if component_type in ["select", "tree-select", "radio", "checkbox", "transfer", "cascader", "table-selector"]:
                     form_code = data_source["formCode"]
                     relation_key = data_source.get("formValueField") or data_source.get("valueField", "id") or "id"
-                    label_field = data_source.get("formLabelField") or data_source.get("labelField", "name") or "name"
+                    label_fields, label_sep = _label_fields_from_data_source(data_source)
                     display_field = f"{field}_name"
-                    relation_fields[field] = {
-                        "display_field": display_field,
-                        "relation_type": "form_data",
-                        "form_code": form_code,
-                        "relation_key": relation_key,
-                        "display_column": label_field,
-                    }
-                    logger.debug(f"字段 {field} 无 displayField，自动补充表单数据关联: formCode={form_code}, displayField={display_field}")
+                    relation_fields[field] = _attach_display_label_fields(
+                        {
+                            "display_field": display_field,
+                            "relation_type": "form_data",
+                            "form_code": form_code,
+                            "relation_key": relation_key,
+                        },
+                        label_fields,
+                        label_sep,
+                    )
+                    logger.debug(
+                        f"字段 {field} 无 displayField，自动补充表单数据关联: "
+                        f"formCode={form_code}, displayField={display_field}"
+                    )
             elif ds_type == "dataSource" and data_source.get("dataSourceCode"):
                 display_field = f"{field}_label"
                 relation_fields[field] = {
@@ -2293,7 +2923,7 @@ class FormDataService:
                     "label_field": data_source.get("labelField") or "label",
                 }
             # 静态选项（select/radio/checkbox/cascader/tree-select 等组件的硬编码 options）
-            elif component.get("type") in ["select", "radio", "checkbox", "cascader", "tree-select"] and component.get("options"):
+            elif component.get("type") in ["select", "radio", "checkbox", "transfer", "cascader", "tree-select"] and component.get("options"):
                 if not ds_type or ds_type == "static":
                     display_field = f"{field}_label"
                     relation_fields[field] = {
@@ -2303,6 +2933,39 @@ class FormDataService:
                     }
                     logger.debug(f"字段 {field} 配置了静态选项: displayField={display_field}, 选项数={len(component.get('options', []))}")
 
+        return relation_fields
+
+    @staticmethod
+    def _relation_display_field_name(field: str) -> str:
+        """关联字段对应的显示名字段（sys_creator_id -> sys_creator_name）。"""
+        if field.endswith("_id"):
+            return field[:-3] + "_name"
+        if field.endswith("Id"):
+            return field[:-2] + "Name"
+        return f"{field}_name"
+
+    def _get_builtin_system_relation_fields(
+        self,
+        existing: Dict[str, Dict[str, str]],
+    ) -> Dict[str, Dict[str, str]]:
+        """补充系统字段关联配置（创建人/修改人/部门），不依赖 list_config.columns。"""
+        result = dict(existing)
+        for field, config in self._BUILTIN_SYSTEM_RELATION_FIELDS.items():
+            if field in result:
+                continue
+            result[field] = {
+                "display_field": self._relation_display_field_name(field),
+                "relation_table": config["relation_table"],
+                "relation_key": "id",
+                "display_column": config["display_column"],
+            }
+        return result
+
+    def _resolve_relation_fields(self) -> Dict[str, Dict[str, str]]:
+        """读取场景统一入口：list columns + form 内选择器 + 系统字段。"""
+        relation_fields = self._get_relation_fields()
+        relation_fields = self._get_all_selector_relation_fields(relation_fields)
+        relation_fields = self._get_builtin_system_relation_fields(relation_fields)
         return relation_fields
 
     def _get_all_selector_relation_fields(self, existing: Dict[str, Dict[str, str]]) -> Dict[str, Dict[str, str]]:
@@ -2316,11 +2979,20 @@ class FormDataService:
 
         system_type_mapping = {
             "dept-selector": "core_dept",
+            "dept-select": "core_dept",
+            "department-selector": "core_dept",
             "user-selector": "core_user",
+            "user-select": "core_user",
             "role-selector": "core_role",
             "post-selector": "core_post",
+            "post-select": "core_post",
+            "position-selector": "core_post",
             "region-selector": "core_region",
         }
+
+        def _append_relation_field(field: str, config: Dict[str, str]) -> None:
+            if field and field not in result:
+                result[field] = config
 
         def traverse(items):
             if not items:
@@ -2332,73 +3004,122 @@ class FormDataService:
                 if t == "grid":
                     for col in item.get("columns", []):
                         traverse(col.get("children", []))
+                elif t == "zq-collapse":
+                    traverse(item.get("children", []))
                 elif t in ("collapse", "steps"):
                     for panel in item.get("items", []):
                         traverse(panel.get("children", []))
-                elif t == "tabs":
-                    for panel in item.get("children", []):
+                elif t in ("tabs", "zq-tabs"):
+                    for panel in item.get("items", []) or item.get("children", []):
                         traverse(panel.get("children", []))
                 elif t == "sub-table":
                     traverse(item.get("children", []))
                 elif field and field not in result:
                     if t in system_type_mapping:
-                        display_field = field.replace("_id", "_name") if field.endswith("_id") else f"{field}_name"
-                        result[field] = {
-                            "display_field": display_field,
+                        _append_relation_field(field, {
+                            "display_field": self._relation_display_field_name(field),
                             "relation_table": system_type_mapping[t],
                             "relation_key": "id",
                             "display_column": "name",
-                        }
+                        })
                     elif t == "form-selector":
                         fsc = item.get("formSelectorConfig") or {}
                         form_code = fsc.get("formCode") or item.get("props", {}).get("formCode") or ""
                         if form_code:
-                            label_field = fsc.get("labelField") or item.get("props", {}).get("labelField") or "name"
+                            label_fields, label_sep = _label_fields_from_form_selector(
+                                fsc, item.get("props") or {}
+                            )
                             value_field = fsc.get("valueField") or "id"
-                            if label_field not in ("name", "label"):
-                                display_field = f"{field}_{label_field}"
-                            elif field.endswith("_id"):
-                                display_field = field.replace("_id", "_name")
+                            primary_label = label_fields[0] if label_fields else "name"
+                            if primary_label not in ("name", "label"):
+                                display_field = f"{field}_{primary_label}"
                             else:
-                                display_field = f"{field}_name"
-                            result[field] = {
-                                "display_field": display_field,
-                                "relation_type": "form_data",
-                                "form_code": form_code,
-                                "relation_key": value_field,
-                                "display_column": label_field,
-                            }
+                                display_field = self._relation_display_field_name(field)
+                            _append_relation_field(
+                                field,
+                                _attach_display_label_fields(
+                                    {
+                                        "display_field": display_field,
+                                        "relation_type": "form_data",
+                                        "form_code": form_code,
+                                        "relation_key": value_field,
+                                    },
+                                    label_fields,
+                                    label_sep,
+                                ),
+                            )
                     elif t == "table-selector":
                         ds = item.get("dataSource") or {}
                         form_code = ds.get("formCode") or item.get("props", {}).get("formCode") or ""
                         if form_code:
-                            label_field = ds.get("formLabelField") or item.get("props", {}).get("labelField") or "label"
+                            label_fields, label_sep = _label_fields_from_data_source(
+                                ds, item.get("props") or {}
+                            )
                             value_field = ds.get("formValueField") or ds.get("valueField") or "id"
-                            if label_field not in ("name", "label"):
-                                display_field = f"{field}_{label_field}"
-                            elif field.endswith("_id"):
-                                display_field = field.replace("_id", "_name")
+                            primary_label = label_fields[0] if label_fields else "label"
+                            if primary_label not in ("name", "label"):
+                                display_field = f"{field}_{primary_label}"
                             else:
-                                display_field = f"{field}_name"
-                            result[field] = {
-                                "display_field": display_field,
-                                "relation_type": "form_data",
-                                "form_code": form_code,
-                                "relation_key": value_field,
-                                "display_column": label_field,
-                            }
-                    # 静态选项（select/radio/checkbox/cascader/tree-select 的硬编码 options）
-                    elif t in ["select", "radio", "checkbox", "cascader", "tree-select"]:
+                                display_field = self._relation_display_field_name(field)
+                            _append_relation_field(
+                                field,
+                                _attach_display_label_fields(
+                                    {
+                                        "display_field": display_field,
+                                        "relation_type": "form_data",
+                                        "form_code": form_code,
+                                        "relation_key": value_field,
+                                    },
+                                    label_fields,
+                                    label_sep,
+                                ),
+                            )
+                    elif t in ["select", "radio", "checkbox", "transfer", "cascader", "tree-select"]:
                         ds = item.get("dataSource") or {}
                         ds_type = ds.get("type", "")
                         options = item.get("options", [])
-                        if options and (not ds_type or ds_type == "static"):
-                            display_field = f"{field}_label" if not field.endswith("_id") else field.replace("_id", "_label")
-                            result[field] = {
+                        if ds_type == "dict" and ds.get("dictCode"):
+                            _append_relation_field(field, {
+                                "display_field": f"{field}_label",
+                                "relation_type": "dict",
+                                "dict_code": ds["dictCode"],
+                            })
+                        elif ds_type == "formData" and ds.get("formCode"):
+                            form_code = ds["formCode"]
+                            relation_key = ds.get("formValueField") or ds.get("valueField", "id") or "id"
+                            label_fields, label_sep = _label_fields_from_data_source(ds)
+                            _append_relation_field(
+                                field,
+                                _attach_display_label_fields(
+                                    {
+                                        "display_field": self._relation_display_field_name(field),
+                                        "relation_type": "form_data",
+                                        "form_code": form_code,
+                                        "relation_key": relation_key,
+                                    },
+                                    label_fields,
+                                    label_sep,
+                                ),
+                            )
+                        elif ds_type == "dataSource" and ds.get("dataSourceCode"):
+                            _append_relation_field(field, {
+                                "display_field": f"{field}_label",
+                                "relation_type": "data_source",
+                                "data_source_code": ds["dataSourceCode"],
+                                "value_field": ds.get("valueField") or "value",
+                                "label_field": ds.get("labelField") or "label",
+                            })
+                        elif options and (not ds_type or ds_type == "static"):
+                            display_field = (
+                                f"{field}_label"
+                                if not field.endswith("_id")
+                                else field.replace("_id", "_label")
+                            )
+                            _append_relation_field(field, {
                                 "display_field": display_field,
                                 "relation_type": "static",
                                 "options": options,
-                            }
+                            })
 
         traverse(form_config.get("items", []))
         return result
@@ -2673,7 +3394,7 @@ class FormDataService:
         """查询关联表单数据，返回 value->label 映射（用于无 displayField 的表单数据源字段）"""
         form_code = config.get("form_code")
         relation_key = config.get("relation_key", "id")
-        display_column = config.get("display_column", "name")
+        display_columns, label_separator = _resolve_display_columns_from_config(config)
 
         # 收集所有不重复的 value（兼容 JSON 字符串数组）
         ids = set()
@@ -2714,7 +3435,12 @@ class FormDataService:
 
         table_name = rel_builder.build_table_name(table, schema, database)
         key_col = rel_builder.quote_identifier(relation_key)
-        display_col = rel_builder.quote_identifier(display_column)
+        display_selects = ", ".join(
+            [
+                f"{rel_builder.quote_identifier(col)} as {rel_builder.quote_identifier(col)}"
+                for col in display_columns
+            ]
+        )
 
         has_is_deleted = await self._check_column_exists(
             db,
@@ -2734,15 +3460,20 @@ class FormDataService:
             else ""
         )
         sql = f"""
-            SELECT {key_col} as id, {display_col} as name
+            SELECT {key_col} as id, {display_selects}
             FROM {table_name}
             WHERE {key_col} IN ({placeholders}){is_deleted_clause}
         """
         params = {str(i): ids_list[i] for i in range(len(ids_list))}
-        rel_exec_db = (database or "").strip() or None
+        rel_exec_db = self._exec_database_for(rel_adapter, database)
         rows = await rel_adapter.execute_query(sql, params, database=rel_exec_db)
 
-        return {str(row["id"]): str(row["name"]) for row in rows}
+        return {
+            str(row["id"]): _format_joined_label_parts(
+                row, display_columns, label_separator
+            )
+            for row in rows
+        }
 
     async def _fill_virtual_fields(
             self,
@@ -2871,7 +3602,7 @@ class FormDataService:
                         WHERE {key_col} IN ({placeholders}){is_deleted_clause}
                     """
                     params = {str(i): ids_list[i] for i in range(len(ids_list))}
-                    rel_exec_db = (database or "").strip() or None
+                    rel_exec_db = self._exec_database_for(rel_adapter, database)
                     rows = await rel_adapter.execute_query(
                         sql, params, database=rel_exec_db
                     )
@@ -2882,9 +3613,9 @@ class FormDataService:
                         continue
                     
                     pb = self._platform_sql_builder
-                    table_name = pb.build_table_name(relation_table, schema=PLATFORM_SCHEMA)
-                    key_col = pb.quote_identifier(relation_key)
-                    val_col = pb.quote_identifier(display_field)
+                    table_name = self._build_platform_table_ref(relation_table)
+                    key_col = self._quote_platform_identifier(relation_key)
+                    val_col = self._quote_platform_identifier(display_field)
                     
                     placeholders = ", ".join([f":{i}" for i in range(len(ids))])
                     ids_list = list(ids)
@@ -2954,11 +3685,13 @@ class FormDataService:
                 if item_type == "grid":
                     for col in item.get("columns", []):
                         traverse(col.get("children", []))
+                elif item_type == "zq-collapse":
+                    traverse(item.get("children", []))
                 elif item_type in ("collapse", "steps"):
                     for panel in item.get("items", []):
                         traverse(panel.get("children", []))
-                elif item_type == "tabs":
-                    for panel in item.get("children", []):
+                elif item_type in ("tabs", "zq-tabs"):
+                    for panel in item.get("items", []) or item.get("children", []):
                         traverse(panel.get("children", []))
                 elif item_type == "sub-table":
                     traverse(item.get("children", []))
@@ -2993,13 +3726,17 @@ class FormDataService:
                         found = find_component(col.get("children", []))
                         if found:
                             return found
+                elif item_type == "zq-collapse":
+                    found = find_component(item.get("children", []))
+                    if found:
+                        return found
                 elif item_type in ("collapse", "steps"):
                     for panel in item.get("items", []):
                         found = find_component(panel.get("children", []))
                         if found:
                             return found
-                elif item_type == "tabs":
-                    for panel in item.get("children", []):
+                elif item_type in ("tabs", "zq-tabs"):
+                    for panel in item.get("items", []) or item.get("children", []):
                         found = find_component(panel.get("children", []))
                         if found:
                             return found
@@ -3044,25 +3781,35 @@ class FormDataService:
             form_selector_config = component.get("formSelectorConfig") or {}
             form_code = form_selector_config.get("formCode", "") or props.get("formCode", "")
             if form_code:
-                return {
-                    "relation_type": "form_data",
-                    "form_code": form_code,
-                    "relation_key": form_selector_config.get("valueField", "id") or "id",
-                    "display_column": form_selector_config.get("labelField", "name") or "name",
-                }
+                label_fields, label_sep = _label_fields_from_form_selector(
+                    form_selector_config, props
+                )
+                return _attach_display_label_fields(
+                    {
+                        "relation_type": "form_data",
+                        "form_code": form_code,
+                        "relation_key": form_selector_config.get("valueField", "id") or "id",
+                    },
+                    label_fields,
+                    label_sep,
+                )
         
         # select/table-selector 组件，数据源为 formData
         data_source = component.get("dataSource") or {}
         data_source_type = data_source.get("type", "") or props.get("dataSourceType", "")
         form_code = data_source.get("formCode", "") or props.get("formCode", "")
         
-        if component_type in ["select", "tree-select", "radio", "checkbox", "cascader", "table-selector"] and data_source_type == "formData" and form_code:
-            return {
-                "relation_type": "form_data",
-                "form_code": form_code,
-                "relation_key": data_source.get("formValueField") or data_source.get("valueField", "id") or "id",
-                "display_column": data_source.get("formLabelField") or data_source.get("labelField", "name") or "name",
-            }
+        if component_type in ["select", "tree-select", "radio", "checkbox", "transfer", "cascader", "table-selector"] and data_source_type == "formData" and form_code:
+            label_fields, label_sep = _label_fields_from_data_source(data_source, props)
+            return _attach_display_label_fields(
+                {
+                    "relation_type": "form_data",
+                    "form_code": form_code,
+                    "relation_key": data_source.get("formValueField") or data_source.get("valueField", "id") or "id",
+                },
+                label_fields,
+                label_sep,
+            )
         
         # 根据字段名推断
         field_mapping = {
@@ -3120,11 +3867,13 @@ class FormDataService:
                 if item_type == "grid":
                     for col in item.get("columns", []):
                         traverse(col.get("children", []))
+                elif item_type == "zq-collapse":
+                    traverse(item.get("children", []))
                 elif item_type in ("collapse", "steps"):
                     for panel in item.get("items", []):
                         traverse(panel.get("children", []))
-                elif item_type == "tabs":
-                    for panel in item.get("children", []):
+                elif item_type in ("tabs", "zq-tabs"):
+                    for panel in item.get("items", []) or item.get("children", []):
                         traverse(panel.get("children", []))
                 elif item_type == "sub-table":
                     traverse(item.get("children", []))
@@ -3241,7 +3990,7 @@ class FormDataService:
                         WHERE {key_col} IN ({placeholders}){is_deleted_clause}
                     """
                     params = {str(i): ids_list[i] for i in range(len(ids_list))}
-                    rel_exec_db = (database or "").strip() or None
+                    rel_exec_db = self._exec_database_for(rel_adapter, database)
                     rows = await rel_adapter.execute_query(
                         sql, params, database=rel_exec_db
                     )
@@ -3252,9 +4001,9 @@ class FormDataService:
                         continue
 
                     pb = self._platform_sql_builder
-                    table_name = pb.build_table_name(relation_table, schema=PLATFORM_SCHEMA)
-                    key_col = pb.quote_identifier(relation_key)
-                    val_col = pb.quote_identifier(display_field)
+                    table_name = self._build_platform_table_ref(relation_table)
+                    key_col = self._quote_platform_identifier(relation_key)
+                    val_col = self._quote_platform_identifier(display_field)
 
                     placeholders = ", ".join([f":{i}" for i in range(len(ids))])
                     ids_list = list(ids)
@@ -3269,17 +4018,13 @@ class FormDataService:
                     id_to_value = {str(row["id"]): row["val"] for row in rows}
 
                 if id_to_value:
-                    # 仅当目标字段**尚未有值**时才回填。
-                    #
-                    # 这里的反查只按「源字段值」全局匹配（如 WHERE weld_joint_no IN ('10Z1')），
-                    # 当同一编码在关联表里存在多条（不同管线都有 10Z1）时，id_to_value 会互相
-                    # 覆盖、命中哪一条不确定。而前端的选择器已按表单的「弹窗过滤条件」解析过一遍，
-                    # 值是可信的——若在此覆盖，会把前端已解析正确的值改成别的记录的。
                     if isinstance(source_value, list):
+                        # 目标字段已有值时不覆盖（前端选择器已解析过，可信；后端只在为空时兜底）
                         if not data.get(target_field):
                             vals = [id_to_value.get(str(v), "") for v in source_value if v]
                             data[target_field] = ", ".join(str(v) for v in vals if v)
                     else:
+                        # 目标字段已有值时不覆盖
                         if not data.get(target_field):
                             resolved = id_to_value.get(str(source_value), "")
                             if resolved:
@@ -3310,8 +4055,8 @@ class FormDataService:
         """
         form_code = config.get("form_code")
         display_field = config.get("display_field")
-        display_column = config.get("display_column", "name")
         relation_key = config.get("relation_key", "id")
+        display_columns, label_separator = _resolve_display_columns_from_config(config)
         
         if not form_code or not display_field:
             return
@@ -3349,7 +4094,12 @@ class FormDataService:
             )
             table_name = rel_builder.build_table_name(table, schema, database)
             key_col = rel_builder.quote_identifier(relation_key)
-            display_col = rel_builder.quote_identifier(display_column)
+            display_selects = ", ".join(
+                [
+                    f"{rel_builder.quote_identifier(col)} as {rel_builder.quote_identifier(col)}"
+                    for col in display_columns
+                ]
+            )
             
             has_is_deleted = await self._check_column_exists(
                 db,
@@ -3370,18 +4120,23 @@ class FormDataService:
                 else ""
             )
             sql = f"""
-                SELECT {key_col} as id, {display_col} as name
+                SELECT {key_col} as id, {display_selects}
                 FROM {table_name}
                 WHERE {key_col} IN ({placeholders}){is_deleted_clause}
             """
             
             params = {str(i): ids_list[i] for i in range(len(ids_list))}
-            rel_exec_db = (database or "").strip() or None
+            rel_exec_db = self._exec_database_for(rel_adapter, database)
             rows = await rel_adapter.execute_query(sql, params, database=rel_exec_db)
             logger.debug(f"查询表单数据 {form_code}.{table}，找到 {len(rows)} 条记录")
             
-            # 构建 ID 到名称的映射
-            id_to_name = {str(row["id"]): row["name"] for row in rows}
+            # 构建 ID 到名称的映射（多字段拼接）
+            id_to_name = {
+                str(row["id"]): _format_joined_label_parts(
+                    row, display_columns, label_separator
+                )
+                for row in rows
+            }
             
             for item in items:
                 self._set_display_from_id_map(item, field, display_field, id_to_name)
@@ -3442,9 +4197,9 @@ class FormDataService:
                     continue
                 
                 pb = self._platform_sql_builder
-                full_table_name = pb.build_table_name(table_name, schema=PLATFORM_SCHEMA)
-                code_col = pb.quote_identifier("code")
-                name_col = pb.quote_identifier("name")
+                full_table_name = self._build_platform_table_ref(table_name)
+                code_col = self._quote_platform_identifier("code")
+                name_col = self._quote_platform_identifier("name")
                 
                 # 使用参数化查询
                 placeholders = ", ".join([f":{i}" for i in range(len(code_list))])
@@ -3483,9 +4238,18 @@ class FormDataService:
             return []
         
         pb = self._platform_sql_builder
-        table_name = pb.build_table_name(table, schema=PLATFORM_SCHEMA)
-        key_col = pb.quote_identifier(key_column)
-        display_col = pb.quote_identifier(display_column)
+        table_name = self._build_platform_table_ref(table)
+        key_col = self._quote_platform_identifier(key_column)
+        display_col = self._quote_platform_identifier(display_column)
+        if (
+            pb.db_type == "dameng"
+            and table.lower() == "core_user"
+            and display_column == "name"
+        ):
+            display_col = (
+                f"COALESCE({self._quote_platform_identifier('name')}, "
+                f"{self._quote_platform_identifier('username')})"
+            )
         
         placeholders = ", ".join([f":{i}" for i in range(len(ids))])
         
@@ -3715,96 +4479,305 @@ class FormDataService:
         
         return field_types
 
+    def _apply_pk_for_create(
+        self,
+        data: Dict[str, Any],
+        *,
+        pk_field: str,
+        strategy: str,
+        source_row: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Dict[str, Any], Optional[Any], bool]:
+        """
+        按策略处理新增行主键。
+
+        Returns:
+            (data, known_pk, need_db_generated_pk)
+            - known_pk: 已确定的主键值（auto_uuid / form_field）
+            - need_db_generated_pk: True 表示插入后需从库取回主键
+        """
+        source_row = source_row or {}
+        # 去掉错误写入的非本表主键别名
+        if pk_field != DEFAULT_PK_FIELD:
+            data.pop(DEFAULT_PK_FIELD, None)
+
+        if strategy == PK_STRATEGY_AUTO_UUID:
+            # 优先沿用前端已生成的主键（嵌套孙表会按该值回写 parentFk）
+            value = data.get(pk_field)
+            if value is None or (isinstance(value, str) and not str(value).strip()):
+                value = source_row.get(pk_field)
+            if value is not None and str(value).strip():
+                data[pk_field] = value
+                return data, value, False
+            generated = str(uuid.uuid4())
+            data[pk_field] = generated
+            return data, generated, False
+
+        if strategy == PK_STRATEGY_FORM_FIELD:
+            value = data.get(pk_field)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                value = source_row.get(pk_field)
+            if value is None or (isinstance(value, str) and not str(value).strip()):
+                raise FormDataValidationError(
+                    f"主键字段 {pk_field} 不能为空（策略 form_field）"
+                )
+            data[pk_field] = value
+            return data, value, False
+
+        if strategy == PK_STRATEGY_DB_DEFAULT:
+            if not db_supports_db_default_strategy(self.db_type):
+                raise FormDataValidationError(
+                    f"当前数据库类型 {self.db_type} 不支持主键策略 db_default，"
+                    f"请改用 auto_uuid 或 form_field"
+                )
+            data.pop(pk_field, None)
+            return data, None, True
+
+        # 未知策略：按 auto_uuid 兼容（同样优先保留客户端主键）
+        value = data.get(pk_field)
+        if value is None or (isinstance(value, str) and not str(value).strip()):
+            value = source_row.get(pk_field)
+        if value is not None and str(value).strip():
+            data[pk_field] = value
+            return data, value, False
+        generated = str(uuid.uuid4())
+        data[pk_field] = generated
+        return data, generated, False
+
+    def _remap_nested_parent_fks_in_row(
+        self,
+        child_table_name: str,
+        row: Dict[str, Any],
+        pk_remap_by_table: Dict[str, Dict[str, Any]],
+    ) -> None:
+        """将孙表行上的嵌套父行外键从客户端旧主键重映射为入库后主键。"""
+        if not row or not pk_remap_by_table:
+            return
+        for edge in self._collect_nested_edges_for_child(child_table_name):
+            parent_table = edge.get("parentTable") or ""
+            parent_fk = edge.get("parentFkField") or ""
+            if not parent_table or not parent_fk:
+                continue
+            remap = pk_remap_by_table.get(parent_table) or {}
+            if not remap:
+                continue
+            old_val = row.get(parent_fk)
+            if old_val is None or old_val == "":
+                continue
+            new_val = remap.get(str(old_val))
+            if new_val is not None and str(new_val) != str(old_val):
+                row[parent_fk] = new_val
+
+    async def _insert_row_returning_pk(
+        self,
+        db: AsyncSession,
+        *,
+        table: str,
+        data: Dict[str, Any],
+        schema: Optional[str],
+        database: Optional[str],
+        pk_field: str,
+        need_db_generated_pk: bool,
+        known_pk: Any = None,
+    ) -> Any:
+        """插入一行；必要时按方言取回生成的主键。"""
+        exec_db = self._table_exec_database(database)
+        db_type = (self.db_type or "").lower()
+
+        if need_db_generated_pk and db_type in ("postgresql", "postgres", "sqlserver", "mssql"):
+            sql, params = self.sql_builder.build_insert(
+                table=table,
+                data=data,
+                schema=schema,
+                database=database,
+                return_id=True,
+                pk_field=pk_field,
+            )
+            rows = await self._execute_query(db, sql, params, database=exec_db)
+            if not rows:
+                raise FormDataValidationError(f"插入 {table} 后未能取回主键 {pk_field}")
+            row = rows[0]
+            for key, val in row.items():
+                if str(key).lower() == pk_field.lower():
+                    return val
+            return next(iter(row.values()))
+
+        sql, params = self.sql_builder.build_insert(
+            table=table,
+            data=data,
+            schema=schema,
+            database=database,
+            return_id=False,
+            pk_field=pk_field,
+        )
+        await self._execute_command(db, sql, params, database=exec_db)
+
+        if not need_db_generated_pk:
+            return known_pk
+
+        if db_type in ("mysql", "mariadb"):
+            id_rows = await self._execute_query(
+                db, "SELECT LAST_INSERT_ID() AS generated_pk", {}, database=exec_db
+            )
+            if not id_rows or id_rows[0].get("generated_pk") is None:
+                raise FormDataValidationError(f"插入 {table} 后未能取回自增主键")
+            return id_rows[0]["generated_pk"]
+
+        raise FormDataValidationError(
+            f"当前数据库类型 {self.db_type} 无法取回 db_default 主键"
+        )
+
+    async def _ensure_writable_source(self) -> None:
+        """主表绑定视图时禁止写入：视图只用于展示。
+
+        视图在多数数据库里不可自动更新（含 join/聚合时），平台不做 INSTEAD OF
+        触发器层面的适配，直接按只读处理并给出明确提示。
+        """
+        from core.database_manager.object_type import (
+            OBJECT_TYPE_VIEW,
+            resolve_object_type,
+        )
+
+        object_type = await resolve_object_type(
+            self.form_meta.db_config,
+            self.form_meta.main_table,
+            self.form_meta.main_table_schema or None,
+            self.form_meta.main_table_database or None,
+        )
+        if object_type == OBJECT_TYPE_VIEW:
+            raise ViewSourceReadOnlyError(self.form_meta.main_table)
+
     async def create(self, db: AsyncSession, data: Dict[str, Any]) -> Dict[str, Any]:
         """新增数据（含子表，事务）"""
+        await self._ensure_writable_source()
         main_data = data.get("main") or {}
         sub_tables_data = data.get("sub_tables") or {}
         field_perms = await self._get_merged_field_permissions(db)
+        pk_field = self.main_pk_field
+        pk_strategy = self.main_pk_strategy
 
-        # 过滤主表字段
         allowed_main_fields = self._get_allowed_fields("main")
+        if pk_strategy == PK_STRATEGY_FORM_FIELD:
+            allowed_main_fields = set(allowed_main_fields)
+            allowed_main_fields.add(pk_field)
         filtered_main = self._filter_writable_fields(main_data, allowed_main_fields, field_perms)
-        
-        # 转换数据类型
+
         filtered_main = self._convert_data_types(filtered_main)
 
-        # 移除 id 字段，生成新的 UUID
-        filtered_main.pop("id", None)
-        generated_id = str(uuid.uuid4())
-        filtered_main["id"] = generated_id
-        
-        # 填充系统字段（创建时间、创建人、部门等）
-        filtered_main = self._fill_system_fields_for_create(filtered_main)
+        filtered_main, main_pk, need_db_pk = self._apply_pk_for_create(
+            filtered_main,
+            pk_field=pk_field,
+            strategy=pk_strategy,
+            source_row=main_data,
+        )
 
-        # 填充非虚拟关联字段的值（从源字段反查关联表写入数据库列）
+        filtered_main = self._fill_system_fields_for_create(filtered_main)
         filtered_main = await self._fill_linked_field_values(db, filtered_main, table_type="main")
 
         if not filtered_main:
             raise FormDataValidationError("主表数据不能为空")
 
-        # 唯一性校验（新增时不需要排除ID）
         await self._validate_unique_fields(db, filtered_main)
 
-        # 1. 插入主表
         table = self.form_meta.main_table
         schema = await self._resolve_schema(db, self.form_meta.main_table_schema) or None
         database = self.form_meta.main_table_database or None
 
-        sql, params = self.sql_builder.build_insert(
-            table=table,
-            data=filtered_main,
-            schema=schema,
-            database=database,
-            return_id=False
-        )
-
-        main_pk = generated_id
-
         async with self._business_transaction(database=self._table_exec_database(database)):
-            await self._execute_command(
-                db, sql, params, database=self._table_exec_database(database)
+            main_pk = await self._insert_row_returning_pk(
+                db,
+                table=table,
+                data=filtered_main,
+                schema=schema,
+                database=database,
+                pk_field=pk_field,
+                need_db_generated_pk=need_db_pk,
+                known_pk=main_pk,
             )
 
-            for sub_table in self.sub_tables:
+            # 先插入普通子表，再插入嵌套孙表，便于父行主键重映射
+            ordered_sub_tables = sorted(
+                self.sub_tables,
+                key=lambda st: 1 if self._uses_nested_parent_fk_as_main_fk(st) else 0,
+            )
+            # { parent_table: { client_pk_str: server_pk } }
+            sub_pk_remap: Dict[str, Dict[str, Any]] = {}
+
+            for sub_table in ordered_sub_tables:
                 sub_data_list = sub_tables_data.get(sub_table.table_name, [])
                 if not sub_data_list:
                     continue
 
                 allowed_sub_fields = self._get_allowed_fields("sub", sub_table.table_name)
+                sub_pk_field = self._get_sub_pk_field(sub_table.table_name)
+                sub_pk_strategy = self._get_sub_pk_strategy(sub_table.table_name)
+                if sub_pk_strategy == PK_STRATEGY_FORM_FIELD:
+                    allowed_sub_fields = set(allowed_sub_fields)
+                    allowed_sub_fields.add(sub_pk_field)
 
+                nested_parent_fks = self._collect_nested_parent_fk_fields(
+                    sub_table.table_name
+                )
                 for sub_item in sub_data_list:
+                    # 嵌套孙表：若父行主键在入库时发生变更，先重写 parentFk
+                    self._remap_nested_parent_fks_in_row(
+                        sub_table.table_name, sub_item, sub_pk_remap
+                    )
                     filtered_sub = self._filter_writable_fields(
                         sub_item,
                         allowed_sub_fields,
                         field_perms,
-                        always_allow={sub_table.foreign_key},
+                        always_allow={
+                            sub_table.foreign_key,
+                            sub_pk_field,
+                            *nested_parent_fks,
+                        },
                     )
                     filtered_sub = self._convert_data_types(filtered_sub)
-                    filtered_sub.pop("id", None)
-                    filtered_sub["id"] = str(uuid.uuid4())
-                    filtered_sub[sub_table.foreign_key] = main_pk
+                    client_pk = sub_item.get(sub_pk_field)
+                    if client_pk is None or (
+                        isinstance(client_pk, str) and not client_pk.strip()
+                    ):
+                        client_pk = filtered_sub.get(sub_pk_field)
+                    filtered_sub, known_pk, sub_need_db_pk = self._apply_pk_for_create(
+                        filtered_sub,
+                        pk_field=sub_pk_field,
+                        strategy=sub_pk_strategy,
+                        source_row=sub_item,
+                    )
+                    self._apply_sub_row_main_link(
+                        filtered_sub, sub_table, main_pk, source_row=sub_item
+                    )
+                    # 重映射后再应用一次（main_link 可能读的是 source_row）
+                    self._remap_nested_parent_fks_in_row(
+                        sub_table.table_name, filtered_sub, sub_pk_remap
+                    )
                     filtered_sub = self._fill_system_fields_for_create(filtered_sub)
                     filtered_sub = await self._fill_linked_field_values(
                         db, filtered_sub, table_type="sub"
                     )
 
                     if filtered_sub:
-                        sub_sql, sub_params = self.sql_builder.build_insert(
+                        sub_schema = await self._resolve_sub_table_schema(db, sub_table)
+                        inserted_pk = await self._insert_row_returning_pk(
+                            db,
                             table=sub_table.table_name,
                             data=filtered_sub,
-                            schema=sub_table.table_schema or None,
+                            schema=sub_schema,
                             database=sub_table.table_database or None,
-                            return_id=False,
+                            pk_field=sub_pk_field,
+                            need_db_generated_pk=sub_need_db_pk,
+                            known_pk=known_pk or filtered_sub.get(sub_pk_field),
                         )
-                        sub_db = sub_table.table_database or None
-                        await self._execute_command(
-                            db,
-                            sub_sql,
-                            sub_params,
-                            database=self._table_exec_database(sub_db),
-                        )
-
-        await db.commit()
+                        final_pk = inserted_pk if inserted_pk is not None else known_pk
+                        if (
+                            client_pk is not None
+                            and str(client_pk).strip()
+                            and final_pk is not None
+                            and str(client_pk) != str(final_pk)
+                        ):
+                            sub_pk_remap.setdefault(sub_table.table_name, {})[
+                                str(client_pk)
+                            ] = final_pk
 
         logger.info(f"表单数据创建成功: form={self._form_code}, pk={main_pk}")
 
@@ -3812,6 +4785,7 @@ class FormDataService:
 
     async def update(self, db: AsyncSession, pk: Any, data: Dict[str, Any]) -> Dict[str, Any]:
         """更新数据（含子表，事务）"""
+        await self._ensure_writable_source()
         main_data = data.get("main") or {}
         sub_tables_data = data.get("sub_tables") or {}
         field_perms = await self._get_merged_field_permissions(db)
@@ -3828,7 +4802,9 @@ class FormDataService:
                     main_data, allowed_main_fields, field_perms
                 )
                 filtered_main = self._convert_data_types(filtered_main)
-                filtered_main.pop("id", None)
+                filtered_main.pop(self.main_pk_field, None)
+                if self.main_pk_field != DEFAULT_PK_FIELD:
+                    filtered_main.pop(DEFAULT_PK_FIELD, None)
                 filtered_main = self._fill_system_fields_for_update(filtered_main)
                 filtered_main = await self._fill_linked_field_values(
                     db, filtered_main, table_type="main"
@@ -3844,7 +4820,7 @@ class FormDataService:
                     sql, params = self.sql_builder.build_update(
                         table=table,
                         data=filtered_main,
-                        pk_field="id",
+                        pk_field=self.main_pk_field,
                         pk_value=pk,
                         schema=schema,
                         database=database,
@@ -3864,8 +4840,6 @@ class FormDataService:
                     db, sub_table, pk, new_sub_data, field_perms
                 )
 
-        await db.commit()
-
         logger.info(f"表单数据更新成功: form={self._form_code}, pk={pk}")
 
         return await self.get(db, pk)
@@ -3880,41 +4854,49 @@ class FormDataService:
     ):
         """处理子表更新（差异对比：新增/更新/删除）"""
         table_name = sub_table.table_name
-        schema = sub_table.table_schema or None
+        schema = await self._resolve_sub_table_schema(db, sub_table)
         database = sub_table.table_database or None
         foreign_key = sub_table.foreign_key
+        sub_pk_field = self._get_sub_pk_field(table_name)
+        sub_pk_strategy = self._get_sub_pk_strategy(table_name)
 
-        # 获取现有数据
         existing = await self._query_sub_table_data(db, sub_table, main_pk)
-        existing_map = {item["id"]: item for item in existing if "id" in item}
+        existing_map = {
+            item[sub_pk_field]: item
+            for item in existing
+            if item.get(sub_pk_field) is not None
+        }
 
         allowed_fields = self._get_allowed_fields("sub", table_name)
         field_perms = field_perms or {}
-        writable_allow = {foreign_key}
+        if sub_pk_strategy == PK_STRATEGY_FORM_FIELD:
+            allowed_fields = set(allowed_fields)
+            allowed_fields.add(sub_pk_field)
+        nested_parent_fks = self._collect_nested_parent_fk_fields(table_name)
+        # 新增：主表 FK + 主键 + 嵌套父行外键始终可写
+        insert_always_allow = {foreign_key, sub_pk_field, *nested_parent_fks}
+        # 更新：不把主表 FK 放入 always_allow（避免改变原有更新白名单语义），
+        # 仅放行嵌套业务外键（可能不在 children 中）
+        update_always_allow = set(nested_parent_fks)
 
-        # 分类处理
         new_ids = set()
         to_insert = []
         to_update = []
 
         for item in new_data:
-            item_id = item.get("id")
+            item_id = item.get(sub_pk_field)
             if item_id and item_id in existing_map:
                 new_ids.add(item_id)
                 to_update.append(item)
-            elif not item_id:
-                to_insert.append(item)
             else:
                 to_insert.append(item)
 
-        # 找出需要删除的
         to_delete = [eid for eid in existing_map.keys() if eid not in new_ids]
 
-        # 执行删除
         for del_id in to_delete:
             sql, params = self.sql_builder.build_delete(
                 table=table_name,
-                pk_field="id",
+                pk_field=sub_pk_field,
                 pk_value=del_id,
                 schema=schema,
                 database=database
@@ -3923,23 +4905,26 @@ class FormDataService:
                 db, sql, params, database=self._table_exec_database(database)
             )
 
-        # 执行更新
         for item in to_update:
-            filtered = self._filter_writable_fields(item, allowed_fields, field_perms)
+            filtered = self._filter_writable_fields(
+                item,
+                allowed_fields,
+                field_perms,
+                always_allow=update_always_allow or None,
+            )
             filtered = self._convert_data_types(filtered)
-            item_id = filtered.pop("id", None)
-            
-            # 填充子表系统字段（更新）
-            filtered = self._fill_system_fields_for_update(filtered)
+            item_id = filtered.pop(sub_pk_field, None)
+            if sub_pk_field != DEFAULT_PK_FIELD:
+                filtered.pop(DEFAULT_PK_FIELD, None)
 
-            # 填充子表非虚拟关联字段的值
+            filtered = self._fill_system_fields_for_update(filtered)
             filtered = await self._fill_linked_field_values(db, filtered, table_type="sub")
-            
-            if filtered and item_id:
+
+            if filtered and item_id is not None:
                 sql, params = self.sql_builder.build_update(
                     table=table_name,
                     data=filtered,
-                    pk_field="id",
+                    pk_field=sub_pk_field,
                     pk_value=item_id,
                     schema=schema,
                     database=database
@@ -3948,53 +4933,104 @@ class FormDataService:
                     db, sql, params, database=self._table_exec_database(database)
                 )
 
-        # 执行新增
         for item in to_insert:
             filtered = self._filter_writable_fields(
-                item, allowed_fields, field_perms, always_allow=writable_allow
+                item, allowed_fields, field_perms, always_allow=insert_always_allow
             )
             filtered = self._convert_data_types(filtered)
-            if "id" in filtered:
-                del filtered["id"]
-            filtered["id"] = str(uuid.uuid4())
-            if foreign_key in filtered:
-                del filtered[foreign_key]
-            filtered[foreign_key] = main_pk
-            
-            # 填充子表系统字段（新增）
-            filtered = self._fill_system_fields_for_create(filtered)
+            filtered, known_pk, need_db_pk = self._apply_pk_for_create(
+                filtered,
+                pk_field=sub_pk_field,
+                strategy=sub_pk_strategy,
+                source_row=item,
+            )
+            if self._uses_nested_parent_fk_as_main_fk(sub_table):
+                # 保留前端回写的父行主键；勿用主表 PK 覆盖
+                self._apply_sub_row_main_link(
+                    filtered, sub_table, main_pk, source_row=item
+                )
+            else:
+                if foreign_key in filtered:
+                    del filtered[foreign_key]
+                filtered[foreign_key] = main_pk
 
-            # 填充子表非虚拟关联字段的值
+            filtered = self._fill_system_fields_for_create(filtered)
             filtered = await self._fill_linked_field_values(db, filtered, table_type="sub")
 
-            if filtered and len(filtered) > 2:
-                sql, params = self.sql_builder.build_insert(
+            if filtered and len(filtered) > 1:
+                await self._insert_row_returning_pk(
+                    db,
                     table=table_name,
                     data=filtered,
                     schema=schema,
                     database=database,
-                    return_id=False
-                )
-                await self._execute_command(
-                    db, sql, params, database=self._table_exec_database(database)
+                    pk_field=sub_pk_field,
+                    need_db_generated_pk=need_db_pk,
+                    known_pk=known_pk,
                 )
 
     async def delete(self, db: AsyncSession, pk: Any) -> bool:
         """删除数据（含子表，事务）"""
-        # 验证数据存在（不存在时 get 会抛出 RecordNotFoundException）
+        await self._ensure_writable_source()
         await self.get(db, pk)
 
         main_database = self.form_meta.main_table_database or None
         async with self._business_transaction(
             database=self._table_exec_database(main_database)
         ):
-            for sub_table in self.sub_tables:
-                sub_db = sub_table.table_database or None
-                sql, params = self.sql_builder.build_delete_by_foreign_key(
+            await self._delete_all_sub_tables_for_main(db, pk)
+
+            table = self.form_meta.main_table
+            schema = await self._resolve_schema(db, self.form_meta.main_table_schema) or None
+            database = self.form_meta.main_table_database or None
+            sql, params = self.sql_builder.build_delete(
+                table=table,
+                pk_field=self.main_pk_field,
+                pk_value=pk,
+                schema=schema,
+                database=database,
+            )
+            affected = await self._execute_command(
+                db, sql, params, database=self._table_exec_database(database)
+            )
+
+        logger.info(f"表单数据删除成功: form={self._form_code}, pk={pk}")
+
+        return affected > 0
+
+    async def _delete_all_sub_tables_for_main(self, db: AsyncSession, main_pk: Any) -> None:
+        """删除主表关联的全部子表/孙表行（嵌套孙表按父行主键删除）。"""
+        # 先删嵌套孙表，再删普通子表，避免父行先删导致无法定位
+        nested: List[FormSubTable] = []
+        normal: List[FormSubTable] = []
+        for sub_table in self.sub_tables:
+            if self._uses_nested_parent_fk_as_main_fk(sub_table):
+                nested.append(sub_table)
+            else:
+                normal.append(sub_table)
+
+        loaded_subs: Dict[str, List[Dict[str, Any]]] = {}
+        for sub_table in normal:
+            loaded_subs[sub_table.table_name] = await self._query_sub_table_data(
+                db, sub_table, main_pk
+            )
+
+        for sub_table in nested:
+            rows = await self._query_sub_table_data(
+                db, sub_table, main_pk, loaded_subs=loaded_subs
+            )
+            sub_pk_field = self._get_sub_pk_field(sub_table.table_name)
+            sub_schema = await self._resolve_sub_table_schema(db, sub_table)
+            sub_db = sub_table.table_database or None
+            for row in rows:
+                rid = row.get(sub_pk_field)
+                if rid is None:
+                    continue
+                sql, params = self.sql_builder.build_delete(
                     table=sub_table.table_name,
-                    fk_field=sub_table.foreign_key,
-                    fk_value=pk,
-                    schema=sub_table.table_schema or None,
+                    pk_field=sub_pk_field,
+                    pk_value=rid,
+                    schema=sub_schema,
                     database=sub_db,
                 )
                 await self._execute_command(
@@ -4004,81 +5040,120 @@ class FormDataService:
                     database=self._table_exec_database(sub_db),
                 )
 
-            table = self.form_meta.main_table
-            schema = await self._resolve_schema(db, self.form_meta.main_table_schema) or None
-            database = self.form_meta.main_table_database or None
-            sql, params = self.sql_builder.build_delete(
-                table=table,
-                pk_field="id",
-                pk_value=pk,
-                schema=schema,
-                database=database,
+        for sub_table in normal:
+            sub_db = sub_table.table_database or None
+            sub_schema = await self._resolve_sub_table_schema(db, sub_table)
+            sql, params = self.sql_builder.build_delete_by_foreign_key(
+                table=sub_table.table_name,
+                fk_field=sub_table.foreign_key,
+                fk_value=main_pk,
+                schema=sub_schema,
+                database=sub_db,
             )
-            affected = await self._execute_command(
-                db, sql, params, database=self._table_exec_database(database)
+            await self._execute_command(
+                db,
+                sql,
+                params,
+                database=self._table_exec_database(sub_db),
             )
-
-        await db.commit()
-
-        logger.info(f"表单数据删除成功: form={self._form_code}, pk={pk}")
-
-        return affected > 0
 
     async def batch_delete(self, db: AsyncSession, pks: List[Any]) -> int:
         """
         批量删除（优化版：使用 IN 子句批量删除，单次事务提交）
-        
+
         Args:
             db: 数据库会话
             pks: 主键列表
-        
+
         Returns:
             成功删除的数量
         """
         if not pks:
             return 0
 
-        async with self._business_transaction():
+        await self._ensure_writable_source()
+
+        main_database = self.form_meta.main_table_database or None
+        async with self._business_transaction(
+            database=self._table_exec_database(main_database)
+        ):
             affected = await self._batch_delete_in_transaction(db, pks)
 
-        await db.commit()
         logger.info(f"批量删除成功: form={self._form_code}, count={affected}")
         return affected
 
     async def _batch_delete_in_transaction(self, db: AsyncSession, pks: List[Any]) -> int:
+        nested: List[FormSubTable] = []
+        normal: List[FormSubTable] = []
         for sub_table in self.sub_tables:
-            schema = await self._resolve_schema(db, sub_table.table_schema) if sub_table.table_schema else None
+            if self._uses_nested_parent_fk_as_main_fk(sub_table):
+                nested.append(sub_table)
+            else:
+                normal.append(sub_table)
+
+        # 嵌套孙表：按各主表下的父行/历史主表 PK 定位后逐主表删除
+        if nested:
+            for main_pk in pks:
+                loaded_subs: Dict[str, List[Dict[str, Any]]] = {}
+                for parent_st in normal:
+                    loaded_subs[parent_st.table_name] = await self._query_sub_table_data(
+                        db, parent_st, main_pk
+                    )
+                for sub_table in nested:
+                    rows = await self._query_sub_table_data(
+                        db, sub_table, main_pk, loaded_subs=loaded_subs
+                    )
+                    sub_pk_field = self._get_sub_pk_field(sub_table.table_name)
+                    schema = await self._resolve_sub_table_schema(db, sub_table)
+                    database = sub_table.table_database or None
+                    for row in rows:
+                        rid = row.get(sub_pk_field)
+                        if rid is None:
+                            continue
+                        sql, params = self.sql_builder.build_delete(
+                            table=sub_table.table_name,
+                            pk_field=sub_pk_field,
+                            pk_value=rid,
+                            schema=schema,
+                            database=database,
+                        )
+                        await self._execute_command(
+                            db,
+                            sql,
+                            params,
+                            database=self._table_exec_database(database),
+                        )
+
+        for sub_table in normal:
+            schema = await self._resolve_sub_table_schema(db, sub_table)
             database = sub_table.table_database or None
-            
-            # 构建批量删除 SQL: DELETE FROM table WHERE fk_field IN (:pk0, :pk1, ...)
+
             full_table = self.sql_builder.build_table_name(sub_table.table_name, schema, database)
             fk_field = self.sql_builder.quote_identifier(sub_table.foreign_key)
-            
+
             placeholders = ", ".join(f":pk{i}" for i in range(len(pks)))
             sql = f"DELETE FROM {full_table} WHERE {fk_field} IN ({placeholders})"
             params = {f"pk{i}": pk for i, pk in enumerate(pks)}
-            
+
             await self._execute_command(
                 db, sql, params, database=self._table_exec_database(database)
             )
-        
-        # 2. 批量删除主表数据（使用 IN 子句）
+
         table = self.form_meta.main_table
         schema = await self._resolve_schema(db, self.form_meta.main_table_schema) or None
         database = self.form_meta.main_table_database or None
-        
+
         full_table = self.sql_builder.build_table_name(table, schema, database)
-        id_field = self.sql_builder.quote_identifier("id")
-        
+        id_field = self.sql_builder.quote_identifier(self.main_pk_field)
+
         placeholders = ", ".join(f":pk{i}" for i in range(len(pks)))
         sql = f"DELETE FROM {full_table} WHERE {id_field} IN ({placeholders})"
         params = {f"pk{i}": pk for i, pk in enumerate(pks)}
-        
+
         return await self._execute_command(
             db, sql, params, database=self._table_exec_database(database)
         )
 
-    # ============ 工具方法 ============
 
     def _serialize_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
         """序列化行数据（处理特殊类型）"""
@@ -4102,78 +5177,11 @@ class FormDataService:
 
     # ============ 导入导出 ============
 
-    # ==================== 图片字段导出辅助（§071） ====================
-
-    # 以「文件 ID」存图的组件类型（与前端 FormDataList / list-design / PreviewItem 同一份名单口径）
-    IMAGE_COMPONENT_TYPES = ('image-compress-upload', 'image-selector', 'signature-pad')
-    # 图片总量到顶后，单元格里写的占位文字
-    IMAGE_OVER_LIMIT_TEXT = '（图片超出导出上限，未导出）'
-    # 文件记录查不到 / 读不出字节时，单元格里写的占位文字
-    IMAGE_MISSING_TEXT = '（图片文件不存在，未导出）'
-    # 导出图片时每批查询的行数：切卷粒度 = 一批，批次小一点让卷大小更贴近阈值
-    IMAGE_EXPORT_BATCH_SIZE = 200
-    # 图片文件夹名取的列：该行记录的**主键 UUID**（所有表单同一套规则，不依赖业务字段，
-    # 所以任何表单、子表都自动适用）。例：'图片/3FRbbQk24SkAAObOJWNig/点口照片'
-    # 可读性没有，但单元格里是**超链接**，点一下直接打开那个文件夹（§073 v2）。
-    IMAGE_ROW_DIR_FIELD = 'id'
-
-    @staticmethod
-    def _parse_file_ids(value: Any) -> List[str]:
-        """
-        宽容解析「以文件 ID 存值」的多值字段。
-
-        平台上同一列的库内形态是**混的**（实测 weld_record_item.tack_photo 两种都有）：
-          - 裸单值：      '6W_uacw_lf2iZJ80YAcdX'
-          - JSON 数组串： '["FBUkmk3wu2mQOS8L5PAN_", "07GhnuKlBM2H5c1RitUAj"]'
-          - 真实数组：    ['a', 'b']（序列化层已解析）
-          - 空：          None / '' / '[]'
-        前端同口径实现见 `components/zq-form/shared/parseListLikeValue.ts`。
-        """
-        if value is None:
-            return []
-        if isinstance(value, (list, tuple, set)):
-            raw_items = list(value)
-        else:
-            text = str(value).strip()
-            if not text or text in ('[]', '{}', 'null', 'None'):
-                return []
-            # 去掉可能的 JSON 数组外壳后按逗号切；刻意不做 json.loads，
-            # 避免半截 / 非法 JSON 直接抛错（导出不该被一条脏数据打断）
-            if text.startswith('[') and text.endswith(']'):
-                text = text[1:-1]
-            raw_items = text.split(',')
-        ids: List[str] = []
-        for raw in raw_items:
-            item = str(raw).strip().strip('"').strip("'").strip()
-            if item and item not in ids:
-                ids.append(item)
-        return ids
-
-    @staticmethod
-    def _sanitize_path_part(name: Any, fallback: str = '未命名') -> str:
-        """文件夹/文件名里不能出现的字符换成下划线（Windows 解压友好）。"""
-        text = str(name or '').strip() or fallback
-        for ch in '\\/:*?"<>|':
-            text = text.replace(ch, '_')
-        return text.strip().strip('.') or fallback
-
-    @classmethod
-    def _row_dir_name(cls, row: Dict[str, Any], fallback_no: int) -> str:
-        """
-        图片文件夹名 = 该行记录的**主键 UUID**（`id` 列）。
-
-        不读任何业务字段 —— 所以任何表单、子表都是同一套规则，换表单不用重新配。
-        取不到 `id` 时回落到**卷内行号**（正常不会发生，纯粹是兜底）。
-        """
-        value = row.get(cls.IMAGE_ROW_DIR_FIELD)
-        text = str(value).strip() if value not in (None, '') else ''
-        return cls._sanitize_path_part(text, fallback=str(fallback_no))
-
     @staticmethod
     def _flatten_list_like(value: Any) -> Any:
         """
-        【§074】多值字段在库里存的是 **JSON 数组字符串**（例：焊工号 `["SFPW60855"]`，
-        这是平台对多选下拉的统一存法），原样写进 Excel 会把方括号和引号一起带进去。
+        【§074】多值字段在库里存的是 **JSON 数组字符串**（例：焊工号 `["SFPW60855"]`），
+        原样写进 Excel 会把方括号和引号一起带进去。
 
         归一规则：
         - 真数组/元组 → 用**英文逗号**连接（空数组 → 空串）
@@ -4196,8 +5204,53 @@ class FormDataService:
             return value
         return value
 
+    # ==================== 图片字段导出辅助（§071/§073） ====================
+
+    # 以「文件 ID」存图的组件类型（与前端 FormDataList / list-design / PreviewItem 同一份名单口径）
+    IMAGE_COMPONENT_TYPES = ('image-compress-upload', 'image-selector', 'signature-pad')
+    IMAGE_OVER_LIMIT_TEXT = '（图片超出导出上限，未导出）'
+    IMAGE_MISSING_TEXT = '（图片文件不存在，未导出）'
+    IMAGE_EXPORT_BATCH_SIZE = 200
+    IMAGE_ROW_DIR_FIELD = 'id'
+
+    @staticmethod
+    def _parse_file_ids(value: Any) -> List[str]:
+        """宽容解析「以文件 ID 存值」的多值字段（裸单值 / JSON 数组串 / 真数组 / 空都吃）。"""
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple, set)):
+            raw_items = list(value)
+        else:
+            text = str(value).strip()
+            if not text or text in ('[]', '{}', 'null', 'None'):
+                return []
+            if text.startswith('[') and text.endswith(']'):
+                text = text[1:-1]
+            raw_items = text.split(',')
+        ids: List[str] = []
+        for raw in raw_items:
+            item = str(raw).strip().strip('"').strip("'").strip()
+            if item and item not in ids:
+                ids.append(item)
+        return ids
+
+    @staticmethod
+    def _sanitize_path_part(name: Any, fallback: str = '未命名') -> str:
+        """文件夹/文件名里不能出现的字符换成下划线（Windows 解压友好）。"""
+        text = str(name or '').strip() or fallback
+        for ch in '\\/:*?"<>|':
+            text = text.replace(ch, '_')
+        return text.strip().strip('.') or fallback
+
+    @classmethod
+    def _row_dir_name(cls, row: Dict[str, Any], fallback_no: int) -> str:
+        """图片文件夹名 = 该行记录的主键 UUID（`id` 列）；取不到时回落到卷内行号。"""
+        value = row.get(cls.IMAGE_ROW_DIR_FIELD)
+        text = str(value).strip() if value not in (None, '') else ''
+        return cls._sanitize_path_part(text, fallback=str(fallback_no))
+
     def _is_image_column(self, col: Dict[str, Any]) -> bool:
-        """列表列配置是否图片列（列表设计器写的是 originalComponent，见 §066/§068）。"""
+        """列表列配置是否图片列（列表设计器写的是 originalComponent）。"""
         comp = col.get('originalComponent') or col.get('componentType') or col.get('component') or ''
         return str(comp) in self.IMAGE_COMPONENT_TYPES
 
@@ -4228,10 +5281,7 @@ class FormDataService:
     async def _load_sub_field_type_map(
             self, db: AsyncSession, table_name: str
     ) -> Dict[str, Dict[str, str]]:
-        """
-        子表字段的类型/标签：看子表**自身**是否也注册成了表单（如 weld_record_item），
-        是则用它的 form_config（最可靠）。识别不出来就返回空 —— 空即「不动子表图片列」。
-        """
+        """子表字段的类型/标签：看子表自身是否也注册成了表单（如 weld_record_item）。"""
         if not table_name:
             return {}
         cached = self._sub_field_map_cache.get(table_name)
@@ -4322,50 +5372,35 @@ class FormDataService:
             search: str = None,
             search_fields: List[str] = None,
             on_progress: Any = None,
+            export_as_zip: bool = False,
             include_images: bool = False,
             images_per_volume: int = 500,
             bytes_per_volume: int = 300 * 1024 * 1024,
             max_images: int = 20000,
             max_total_bytes: int = 3 * 1024 * 1024 * 1024,
-            on_volume: Optional[Callable[[int, BytesIO], Any]] = None
+            on_volume: Optional[Callable[[int, BytesIO], Any]] = None,
     ) -> Optional[BytesIO]:
         """
-        流式导出数据到 Excel（分批查询，避免内存溢出）
-        
-        Args:
-            db: 数据库会话
-            selected_fields: 选中的字段列表
-            include_sub_tables: 是否导出子表
-            batch_size: 每批查询的数据量
-            data_scope: 数据权限过滤配置
-            filters: 过滤条件（与列表查询一致）
-            sort_list: 排序列表
-            search: 搜索关键词
-            search_fields: 搜索字段列表
-            on_progress: 进度回调函数 async fn(processed, total)，可选
-        
-        Returns:
-            不导图片（include_images=False）→ Excel 文件的 BytesIO（原行为不变）；
-            导图片（include_images=True）→ 返回 None，各卷 zip 通过 `on_volume(卷号, BytesIO)`
-            回调**逐卷交付**（不把多卷攒在内存里）。卷内 = 一份 Excel + 该卷行的图片文件夹，自洽可单独打开。
+        流式导出数据到 Excel（分批查询，避免内存溢出）。
 
-        Args（图片相关，§071）:
-            include_images: 是否导出图片文件。False = 图片列整列不出现在 Excel 里；
-                True = 图片单元格写「图片文件夹相对路径」，图片打进 zip
-            images_per_volume / bytes_per_volume: 单卷上限（张数 / 字节），先到先切卷
-            max_images / max_total_bytes: 整次导出上限，到顶后剩余图片格写占位文字
-            on_volume: 必需（include_images=True 时），async fn(卷号, BytesIO)
+        export_as_zip=True 时：主表附件列改为 ZIP 内文件名，并打包为与导入一致的 ZIP。
+
+        include_images=True（§071/§073）：图片列写「图片文件夹相对路径」超链接，图片打进
+        分卷 zip，通过 on_volume(卷号, BytesIO) 逐卷交付（返回 None）。
+        必须提供 on_volume；与 export_as_zip 不能同时使用。
         """
-        # 导图必须逐卷交付（否则多卷数据会全攒在内存里），没给回调就是调用方写错了
         if include_images and on_volume is None:
             raise ValueError("include_images=True 时必须提供 on_volume 回调（逐卷交付 zip）")
+        if include_images and export_as_zip:
+            raise ValueError("include_images 与 export_as_zip 不能同时使用")
 
         wb = Workbook()
         ws = wb.active
+        ws.title = "主表数据"
 
-        # 从列表配置中获取列定义
+        # 从列表配置中获取列定义（展平分组列）
         list_config = self._list_config
-        columns = list_config.get("columns", [])
+        columns = flatten_list_columns(list_config.get("columns", []))
 
         # 如果指定了选择的字段，只导出这些字段
         if selected_fields and columns:
@@ -4376,9 +5411,7 @@ class FormDataService:
                 if field not in existing_fields:
                     columns.append({"field": field, "label": field.upper()})
 
-        # 【§071】图片列处理：
-        #   不导图片 → 图片列整列去掉（表头、单元格都不出现；顺带消掉了以前落进来的那串原始文件 ID）；
-        #   导图片   → 保留图片列，单元格改写「图片文件夹相对路径」，图片本身打进 zip
+        # 【§071】图片列：不导图片 → 整列去掉；导图片 → 保留，格子改写文件夹相对路径
         if columns:
             if not include_images:
                 columns = [col for col in columns if not self._is_image_column(col)]
@@ -4386,11 +5419,7 @@ class FormDataService:
                 col.get("field") for col in columns if self._is_image_column(col)
             }
         else:
-            image_column_fields: Set[str] = set()
-
-        # 导图时把批次调小：切卷粒度 = 一批，批次小才能让卷大小贴近阈值（见 §071 说明）
-        if include_images:
-            batch_size = min(batch_size, self.IMAGE_EXPORT_BATCH_SIZE)
+            image_column_fields = set()
 
         if columns:
             headers = [col.get("field") for col in columns]
@@ -4411,10 +5440,120 @@ class FormDataService:
             display_fields = {}
 
         # 从 relation_fields 补充缺少 displayField 的关联字段映射
-        relation_fields = self._get_relation_fields()
+        relation_fields = self._resolve_relation_fields()
         for field_name, config in relation_fields.items():
             if field_name not in display_fields and config.get("display_field"):
                 display_fields[field_name] = config["display_field"]
+
+        if include_images:
+            # 切卷粒度 = 一批，批次小一点让卷大小更贴近阈值
+            batch_size = min(batch_size, self.IMAGE_EXPORT_BATCH_SIZE)
+
+        # ZIP 导出：仅主表附件字段替换为文件名（成功读到内容的才写入）
+        attachment_field_names: set = set()
+        attachment_namer = UniqueAttachmentNamer()
+        file_name_cache: Dict[str, str] = {}
+        attachment_content: Dict[str, bytes] = {}  # zip_basename -> bytes
+        missing_file_ids: set = set()
+        if export_as_zip:
+            all_attach = collect_attachment_fields(self._form_config)
+            attachment_field_names = {f for f in headers if f in all_attach}
+
+        async def _ensure_file_metas(file_ids: List[str]) -> None:
+            missing = [
+                fid for fid in file_ids
+                if fid and fid not in file_name_cache and fid not in missing_file_ids
+            ]
+            if not missing:
+                return
+            # 去重；分批 IN，避免超大参数列表
+            missing = list(dict.fromkeys(missing))
+            from core.file_manager.model import FileManager
+            from sqlalchemy import select as sa_select
+
+            chunk_size = 500
+            found: set = set()
+            for i in range(0, len(missing), chunk_size):
+                chunk = missing[i : i + chunk_size]
+                result = await db.execute(
+                    sa_select(FileManager.id, FileManager.name).where(
+                        FileManager.id.in_(chunk),
+                        FileManager.type == "file",
+                        FileManager.is_deleted == False,  # noqa: E712
+                    )
+                )
+                for row in result.all():
+                    fid = str(row[0])
+                    file_name_cache[fid] = row[1] or fid
+                    found.add(fid)
+            for fid in missing:
+                if fid not in found:
+                    missing_file_ids.add(fid)
+
+        async def _ensure_file_contents(file_ids: List[str]) -> None:
+            from core.file_manager.service import FileManagerService
+            from online_dev.form_data_manager.zip_export import (
+                MAX_EXPORT_ATTACHMENT_BYTES,
+                MAX_EXPORT_ATTACHMENTS,
+                MAX_EXPORT_ATTACHMENTS_TOTAL_BYTES,
+            )
+
+            # 去重保序，避免同批重复下载
+            seen: set = set()
+            unique_ids: List[str] = []
+            for fid in file_ids:
+                if not fid or fid in seen:
+                    continue
+                seen.add(fid)
+                unique_ids.append(fid)
+
+            running_total = sum(len(c) for c in attachment_content.values())
+            for fid in unique_ids:
+                if fid in missing_file_ids:
+                    continue
+                if attachment_namer.get(fid):
+                    continue
+                original = file_name_cache.get(fid)
+                if not original:
+                    missing_file_ids.add(fid)
+                    continue
+                if len(attachment_content) >= MAX_EXPORT_ATTACHMENTS:
+                    raise ZipExportError(
+                        f"附件数量过多（最多 {MAX_EXPORT_ATTACHMENTS} 个）"
+                    )
+                try:
+                    content = await FileManagerService.get_file_content(
+                        db,
+                        fid,
+                        max_size=MAX_EXPORT_ATTACHMENT_BYTES,
+                    )
+                except Exception as e:
+                    logger.warning(f"导出附件读取失败 file_id={fid}: {e}")
+                    content = None
+                if content is None:
+                    missing_file_ids.add(fid)
+                    continue
+                size = len(content)
+                if size > MAX_EXPORT_ATTACHMENT_BYTES:
+                    missing_file_ids.add(fid)
+                    logger.warning(
+                        f"导出跳过超大附件 file_id={fid} size={size}"
+                    )
+                    continue
+                if running_total + size > MAX_EXPORT_ATTACHMENTS_TOTAL_BYTES:
+                    raise ZipExportError("附件总体积超过限制")
+                zip_name = attachment_namer.allocate(fid, original)
+                attachment_content[zip_name] = content
+                running_total += size
+
+        def _rewrite_attachment_value(raw: Any) -> str:
+            ids = parse_stored_file_ids(raw)
+            names: List[str] = []
+            for fid in ids:
+                name = attachment_namer.get(fid)
+                if name:
+                    names.append(name)
+            return format_attachment_cell(names)
 
         # 先查询总数（用于进度计算）
         total_count = 0
@@ -4442,7 +5581,6 @@ class FormDataService:
         column_label_map: Dict[str, str] = dict(zip(headers, column_labels))
 
         def _write_header(target_ws) -> None:
-            """写表头 + 表头样式（每一卷的表都要写一遍）。"""
             target_ws.append(column_labels)
             for cell in target_ws[1]:
                 cell.font = header_font
@@ -4453,23 +5591,16 @@ class FormDataService:
                 target_ws.column_dimensions[cell.column_letter].width = max(12, header_length + 4)
 
         def _new_workbook():
-            """开一卷新表（表头已写好），返回 (wb, ws)。"""
             new_wb = Workbook()
             new_ws = new_wb.active
             new_ws.title = "主表数据"
             _write_header(new_ws)
             return new_wb, new_ws
 
-        # 【§073 v2】图片单元格的超链接样式（蓝字下划线，和普通数据格区分开）
+        # 【§073 v2】图片单元格的超链接样式（蓝字下划线）
         link_font = Font(name='微软雅黑', size=11, color='0563C1', underline='single')
 
         def _apply_links(target_ws, links: Dict[int, str], row_idx: int) -> None:
-            """
-            把刚写进去的图片单元格变成**超链接**：
-
-            目标就是那个图片文件夹的相对路径（相对 xlsx 所在的解压目录），
-            解压 zip 后点一下直接打开文件夹，不用顺着目录树一层层点。
-            """
             for col_idx, target in links.items():
                 cell = target_ws.cell(row=row_idx, column=col_idx + 1)
                 cell.hyperlink = target
@@ -4483,21 +5614,20 @@ class FormDataService:
 
         # ── 图片导出（§071）状态 ──
         export_name = f"{getattr(self.form_meta, 'name', None) or self._form_code}_导出"
-        vol_no = 0                             # 当前卷号（1 起）
-        vol_row_no = 0                         # 当前卷内主表行序号（标识字段取不到时当文件夹名兜底）
-        vol_sub_row_no: Dict[str, int] = {}    # 当前卷内各子表的行序号
-        vol_images = 0                         # 当前卷已收图片张数
-        vol_bytes = 0                          # 当前卷已收图片字节
+        vol_no = 0
+        vol_row_no = 0
+        vol_sub_row_no: Dict[str, int] = {}
+        vol_images = 0
+        vol_bytes = 0
         total_images = 0
         total_image_bytes = 0
-        images_stopped = False                 # 达到整次导出上限后置位，后续图片格写占位文字
+        images_stopped = False
         vol_zip: Optional[zipfile.ZipFile] = None
         vol_buf: Optional[BytesIO] = None
-        sub_image_fields: Dict[str, Set[str]] = {}   # 子表 key → 图片列集合
-        sub_label_map: Dict[str, Dict[str, str]] = {}  # 子表 key → {字段: 标签}
+        sub_image_fields: Dict[str, Set[str]] = {}
+        sub_label_map: Dict[str, Dict[str, str]] = {}
 
         def _ensure_volume() -> None:
-            """按需开一卷（zip 用 STORED：图片本来就是压缩格式，省 CPU）。"""
             nonlocal vol_no, vol_zip, vol_buf
             if not include_images or vol_zip is not None:
                 return
@@ -4507,7 +5637,6 @@ class FormDataService:
             vol_zip = zipfile.ZipFile(vol_buf, 'w', zipfile.ZIP_STORED)
 
         async def _roll_volume() -> None:
-            """封当前卷：Excel 写进 zip → 交给 on_volume 交付 → 重置卷状态并开新表。"""
             nonlocal wb, ws, sub_sheets, sub_headers_map
             nonlocal vol_no, vol_row_no, vol_sub_row_no, vol_images, vol_bytes
             nonlocal vol_zip, vol_buf
@@ -4539,11 +5668,7 @@ class FormDataService:
                 folder_parts: List[str],
                 file_info_map: Dict[str, Dict[str, Any]]
         ) -> str:
-            """
-            把一个图片单元格变成「图片文件的文件夹相对路径」文本，并把图片写进当前卷的 zip。
-            folder_parts 例 ['图片', '3FRbbQk24SkAAObOJWNig', '点口照片']
-            → 单元格写 '图片/3FRbbQk24SkAAObOJWNig/点口照片'（同卷内可点进去找图）。
-            """
+            """把图片单元格变成「图片文件夹相对路径」并把图片写进当前卷 zip。"""
             nonlocal vol_images, vol_bytes, total_images, total_image_bytes, images_stopped
             ids = self._parse_file_ids(raw_value)
             if not ids:
@@ -4571,7 +5696,7 @@ class FormDataService:
                     stem, ext = raw_name, ''
                 name = raw_name
                 seq = 2
-                while name.lower() in used_names:      # 同一格里重名文件依次加序号
+                while name.lower() in used_names:
                     name = f"{stem}_{seq}{dot}{ext}" if dot else f"{stem}_{seq}"
                     seq += 1
                 used_names.add(name.lower())
@@ -4608,7 +5733,23 @@ class FormDataService:
             if page == 1 and total_count == 0:
                 total_count = min(result.get("total", 0), MAX_IMPORT_EXPORT_ROWS)
 
-            # 【§071】导图时先把本批「图片列的文件 ID」收集齐，一次批量查文件信息（避免逐格查库）
+            if export_as_zip and attachment_field_names:
+                batch_file_ids: List[str] = []
+                for item in items:
+                    for field_name in attachment_field_names:
+                        batch_file_ids.extend(parse_stored_file_ids(item.get(field_name)))
+                if on_progress and batch_file_ids:
+                    await on_progress(total_rows, total_count, "packing_files")
+                try:
+                    # 读大附件时可能长时间无进度，心跳避免反向代理空闲超时
+                    async with ProgressHeartbeat(on_progress) as hb:
+                        hb.update(total_rows, total_count, "packing_files")
+                        await _ensure_file_metas(batch_file_ids)
+                        await _ensure_file_contents(batch_file_ids)
+                except ZipExportError as e:
+                    raise FormDataException(str(e)) from e
+
+            # 【§071】导图时先把本批「图片列的文件 ID」收集齐，一次批量查文件信息
             batch_file_info: Dict[str, Dict[str, Any]] = {}
             if include_images and image_column_fields:
                 pending_img_ids: List[str] = []
@@ -4623,14 +5764,11 @@ class FormDataService:
 
             batch_ids = []
             for item in items:
-                # 【§073 v2】图片文件夹名 = 该行记录的主键 UUID（所有表单/子表同一套规则）。
-                # 一行可能有多个图片列，它们共用同一个文件夹 → 一行只定名一次
                 row_dir = self._row_dir_name(item, vol_row_no + 1) if include_images else ''
                 row: List[Any] = []
                 row_links: Dict[int, str] = {}
                 for col_idx, header in enumerate(headers):
                     if include_images and header in image_column_fields:
-                        # 图片单元格：写「图片文件夹相对路径」+ 超链接，图片打进当前卷的 zip
                         text = await _image_cell_text(
                             item.get(header),
                             ['图片', row_dir, self._sanitize_path_part(
@@ -4642,32 +5780,42 @@ class FormDataService:
                             row_links[col_idx] = text
                         continue
                     display_field = display_fields.get(header)
-                    if display_field and display_field in item:
+                    if export_as_zip and header in attachment_field_names:
+                        value = _rewrite_attachment_value(item.get(header, ""))
+                    elif display_field and display_field in item:
                         value = item.get(display_field, "")
+                        value = self._flatten_list_like(value)
                     else:
                         value = item.get(header, "")
-                    # 【§074】多值字段（多选下拉等）库里是 JSON 数组字符串，写格子前归一
-                    value = self._flatten_list_like(value)
+                        value = self._flatten_list_like(value)
                     row.append(value)
                 ws.append(row)
                 if row_links:
                     _apply_links(ws, row_links, ws.max_row)
                 total_rows += 1
                 vol_row_no += 1
-                if include_sub_tables and item.get("id"):
-                    batch_ids.append(item.get("id"))
+                if include_sub_tables and item.get(self.main_pk_field) is not None:
+                    batch_ids.append(item.get(self.main_pk_field))
 
             # 当前批次的子表数据立即查询并写入
             if include_sub_tables and self.sub_tables and batch_ids:
                 for sub_table in self.sub_tables:
                     sub_key = sub_table.alias or sub_table.table_name
+                    sub_schema = await self._resolve_sub_table_schema(db, sub_table)
                     sql, params = self.sql_builder.build_select(
                         table=sub_table.table_name,
-                        schema=sub_table.table_schema or None,
+                        schema=sub_schema,
                         database=sub_table.table_database or None,
                         where={sub_table.foreign_key: {"type": "in", "value": batch_ids}}
                     )
-                    rows = await self._execute_query(db, sql, params)
+                    rows = await self._execute_query(
+                        db,
+                        sql,
+                        params,
+                        database=self._table_exec_database(
+                            sub_table.table_database or None
+                        ),
+                    )
                     if not rows:
                         continue
 
@@ -4689,8 +5837,7 @@ class FormDataService:
                         ws_sub = sub_sheets[sub_key]
                         sub_hdrs = sub_headers_map[sub_key]
 
-                    # 【§071】子表图片列：类型取自「子表自身也是个表单」的 form_config；
-                    # 识别不出来（空集）就整列不动，保持原样写原始值，绝不乱改
+                    # 【§071】子表图片列：类型取自「子表自身也是个表单」的 form_config
                     if include_images and sub_key not in sub_image_fields:
                         sub_type_map = await self._load_sub_field_type_map(db, sub_table.table_name)
                         sub_image_fields[sub_key] = {
@@ -4716,15 +5863,16 @@ class FormDataService:
 
                     for sub_item in sub_items:
                         vol_sub_row_no[sub_key] += 1
-                        # 【§073 v2】子表行同样用**该子表行自己的 UUID** 当文件夹名
+                        # 【§073 v2】子表行同样用该子表行自己的 UUID 当文件夹名
                         sub_row_dir = (self._row_dir_name(sub_item, vol_sub_row_no[sub_key])
                                        if include_images else '')
                         row = [sub_item.get(sub_table.foreign_key, "")]
                         sub_links: Dict[int, str] = {}
                         for col_idx, h in enumerate(sub_hdrs[1:]):
+                            value = sub_item.get(h, "")
                             if include_images and h in sub_img_fields:
                                 text = await _image_cell_text(
-                                    sub_item.get(h),
+                                    value,
                                     ['图片', f'子表-{self._sanitize_path_part(sub_key)}',
                                      sub_row_dir, self._sanitize_path_part(
                                          (sub_label_map.get(sub_key) or {}).get(h) or h)],
@@ -4735,15 +5883,14 @@ class FormDataService:
                                     # 子表首列是「主表ID」，所以列下标要 +1
                                     sub_links[col_idx + 1] = text
                                 continue
-                            value = sub_item.get(h, "")
-                            # 【§074】子表同样：多值字段库里是 JSON 数组字符串，写格子前归一
+                            # 【§074】子表多值字段同样先归一
                             value = self._flatten_list_like(value)
                             row.append(value)
                         ws_sub.append(row)
                         if sub_links:
                             _apply_links(ws_sub, sub_links, ws_sub.max_row)
 
-            # 【§071】到卷上限就在**批与批之间**切卷：保证一行的图片和它的子表行永远落在同一卷里
+            # 【§071】到卷上限就在批与批之间切卷：保证一行图片和它的子表行永远在同一卷
             if include_images and (vol_images >= images_per_volume or vol_bytes >= bytes_per_volume):
                 await _roll_volume()
 
@@ -4761,9 +5908,7 @@ class FormDataService:
             await on_progress(total_rows, total_count, "generating")
 
         if include_images:
-            # 收尾把最后一卷交出去。
-            # 注意：若最后一批正好触发了切卷，此时新卷是空的（没行没图），不能白出一个空卷 ——
-            # 只在「一卷都还没出过」或「当前卷确实有内容」时才收尾
+            # 收尾把最后一卷交出去；最后一批正好触发切卷时，新卷是空的，不能白出一个空卷
             if vol_no == 0 or vol_row_no > 0 or sub_sheets:
                 _ensure_volume()
                 await _roll_volume()
@@ -4778,13 +5923,30 @@ class FormDataService:
         for ws_sub in sub_sheets.values():
             ws_sub.freeze_panes = 'A2'
 
-        # 保存到内存
-        output = BytesIO()
-        wb.save(output)
-        output.seek(0)
-        
-        logger.info(f"流式导出完成: 共 {total_rows} 条数据")
-        return output
+        # 保存 Excel / 打 ZIP 为同步 CPU/IO，放到线程池以免阻塞心跳与事件循环
+        async with ProgressHeartbeat(on_progress) as hb:
+            hb.update(total_rows, total_count, "generating")
+            excel_output = BytesIO()
+            await asyncio.to_thread(wb.save, excel_output)
+            excel_output.seek(0)
+
+            if not export_as_zip:
+                logger.info(f"流式导出完成: 共 {total_rows} 条数据")
+                return excel_output
+
+            try:
+                zip_buf = await asyncio.to_thread(
+                    build_export_zip,
+                    excel_output.getvalue(),
+                    attachment_content,
+                )
+            except ZipExportError as e:
+                raise FormDataException(str(e)) from e
+
+        logger.info(
+            f"流式 ZIP 导出完成: 共 {total_rows} 条数据, 附件 {len(attachment_content)} 个"
+        )
+        return zip_buf
 
     async def export_to_excel(self, items: List[Dict[str, Any]], selected_fields: List[str] = None, sub_tables_data: Dict[str, List[Dict[str, Any]]] = None) -> BytesIO:
         """导出数据到 Excel（带样式，支持字段选择和子表导出）"""
@@ -4945,9 +6107,10 @@ class FormDataService:
         ws = wb.active
         ws.title = "导入模板"
 
-        # 从列表配置中获取列定义
+        # 从列表配置中获取列定义（展平分组列）
         list_config = self._list_config
-        columns = list_config.get("columns", [])
+        columns = flatten_list_columns(list_config.get("columns", []))
+        attachment_fields = collect_attachment_fields(self._form_config)
 
         # 定义样式
         header_font = Font(name='微软雅黑', size=11, bold=True, color='FFFFFF')
@@ -4962,15 +6125,38 @@ class FormDataService:
 
         if columns:
             # 使用列配置生成表头（排除系统字段和关联字段的 displayField）
+            # auto_uuid / db_default：排除主键列；form_field：保留主键列供填写
+            skip_fields = {
+                "created_at",
+                "updated_at",
+                "sys_create_datetime",
+                "sys_update_datetime",
+            }
+            if self.main_pk_strategy != PK_STRATEGY_FORM_FIELD:
+                skip_fields.add(self.main_pk_field)
+                skip_fields.add(DEFAULT_PK_FIELD)
+            elif self.main_pk_field != DEFAULT_PK_FIELD:
+                skip_fields.add(DEFAULT_PK_FIELD)
+
             headers = []
+            header_fields: List[str] = []
             for col in columns:
                 field = col.get("field")
-                # 排除系统字段
-                if field not in ["id", "created_at", "updated_at", "sys_create_datetime", "sys_update_datetime"]:
-                    # 排除 displayField（如 dept_name），只保留原始字段（如 dept_id）
-                    display_field = col.get("displayField")
-                    if not display_field or field != display_field:
-                        headers.append(col.get("label", field))
+                if not field or field in skip_fields:
+                    continue
+                # 排除 displayField（如 dept_name），只保留原始字段（如 dept_id）
+                display_field = col.get("displayField")
+                if not display_field or field != display_field:
+                    headers.append(col.get("label", field))
+                    header_fields.append(field)
+
+            # form_field 策略：确保模板含主键列（即使未出现在列表列中）
+            if (
+                self.main_pk_strategy == PK_STRATEGY_FORM_FIELD
+                and self.main_pk_field not in header_fields
+            ):
+                headers.insert(0, self.main_pk_field)
+                header_fields.insert(0, self.main_pk_field)
             
             ws.append(headers)
             
@@ -4986,7 +6172,16 @@ class FormDataService:
                 ws.column_dimensions[column_letter].width = max(15, header_length + 4)
             
             # 添加示例数据行（带浅黄色背景提示这是示例）
-            example_row = ["示例数据，请删除此行后填写实际数据"] + [""] * (len(headers) - 1)
+            example_row: List[str] = []
+            for idx, field_name in enumerate(header_fields):
+                if field_name in attachment_fields:
+                    example_row.append("填写 ZIP 内附件文件名，多个用分号分隔")
+                elif idx == 0:
+                    example_row.append("示例数据，请删除此行后填写实际数据")
+                else:
+                    example_row.append("")
+            if not example_row and headers:
+                example_row = ["示例数据，请删除此行后填写实际数据"] + [""] * (len(headers) - 1)
             ws.append(example_row)
             for col_idx in range(1, len(headers) + 1):
                 cell = ws.cell(row=2, column=col_idx)
@@ -5009,6 +6204,83 @@ class FormDataService:
         output.seek(0)
         return output
 
+    async def import_from_upload(
+            self,
+            db: AsyncSession,
+            file_content: bytes,
+            filename: str = "",
+            batch_size: int = 1000,
+            mode: str = "append",
+            validate_only: bool = False,
+            data_handling: str = "insert_only",
+            match_field: str = None,
+            on_progress=None,
+    ) -> tuple[int, int, List[Dict[str, Any]]]:
+        """
+        从上传文件导入（支持 .xlsx 或含 Excel+附件的 .zip）。
+        """
+        if not validate_only:
+            await self._ensure_writable_source()
+        name = (filename or "").lower()
+        content = file_content or b""
+
+        # 1) 内容是真正的 Excel 工作簿（xlsx 本身也是 ZIP）
+        #    —— 即使误命名为 .zip，也走纯 Excel 导入
+        if is_xlsx_bytes(content):
+            return await self.import_from_excel(
+                db,
+                content,
+                batch_size=batch_size,
+                mode=mode,
+                validate_only=validate_only,
+                data_handling=data_handling,
+                match_field=match_field,
+                on_progress=on_progress,
+                attachment_package=None,
+            )
+
+        # 2) Excel + 附件 ZIP 包（扩展名 .zip，或 ZIP 魔数且非工作簿）
+        if name.endswith(".zip") or is_zip_bytes(content):
+            if on_progress:
+                await on_progress(0, 0, "unpacking", 0, 0)
+            try:
+                async with ProgressHeartbeat(on_progress) as hb:
+                    hb.update(0, 0, "unpacking", 0, 0)
+                    package = await asyncio.to_thread(unpack_import_zip, content)
+            except ZipImportError as e:
+                raise FormDataException(str(e)) from e
+            try:
+                excel_bytes = package.excel_path.read_bytes()
+                return await self.import_from_excel(
+                    db,
+                    excel_bytes,
+                    batch_size=batch_size,
+                    mode=mode,
+                    validate_only=validate_only,
+                    data_handling=data_handling,
+                    match_field=match_field,
+                    on_progress=on_progress,
+                    attachment_package=package,
+                )
+            finally:
+                package.close()
+
+        # 3) 扩展名为 .xlsx 但魔数未识别时仍尝试按工作簿导入
+        if name.endswith(".xlsx"):
+            return await self.import_from_excel(
+                db,
+                content,
+                batch_size=batch_size,
+                mode=mode,
+                validate_only=validate_only,
+                data_handling=data_handling,
+                match_field=match_field,
+                on_progress=on_progress,
+                attachment_package=None,
+            )
+
+        raise FormDataException("只支持 .xlsx 或 .zip 格式")
+
     async def import_from_excel(
             self, 
             db: AsyncSession, 
@@ -5018,7 +6290,8 @@ class FormDataService:
             validate_only: bool = False,
             data_handling: str = "insert_only",
             match_field: str = None,
-            on_progress=None
+            on_progress=None,
+            attachment_package: Optional[ZipImportPackage] = None,
     ) -> tuple[int, int, List[Dict[str, Any]]]:
         """
         从 Excel 批量导入数据
@@ -5030,16 +6303,19 @@ class FormDataService:
             mode: 导入模式，"append"（追加）或 "overwrite"（覆盖，先清空表再导入）
             validate_only: 是否仅验证数据，不执行实际导入
             data_handling: 数据处理方式 insert_only / update_only / upsert
-            match_field: 更新模式下用于匹配的字段名；可为逗号分隔的多个字段（多字段为 AND 匹配）
+            match_field: 更新模式下用于匹配的字段名（本地补丁 §022：可为逗号分隔的多个字段，多字段为 AND 匹配）
             on_progress: 可选的异步回调 (processed, total, stage, success, fail)
-
+            attachment_package: ZIP 解压后的附件包（可选）
+        
         Returns:
             (成功数量, 失败数量, 错误详情列表)
         """
+        if not validate_only:
+            await self._ensure_writable_source()
         from utils.context import get_current_user_info_from_context
         from sqlalchemy import text as sa_text
-
-        # 匹配键：match_field 逗号分隔字段列表。单值 → 长度 1 → 行为与改前完全一致
+        
+        # 本地补丁 §022：匹配键 = match_field 逗号分隔字段列表。单值 → 长度 1 → 行为与改前完全一致
         match_fields: List[str] = [f.strip() for f in (match_field or "").split(",") if f.strip()]
 
         file_io = BytesIO(file_content)
@@ -5054,17 +6330,40 @@ class FormDataService:
         # read_only 模式 ws.max_row 可能不准，用预估值（后续会动态修正）
         total_excel_rows = (ws.max_row - 1) if ws.max_row and ws.max_row > 1 else 0
 
-        # 从列表配置中获取字段映射
+        # 从列表配置中获取字段映射（展平分组列）
         list_config = self._list_config
-        columns = list_config.get("columns", [])
-        label_to_field = {col.get("label"): col.get("field") for col in columns if col.get("label") and col.get("field")}
+        columns = flatten_list_columns(list_config.get("columns", []))
+        label_to_field = {
+            col.get("label"): col.get("field")
+            for col in columns
+            if col.get("label") and col.get("field")
+        }
 
         # 获取允许的字段
         allowed_fields = self._get_allowed_fields("main")
+        attachment_fields = collect_attachment_fields(self._form_config)
+        upload_cache: Dict[str, str] = {}
         
-        # 系统字段（需要排除）
-        system_fields = {"id", "created_at", "updated_at", "sys_create_datetime", "sys_update_datetime", 
-                         "sys_creator_id", "sys_modifier_id", "sys_dept_id", "is_deleted", "sort"}
+        # 系统字段（需要排除）。
+        # auto_uuid / db_default：排除主键列（由策略生成或库默认）；
+        # form_field：保留主键列，要求 Excel/导入数据提供主键值。
+        system_fields = {
+            DEFAULT_PK_FIELD,
+            "created_at",
+            "updated_at",
+            "sys_create_datetime",
+            "sys_update_datetime",
+            "sys_creator_id",
+            "sys_modifier_id",
+            "sys_dept_id",
+            "is_deleted",
+            "sort",
+        }
+        if self.main_pk_strategy != PK_STRATEGY_FORM_FIELD:
+            system_fields.add(self.main_pk_field)
+        elif self.main_pk_field != DEFAULT_PK_FIELD:
+            # form_field 且主键非 id：不要把 id 当业务列误导入
+            system_fields.add(DEFAULT_PK_FIELD)
 
         success_count = 0
         fail_count = 0
@@ -5073,16 +6372,42 @@ class FormDataService:
         # 获取用户信息（用于填充系统字段）
         user_info = get_current_user_info_from_context()
         
-        if on_progress:
-            await on_progress(0, total_excel_rows, "parsing", 0, 0)
-
         # 根据预估总行数动态计算进度推送间隔（约推送 50~100 次，最少 50 行，最多 5000 行）
         progress_interval = max(50, min(5000, total_excel_rows // 100)) if total_excel_rows > 0 else 100
 
+        async def _upload_attachment(path, filename: str) -> str:
+            from core.file_manager.service import FileManagerService
+            content = path.read_bytes()
+            record = await FileManagerService.upload_file(
+                db=db,
+                file_content=content,
+                filename=filename,
+                file_size=len(content),
+                source=f"form_import_{self._form_code}",
+            )
+            return str(record.id)
+
+        # 进度顺序：unpacking → resolving_files → parsing → validating → importing
+        if (
+            attachment_package is not None
+            and attachment_fields
+            and not validate_only
+            and on_progress
+        ):
+            await on_progress(0, total_excel_rows, "resolving_files", 0, 0)
+
+        if on_progress:
+            await on_progress(0, total_excel_rows, "parsing", 0, 0)
+
         # 流式逐行解析（read_only 模式下 iter_rows 是惰性的）
+        # 大附件上传时可能长时间无行级进度，心跳避免反向代理空闲超时
+        parse_hb = ProgressHeartbeat(on_progress)
+        await parse_hb.__aenter__()
+        parse_hb.update(0, total_excel_rows, "parsing", 0, 0)
         all_rows = []
         parsed_count = 0
-        for row in row_iter:
+        try:
+          for row in row_iter:
             row_num = parsed_count + 2
             try:
                 # 跳过空行
@@ -5100,12 +6425,98 @@ class FormDataService:
                                 data[field] = value
 
                 if data:
+                    # 跳过模板提示行
+                    if all(
+                        (v is None or v == "" or is_template_hint_cell(v))
+                        for v in data.values()
+                    ) and any(is_template_hint_cell(v) for v in data.values()):
+                        parsed_count += 1
+                        continue
+
+                    # 附件字段：文件名 → fileId（或校验）
+                    attach_error = None
+                    if attachment_fields:
+                        for field_name, meta in attachment_fields.items():
+                            if field_name not in data:
+                                continue
+                            raw_val = data.get(field_name)
+                            if raw_val is None or raw_val == "" or is_template_hint_cell(raw_val):
+                                data[field_name] = [] if meta.multiple else None
+                                continue
+
+                            # 像文件名，或 ZIP 包内能命中 → 走附件解析；否则视为已有 fileId
+                            if not should_resolve_attachment_from_zip(
+                                raw_val, attachment_package
+                            ):
+                                # 纯 Excel / ZIP 中填 fileId：保留原值
+                                continue
+
+                            names = split_attachment_names(raw_val)
+                            if attachment_package is None:
+                                attach_error = (
+                                    f"字段「{field_name}」填写了附件文件名，"
+                                    "请使用 ZIP（Excel + 附件）导入"
+                                )
+                                break
+
+                            if validate_only:
+                                attach_error = validate_attachment_names(
+                                    names, meta, attachment_package
+                                )
+                                if attach_error:
+                                    break
+                                # 校验通过后写入占位 fileId，避免：
+                                # 1) 文件名当普通字符串参与类型/长度校验
+                                # 2) 清空为 None/[] 导致 NOT NULL 必填误失败
+                                placeholder = "__zip_import_validated__"
+                                data[field_name] = (
+                                    [placeholder] if meta.multiple else placeholder
+                                )
+                            else:
+                                parse_hb.update(
+                                    parsed_count,
+                                    total_excel_rows,
+                                    "resolving_files",
+                                    0,
+                                    fail_count,
+                                )
+                                resolved, attach_error = await resolve_attachment_value(
+                                    names,
+                                    meta,
+                                    attachment_package,
+                                    upload_cache,
+                                    _upload_attachment,
+                                )
+                                if attach_error:
+                                    break
+                                data[field_name] = resolved
+
+                    if attach_error:
+                        fail_count += 1
+                        error_details.append({"row": row_num, "error": attach_error})
+                        parsed_count += 1
+                        continue
+
                     data = self._convert_data_types(data)
                     data = self._filter_fields(data, allowed_fields)
                     
                     is_update_mode = mode == "append" and data_handling in ("update_only", "upsert")
                     if not is_update_mode:
-                        data["id"] = str(uuid.uuid4())
+                        if self.main_pk_strategy == PK_STRATEGY_AUTO_UUID:
+                            data[self.main_pk_field] = str(uuid.uuid4())
+                        elif self.main_pk_strategy == PK_STRATEGY_FORM_FIELD:
+                            pk_val = data.get(self.main_pk_field)
+                            if pk_val is None or pk_val == "":
+                                fail_count += 1
+                                error_details.append({
+                                    "row": row_num,
+                                    "error": (
+                                        f"主键字段 '{self.main_pk_field}' 不能为空"
+                                        f"（策略 form_field）"
+                                    ),
+                                })
+                                parsed_count += 1
+                                continue
                         data = self._fill_system_fields_for_create(data)
                     
                     data = self._normalize_data_for_insert(data)
@@ -5132,8 +6543,11 @@ class FormDataService:
                 if parsed_count > total_excel_rows:
                     total_excel_rows = parsed_count
                     progress_interval = max(50, min(5000, total_excel_rows // 100))
+                parse_hb.update(parsed_count, total_excel_rows, "parsing", 0, fail_count)
                 await on_progress(parsed_count, total_excel_rows, "parsing", 0, fail_count)
                 await asyncio.sleep(0)
+        finally:
+            await parse_hb.__aexit__(None, None, None)
         
         if parsed_count != total_excel_rows:
             total_excel_rows = parsed_count
@@ -5161,12 +6575,14 @@ class FormDataService:
         existing_set: Set[str] = set()
 
         if mode == "overwrite":
+            await self._get_unique_constraint_groups(db)
             unique_errors = await self._batch_check_unique_fields_internal_only(all_rows)
 
         elif data_handling == "insert_only":
             unique_errors = await self._batch_check_unique_fields(db, all_rows)
 
         elif data_handling in ("update_only", "upsert") and match_fields:
+            # 本地补丁 §022：多字段复合键（AND）。match_fields 长度 1 时与改前单字段行为完全一致
             _mf_labels = self._get_field_labels(match_fields)
             match_label = " + ".join(_mf_labels.get(f, f) for f in match_fields)
 
@@ -5194,12 +6610,15 @@ class FormDataService:
             valid_keys = [_import_match_key(d, match_fields) for rn, d in all_rows
                           if rn not in unique_errors and _import_match_key(d, match_fields) is not None]
             existing_map = await self._query_ids_by_match_keys(
-                db, self.sql_builder.build_table_name(
+                db,
+                self.sql_builder.build_table_name(
                     self.form_meta.main_table,
                     await self._resolve_schema(db, self.form_meta.main_table_schema) or None,
                     self.form_meta.main_table_database or None),
                 self.form_meta.main_table_database or None,
-                match_fields, valid_keys)
+                match_fields,
+                valid_keys,
+            )
             existing_set = set(existing_map.keys())
 
             if on_progress:
@@ -5304,8 +6723,6 @@ class FormDataService:
                     error_details,
                     on_progress=on_progress,
                 )
-            if not self.db_adapter.is_external:
-                await db.commit()
             return success_count, fail_count, error_details[:100]
 
         async def _import_append_batch(batch_rows: List[tuple]) -> None:
@@ -5313,13 +6730,11 @@ class FormDataService:
             batch_data_list = [item[1] for item in batch_rows]
             batch_row_nums = [item[0] for item in batch_rows]
             sp_batch = f"sp_batch_{uuid.uuid4().hex[:8]}"
+            await self._create_savepoint(db, sp_batch)
             try:
-                await self._create_savepoint(db, sp_batch)
                 await self._batch_insert_raw(
                     db, table, schema, database, batch_data_list
                 )
-                await self._release_savepoint(db, sp_batch)
-                success_count += len(batch_data_list)
             except Exception as batch_err:
                 logger.warning(
                     f"批量插入失败（第 {batch_row_nums[0]}-{batch_row_nums[-1]} 行），"
@@ -5353,45 +6768,29 @@ class FormDataService:
                             "row": row_num,
                             "error": format_error_message(single_err),
                         })
+            else:
+                await self._release_savepoint(db, sp_batch)
+                success_count += len(batch_data_list)
             imported_count += len(batch_rows)
 
-        if self.db_adapter.is_external:
-            # 第三方库：每批独立 Handler 事务提交，避免整表导入失败时全部回滚
-            if mode == "overwrite":
-                async with self._business_transaction(database=main_exec_db):
-                    await self._truncate_table(db, table, schema, database)
-                    logger.info(f"覆盖模式：已清空表 {table}")
-            for batch_start in range(0, len(all_rows), batch_size):
-                batch = all_rows[batch_start:batch_start + batch_size]
-                async with self._business_transaction(database=main_exec_db):
-                    await _import_append_batch(batch)
-                db.expire_all()
-                if on_progress:
-                    await on_progress(
-                        imported_count,
-                        total_valid,
-                        "importing",
-                        success_count,
-                        fail_count,
-                    )
-        else:
+        # 每批独立 Handler 事务提交，避免整表导入失败时全部回滚
+        if mode == "overwrite":
             async with self._business_transaction(database=main_exec_db):
-                if mode == "overwrite":
-                    await self._truncate_table(db, table, schema, database)
-                    logger.info(f"覆盖模式：已清空表 {table}")
-                for batch_start in range(0, len(all_rows), batch_size):
-                    batch = all_rows[batch_start:batch_start + batch_size]
-                    await _import_append_batch(batch)
-                    await db.commit()
-                    db.expire_all()
-                    if on_progress:
-                        await on_progress(
-                            imported_count,
-                            total_valid,
-                            "importing",
-                            success_count,
-                            fail_count,
-                        )
+                await self._truncate_table(db, table, schema, database)
+                logger.info(f"覆盖模式：已清空表 {table}")
+        for batch_start in range(0, len(all_rows), batch_size):
+            batch = all_rows[batch_start:batch_start + batch_size]
+            async with self._business_transaction(database=main_exec_db):
+                await _import_append_batch(batch)
+            db.expire_all()
+            if on_progress:
+                await on_progress(
+                    imported_count,
+                    total_valid,
+                    "importing",
+                    success_count,
+                    fail_count,
+                )
 
         logger.info(f"Excel 导入完成: 成功 {success_count} 条, 失败 {fail_count} 条")
         return success_count, fail_count, error_details[:100]
@@ -5413,7 +6812,7 @@ class FormDataService:
         """
         导入数据（更新/upsert 模式）
 
-        通过 match_fields 匹配已有记录（多字段为 AND）：
+        本地补丁 §022：通过 match_fields 匹配已有记录（多字段为 AND）：
         - update_only: 匹配到则更新，未匹配到则跳过
         - upsert: 匹配到则更新，未匹配到则新增
         """
@@ -5428,10 +6827,12 @@ class FormDataService:
                 seen.add(k)
                 keys.append(k)
 
-        # 2. 批量查询数据库中已存在的记录（复合键 -> id 的映射）
+        # 2. 批量查询数据库中已存在的记录（复合键 -> 主键 的映射，逐键 AND / 键间 OR）
         existing_map = await self._query_ids_by_match_keys(
             db, full_table, database, match_fields, keys)
-
+        pk_field = self.main_pk_field
+        match_label = " + ".join(match_fields)
+        
         # 3. 分批处理每行数据
         imported_count = 0
         commit_batch_size = 500
@@ -5445,12 +6846,20 @@ class FormDataService:
             try:
                 await self._create_savepoint(db, sp)
 
-                if existing_id:
-                    update_data = {k: v for k, v in data.items() if k not in ("id", "sys_create_datetime", "sys_creator_id", "sys_dept_id")}
+                if existing_id is not None:
+                    skip_keys = {
+                        pk_field,
+                        "sys_create_datetime",
+                        "sys_creator_id",
+                        "sys_dept_id",
+                    }
+                    if pk_field != DEFAULT_PK_FIELD:
+                        skip_keys.add(DEFAULT_PK_FIELD)
+                    update_data = {k: v for k, v in data.items() if k not in skip_keys}
                     update_data = self._fill_system_fields_for_update(update_data)
 
                     sql, params = self.sql_builder.build_update(
-                        table=table, data=update_data, pk_field="id", pk_value=existing_id,
+                        table=table, data=update_data, pk_field=pk_field, pk_value=existing_id,
                         schema=schema, database=database
                     )
                     await self._execute_command(
@@ -5463,11 +6872,18 @@ class FormDataService:
                     await self._release_savepoint(db, sp)
                     success_count += 1
                 elif data_handling == "upsert":
-                    data["id"] = str(uuid.uuid4())
+                    if self.main_pk_strategy == PK_STRATEGY_AUTO_UUID:
+                        data[pk_field] = str(uuid.uuid4())
+                    elif self.main_pk_strategy == PK_STRATEGY_FORM_FIELD:
+                        pk_val = data.get(pk_field)
+                        if pk_val is None or pk_val == "":
+                            raise FormDataValidationError(
+                                f"主键字段 '{pk_field}' 不能为空（策略 form_field）"
+                            )
                     data = self._fill_system_fields_for_create(data)
                     sql, params = self.sql_builder.build_insert(
                         table=table, data=data, schema=schema,
-                        database=database, return_id=False
+                        database=database, return_id=False, pk_field=pk_field
                     )
                     await self._execute_command(
                         db,
@@ -5481,7 +6897,10 @@ class FormDataService:
                 else:
                     await self._release_savepoint(db, sp)
                     fail_count += 1
-                    error_details.append({"row": row_num, "error": f"未找到匹配记录（{' + '.join(match_fields)}={match_key and '/'.join(match_key)}）"})
+                    error_details.append({
+                        "row": row_num,
+                        "error": f"未找到匹配记录（{match_label}={'/'.join(match_key) if match_key else ''}）",
+                    })
             except Exception as e:
                 await self._rollback_to_savepoint(db, sp)
                 fail_count += 1
@@ -5491,20 +6910,11 @@ class FormDataService:
                 })
 
             imported_count += 1
-            if (
-                self.db_adapter.is_external
-                and imported_count % commit_batch_size == 0
-            ):
-                # 第三方在父级 _business_transaction 内由调用方整段提交；此处仅刷新 ORM
-                db.expire_all()
-            elif imported_count % commit_batch_size == 0 and not self.db_adapter.is_external:
-                await db.commit()
+            if imported_count % commit_batch_size == 0:
                 db.expire_all()
             if on_progress and imported_count % import_progress_interval == 0:
                 await on_progress(imported_count, total_valid, "importing", success_count, fail_count)
-        
-        if not self.db_adapter.is_external:
-            await db.commit()
+
         db.expire_all()
         if on_progress:
             await on_progress(imported_count, total_valid, "importing", success_count, fail_count)
@@ -5526,11 +6936,7 @@ class FormDataService:
         full_table = self.sql_builder.build_table_name(table, schema, database)
 
         for sub_table in self.sub_tables:
-            sub_schema = (
-                await self._resolve_schema(db, sub_table.table_schema)
-                if sub_table.table_schema
-                else None
-            )
+            sub_schema = await self._resolve_sub_table_schema(db, sub_table)
             sub_database = sub_table.table_database or None
             sub_full_table = self.sql_builder.build_table_name(
                 sub_table.table_name, sub_schema, sub_database
@@ -5559,15 +6965,17 @@ class FormDataService:
         Returns:
             {row_num: error_message} 违反唯一性约束的行号和错误信息
         """
-        unique_fields = self._get_unique_check_fields()
-        if not unique_fields:
+        single_fields, composite_groups = resolve_unique_check_plan(
+            self._get_unique_check_fields(),
+            self._unique_constraint_groups_cache or [],
+        )
+        if not single_fields and not composite_groups:
             return {}
         
         errors = {}
         
-        for field_name in unique_fields:
-            # 收集该字段的所有非空值及其行号
-            value_to_rows = {}  # {value: [row_num1, row_num2, ...]}
+        for field_name in single_fields:
+            value_to_rows = {}
             for row_num, data in data_list:
                 value = data.get(field_name)
                 if value is None or value == '':
@@ -5577,12 +6985,37 @@ class FormDataService:
                     value_to_rows[value_str] = []
                 value_to_rows[value_str].append(row_num)
             
-            # 检查内部重复
             for value, row_nums in value_to_rows.items():
                 if len(row_nums) > 1:
                     field_label = self._get_field_labels([field_name]).get(field_name, field_name)
                     for row_num in row_nums[1:]:
                         errors[row_num] = f"字段 '{field_label}' 值 '{value}' 在导入数据中重复（第 {row_nums[0]} 行已存在）"
+
+        for group in composite_groups:
+            combo_to_rows: Dict[str, List[int]] = {}
+            for row_num, data in data_list:
+                values = []
+                skip = False
+                for col in group:
+                    value = data.get(col)
+                    if value is None or value == '':
+                        skip = True
+                        break
+                    values.append(str(value))
+                if skip:
+                    continue
+                key = chr(0).join(values)
+                combo_to_rows.setdefault(key, []).append(row_num)
+            for _key, row_nums in combo_to_rows.items():
+                if len(row_nums) > 1:
+                    labels = self._get_field_labels(group)
+                    label_text = ", ".join(f"'{labels.get(c, c)}'" for c in group)
+                    for row_num in row_nums[1:]:
+                        if row_num not in errors:
+                            errors[row_num] = (
+                                f"字段组合 {label_text} 在导入数据中重复"
+                                f"（第 {row_nums[0]} 行已存在）"
+                            )
         
         return errors
 
@@ -5599,8 +7032,8 @@ class FormDataService:
         Returns:
             {row_num: error_message} 违反唯一性约束的行号和错误信息
         """
-        unique_fields = self._get_unique_check_fields()
-        if not unique_fields:
+        single_fields, composite_groups = await self._resolve_unique_validation_plan(db)
+        if not single_fields and not composite_groups:
             return {}
         
         errors = {}
@@ -5609,9 +7042,8 @@ class FormDataService:
         database = self.form_meta.main_table_database or None
         table_name = self.sql_builder.build_table_name(table, schema, database)
         
-        for field_name in unique_fields:
-            # 收集该字段的所有非空值及其行号
-            value_to_rows = {}  # {value: [row_num1, row_num2, ...]}
+        for field_name in single_fields:
+            value_to_rows = {}
             for row_num, data in data_list:
                 value = data.get(field_name)
                 if value is None or value == '':
@@ -5624,15 +7056,12 @@ class FormDataService:
             if not value_to_rows:
                 continue
             
-            # 1. 检查导入数据内部重复
             for value, row_nums in value_to_rows.items():
                 if len(row_nums) > 1:
-                    # 内部重复：除了第一行，其他行都标记为错误
                     field_label = self._get_field_labels([field_name]).get(field_name, field_name)
                     for row_num in row_nums[1:]:
                         errors[row_num] = f"字段 '{field_label}' 值 '{value}' 在导入数据中重复（第 {row_nums[0]} 行已存在）"
             
-            # 2. 分批检查数据库中是否已存在（避免超出 32767 参数限制）
             values = list(value_to_rows.keys())
             if not values:
                 continue
@@ -5653,12 +7082,49 @@ class FormDataService:
                 result = await self._execute_query(db, sql, params)
                 existing_values.update(str(row[field_name]) for row in result)
             
-            # 标记数据库中已存在的值
             field_label = self._get_field_labels([field_name]).get(field_name, field_name)
             for value in existing_values:
                 for row_num in value_to_rows[value]:
-                    if row_num not in errors:  # 避免覆盖内部重复错误
+                    if row_num not in errors:
                         errors[row_num] = f"字段 '{field_label}' 值 '{value}' 已存在于数据库中"
+
+        for group in composite_groups:
+            combo_to_rows: Dict[str, List[int]] = {}
+            row_combo_values: Dict[int, Dict[str, Any]] = {}
+            for row_num, data in data_list:
+                values = []
+                skip = False
+                combo_data = {}
+                for col in group:
+                    value = data.get(col)
+                    if value is None or value == '':
+                        skip = True
+                        break
+                    values.append(str(value))
+                    combo_data[col] = value
+                if skip:
+                    continue
+                key = chr(0).join(values)
+                combo_to_rows.setdefault(key, []).append(row_num)
+                row_combo_values[row_num] = combo_data
+
+            labels = self._get_field_labels(group)
+            label_text = ", ".join(f"'{labels.get(c, c)}'" for c in group)
+            for _key, row_nums in combo_to_rows.items():
+                if len(row_nums) > 1:
+                    for row_num in row_nums[1:]:
+                        if row_num not in errors:
+                            errors[row_num] = (
+                                f"字段组合 {label_text} 在导入数据中重复"
+                                f"（第 {row_nums[0]} 行已存在）"
+                            )
+
+            for row_num, combo_data in row_combo_values.items():
+                if row_num in errors:
+                    continue
+                is_unique = await self.check_composite_unique(db, group, combo_data)
+                if not is_unique:
+                    errors[row_num] = f"字段组合 {label_text} 已存在于数据库中"
         
         return errors
 
@@ -5671,23 +7137,37 @@ class FormDataService:
             keys: List[tuple],
     ) -> Dict[tuple, Any]:
         """
-        按复合匹配键批量回查 id，返回 {复合键元组: id}。
+        本地补丁 §022：按复合匹配键批量回查主键，返回 {复合键元组: 主键}。
 
-        - match_fields == ["id"] 时短路：匹配键即 id 本身，无需查库。
+        - match_fields == [主键字段] 时短路：匹配键即主键本身，无需查库。
         - 查询用「逐键 AND + 键间 OR」（PG/MySQL/Oracle 通吃，不用行值 IN），
-          命中即代表该键所有字段一一相等，不会退化成"任一字段匹配"。
+          命中即代表该键所有字段一一相等，不会退化成“任一字段匹配”。
+        - 软删除记录不算命中（与 _batch_query_existing 的 is_deleted 语义保持一致）。
         """
         if not keys:
             return {}
-        if match_fields == ["id"]:
+        pk_field = self.main_pk_field
+        if match_fields == [pk_field]:
             return {k: k[0] for k in keys}
 
-        quoted_id = self.sql_builder.quote_identifier("id")
+        quoted_pk = self.sql_builder.quote_identifier(pk_field)
         quoted_fields = [self.sql_builder.quote_identifier(f) for f in match_fields]
         per = len(match_fields)
         existing_map: Dict[tuple, Any] = {}
         uniq_keys = list(dict.fromkeys(keys))
         step = max(1, 500 // per)
+
+        has_is_deleted = await self._check_column_exists(
+            db,
+            self.form_meta.main_table,
+            self.form_meta.main_table_schema,
+            self.form_meta.main_table_database,
+            "is_deleted",
+        )
+        is_deleted_clause = (
+            f" AND {self.sql_builder.is_deleted_predicate()}" if has_is_deleted else ""
+        )
+
         for i in range(0, len(uniq_keys), step):
             batch = uniq_keys[i:i + step]
             ors, params = [], {}
@@ -5696,19 +7176,28 @@ class FormDataService:
                 params.update({f"k{j}_{m}": k[m] for m in range(per)})
                 ors.append("(" + " AND ".join(conds) + ")")
             query_sql = (
-                f"SELECT {quoted_id}, {', '.join(quoted_fields)} FROM {full_table} "
-                f"WHERE ({' OR '.join(ors)})"
+                f"SELECT {quoted_pk}, {', '.join(quoted_fields)} FROM {full_table} "
+                f"WHERE ({' OR '.join(ors)}){is_deleted_clause}"
             )
             try:
                 result = await self._execute_query(
-                    db, query_sql, params, database=self._table_exec_database(database))
+                    db, query_sql, params,
+                    database=self._table_exec_database(database),
+                )
                 for row in result:
                     if all(f in row for f in match_fields):
-                        existing_map[tuple(str(row[f]) for f in match_fields)] = row["id"]
+                        key = tuple(str(row[f]) for f in match_fields)
+                        pk_val = row.get(pk_field)
+                        if pk_val is None:
+                            for k2, v2 in row.items():
+                                if str(k2).lower() == pk_field.lower():
+                                    pk_val = v2
+                                    break
                     else:
-                        # 列名回读大小写不一致时兜底：列序 = id + 匹配字段
                         vals = list(row.values())
-                        existing_map[tuple(str(v) for v in vals[1:1 + per])] = vals[0]
+                        key = tuple(str(v) for v in vals[1:1 + per])
+                        pk_val = vals[0] if vals else None
+                    existing_map[key] = pk_val
             except Exception as e:
                 logger.error(f"查询已有数据失败: {e}")
         return existing_map
@@ -5782,11 +7271,20 @@ class FormDataService:
         field_map = {f.get('name'): f for f in fields if f.get('name')}
         
         # 验证每个字段
+        skip_fields = {
+            'sys_create_datetime', 'sys_update_datetime',
+            'sys_creator_id', 'sys_modifier_id', 'sys_dept_id',
+            'is_deleted', 'sort',
+        }
+        # auto_uuid / db_default：主键由策略生成，跳过校验；form_field：需校验主键值
+        if self.main_pk_strategy != PK_STRATEGY_FORM_FIELD:
+            skip_fields.add(self.main_pk_field)
+        if self.main_pk_field != DEFAULT_PK_FIELD:
+            skip_fields.add(DEFAULT_PK_FIELD)
+
         for field_name, value in data.items():
             # 跳过系统字段
-            if field_name in {'id', 'sys_create_datetime', 'sys_update_datetime', 
-                             'sys_creator_id', 'sys_modifier_id', 'sys_dept_id', 
-                             'is_deleted', 'sort'}:
+            if field_name in skip_fields:
                 continue
             
             field_config = field_map.get(field_name)
@@ -5980,8 +7478,11 @@ class FormDataService:
             return data
 
         if isinstance(data, list):
-            return [self._apply_field_permissions(item, merged_perms) for item in data]
-        return self._apply_field_permissions(data, merged_perms)
+            return [
+                self._apply_field_permissions(item, merged_perms, preserve_main_pk=True)
+                for item in data
+            ]
+        return self._apply_field_permissions(data, merged_perms, preserve_main_pk=True)
 
     @staticmethod
     def _get_field_permission_type(field_name: str, field_perms: Dict[str, Dict]) -> str:
@@ -6014,13 +7515,19 @@ class FormDataService:
             if key in allow or self._is_field_writable(key, field_perms)
         }
 
-    def _apply_field_permissions(self, item: Dict[str, Any], field_perms: Dict[str, Dict]) -> Dict[str, Any]:
+    def _apply_field_permissions(
+            self,
+            item: Dict[str, Any],
+            field_perms: Dict[str, Dict],
+            preserve_main_pk: bool = True,
+    ) -> Dict[str, Any]:
         """
         应用字段权限过滤（隐藏、脱敏）
         
         Args:
             item: 数据项（字典）
             field_perms: 字段权限配置
+            preserve_main_pk: 是否强制保留主表主键（子表递归时应为 False）
         
         Returns:
             过滤后的字典
@@ -6052,18 +7559,33 @@ class FormDataService:
                     base_name = field_name[:-3]
                     masked_fields[f"{base_name}_name"] = 'name'
         
+        # 仅主表行强制保留主键，供列表操作 / 流程反查使用
+        pk_field = getattr(self, "main_pk_field", None) or "id"
+
         filtered = {}
         for field_name, value in item.items():
-            # 递归处理内嵌子表数据
+            # 递归处理内嵌子表数据（子表不套用主表主键保留逻辑）
             if field_name == "sub_tables" and isinstance(value, dict):
                 filtered["sub_tables"] = {
                     table_name: [
-                        self._apply_field_permissions(row, field_perms)
+                        self._apply_field_permissions(
+                            row, field_perms, preserve_main_pk=False
+                        )
                         if isinstance(row, dict) else row
                         for row in rows
                     ] if isinstance(rows, list) else rows
                     for table_name, rows in value.items()
                 }
+                continue
+
+            if (
+                preserve_main_pk
+                and (
+                    field_name == pk_field
+                    or str(field_name).lower() == str(pk_field).lower()
+                )
+            ):
+                filtered[field_name] = value
                 continue
 
             # 检查是否需要隐藏

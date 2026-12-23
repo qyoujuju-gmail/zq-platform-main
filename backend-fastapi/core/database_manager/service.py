@@ -7,15 +7,17 @@
 import inspect
 import logging
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from app.config import settings
+from app.db_dialect import normalize_db_type
 from core.database_manager.handlers.common import (
     format_connection_error,
     format_size,
     log_database_connect_failure,
     serialize_row,
 )
+from core.database_manager.handlers.dameng import DamengHandler
 from core.database_manager.handlers.mysql import MySQLHandler
 from core.database_manager.handlers.oracle import OracleHandler
 from core.database_manager.handlers.postgresql import PostgreSQLHandler
@@ -34,12 +36,13 @@ class DatabaseManagerValidationError(Exception):
     """参数或数据库类型不支持"""
 
 
-_SCHEMA_DB_TYPES = frozenset({"postgresql", "sqlserver", "oracle"})
+_SCHEMA_DB_TYPES = frozenset({"postgresql", "sqlserver", "oracle", "dameng"})
 _DEFAULT_PORTS = {
     "postgresql": 5432,
     "mysql": 3306,
     "sqlserver": 1433,
     "oracle": 1521,
+    "dameng": 5236,
 }
 
 
@@ -59,17 +62,48 @@ def parse_database_url(database_url: str) -> dict:
     elif "oracle" in scheme:
         db_type = "oracle"
         default_port = 1521
+    elif scheme.startswith("dm+") or scheme in ("dm", "dameng", "dm8"):
+        db_type = "dameng"
+        default_port = 5236
     else:
         return None
 
-    return {
+    path_segment = unquote(parsed.path.lstrip("/")) if parsed.path else ""
+    result = {
         "db_type": db_type,
         "host": parsed.hostname or "localhost",
         "port": parsed.port or default_port,
-        "user": parsed.username or "",
-        "password": parsed.password or "",
-        "database": parsed.path.lstrip("/") if parsed.path else "",
+        "user": unquote(parsed.username or ""),
+        "password": unquote(parsed.password or ""),
     }
+    if db_type == "dameng":
+        # URL 路径段为 schema；实例名由 DB_NAME 提供（见 resolve_connection_database_fields）
+        result["url_schema"] = path_segment
+        result["database"] = ""
+    else:
+        result["database"] = path_segment
+    return result
+
+
+def resolve_connection_database_fields(db_info: dict) -> dict:
+    """规范化连接配置中的 database / display_name（达梦 URL 路径≠实例名）。"""
+    from app.config import settings
+
+    info = dict(db_info or {})
+    if info.get("db_type") != "dameng":
+        info.setdefault("display_name", info.get("database") or "default")
+        return info
+
+    url_schema = (info.pop("url_schema", None) or info.get("database") or "").strip()
+    instance = (settings.DB_NAME or "DAMENG").strip()
+    platform_schema = (settings.DB_SCHEMA or url_schema or "").strip()
+    info["database"] = instance
+    info["display_name"] = platform_schema or instance or "default"
+    if platform_schema:
+        extra = dict(info.get("extra_options") or {})
+        extra.setdefault("schema", platform_schema)
+        info["extra_options"] = extra
+    return info
 
 
 async def aiomysql_connect(**kwargs):
@@ -91,10 +125,13 @@ class AsyncDatabaseManagerService:
     ):
         self.db_name = db_name
         if connection is None:
-            connection = parse_database_url(settings.DATABASE_URL)
+            raw = parse_database_url(settings.DATABASE_URL)
+            if not raw:
+                raise ValueError("Invalid DATABASE_URL")
+            connection = resolve_connection_database_fields(raw)
             if not connection:
                 raise ValueError("Invalid DATABASE_URL")
-        self.db_type = connection["db_type"]
+        self.db_type = normalize_db_type(connection["db_type"])
         self.host = connection["host"]
         self.port = connection["port"]
         self.user = connection["user"]
@@ -102,6 +139,14 @@ class AsyncDatabaseManagerService:
         self.database = connection["database"]
         self.is_system = connection.get("is_system", db_name == "default")
         extra_options = connection.get("extra_options") or {}
+        if (connection.get("db_type") or "").lower().strip() in (
+            "azure_sql",
+            "azuresql",
+            "azure sql",
+        ):
+            from core.database_connection.service import merge_azure_extra_options
+
+            extra_options = merge_azure_extra_options(extra_options)
 
         if self.db_type == "postgresql":
             self._handler = PostgreSQLHandler(
@@ -122,6 +167,15 @@ class AsyncDatabaseManagerService:
             )
         elif self.db_type == "oracle":
             self._handler = OracleHandler(
+                self.host,
+                self.port,
+                self.user,
+                self.password,
+                self.database,
+                extra_options,
+            )
+        elif self.db_type == "dameng":
+            self._handler = DamengHandler(
                 self.host,
                 self.port,
                 self.user,
@@ -157,13 +211,15 @@ class AsyncDatabaseManagerService:
     def get_database_configs() -> List[Dict[str, Any]]:
         """同步获取配置（仅 default，兼容旧调用）"""
         configs = []
-        db_info = parse_database_url(settings.DATABASE_URL)
-        if db_info:
+        db_info = resolve_connection_database_fields(
+            parse_database_url(settings.DATABASE_URL) or {}
+        )
+        if db_info.get("db_type"):
             configs.append(
                 {
                     "db_name": "default",
-                    "name": db_info["database"],
-                    "display_name": db_info["database"],
+                    "name": db_info.get("display_name") or db_info["database"],
+                    "display_name": db_info.get("display_name") or db_info["database"],
                     "db_type": db_info["db_type"],
                     "host": db_info["host"],
                     "port": db_info["port"],
@@ -190,7 +246,7 @@ class AsyncDatabaseManagerService:
             return "public"
         if self.db_type == "sqlserver":
             return "dbo"
-        if self.db_type == "oracle":
+        if self.db_type in ("oracle", "dameng"):
             return getattr(self._handler, "default_schema", (self.user or "").upper())
         return ""
 
@@ -279,42 +335,53 @@ class AsyncDatabaseManagerService:
     async def create_database(self, name: str, **kwargs) -> bool:
         self.ensure_write_allowed()
         self.ensure_database_name_allowed(name)
-        if self.db_type == "oracle":
-            raise DatabaseManagerValidationError("Oracle 不支持创建 Database")
+        if self.db_type in ("oracle", "dameng"):
+            raise DatabaseManagerValidationError("Oracle/达梦 不支持创建 Database")
         return await self._handler.create_database(name, **kwargs)
 
     async def drop_database(self, name: str) -> bool:
         self.ensure_write_allowed()
         self.ensure_database_name_allowed(name)
-        if self.db_type == "oracle":
-            raise DatabaseManagerValidationError("Oracle 不支持删除 Database")
+        if self.db_type in ("oracle", "dameng"):
+            raise DatabaseManagerValidationError("Oracle/达梦 不支持删除 Database")
         return await self._handler.drop_database(name)
 
     async def rename_database(self, name: str, new_name: str) -> bool:
         self.ensure_write_allowed()
         self.ensure_database_name_allowed(name)
         self.ensure_database_name_allowed(new_name)
-        if self.db_type == "oracle":
-            raise DatabaseManagerValidationError("Oracle 不支持重命名 Database")
+        if self.db_type in ("oracle", "dameng"):
+            raise DatabaseManagerValidationError("Oracle/达梦 不支持重命名 Database")
         if self.db_type not in ("postgresql", "sqlserver"):
             raise DatabaseManagerValidationError("当前数据库类型不支持重命名 Database")
         return await self._handler.rename_database(name, new_name)
 
-    async def create_schema(self, name: str, database: str = None, owner: str = None) -> bool:
+    async def create_schema(
+        self,
+        name: str,
+        database: str = None,
+        owner: str = None,
+        password: str = None,
+        **kwargs,
+    ) -> bool:
         self.ensure_write_allowed()
         self.ensure_schema_name_allowed(name)
         if self.db_type == "oracle":
             raise DatabaseManagerValidationError("Oracle 暂不支持 Schema 创建")
+        if self.db_type == "dameng":
+            return await self._handler.create_schema(
+                name, database, owner, password=password, **kwargs
+            )
         if self.db_type not in ("postgresql", "sqlserver"):
             raise DatabaseManagerValidationError("当前数据库类型不支持 Schema 操作")
-        return await self._handler.create_schema(name, database, owner)
+        return await self._handler.create_schema(name, database, owner, **kwargs)
 
     async def drop_schema(self, name: str, database: str = None, cascade: bool = True) -> bool:
         self.ensure_write_allowed()
         self.ensure_schema_name_allowed(name)
         if self.db_type == "oracle":
             raise DatabaseManagerValidationError("Oracle 暂不支持 Schema 删除")
-        if self.db_type not in ("postgresql", "sqlserver"):
+        if self.db_type not in ("postgresql", "sqlserver", "dameng"):
             raise DatabaseManagerValidationError("当前数据库类型不支持 Schema 操作")
         return await self._handler.drop_schema(name, database, cascade)
 
@@ -322,8 +389,8 @@ class AsyncDatabaseManagerService:
         self.ensure_write_allowed()
         self.ensure_schema_name_allowed(name)
         self.ensure_schema_name_allowed(new_name)
-        if self.db_type == "oracle":
-            raise DatabaseManagerValidationError("Oracle 不支持重命名 Schema")
+        if self.db_type in ("oracle", "dameng"):
+            raise DatabaseManagerValidationError("Oracle/达梦 不支持重命名 Schema")
         if self.db_type == "sqlserver":
             raise DatabaseManagerValidationError("SQL Server 不支持重命名 Schema")
         if self.db_type != "postgresql":
@@ -333,9 +400,59 @@ class AsyncDatabaseManagerService:
     async def get_schemas(self, database: str = None) -> List[Dict[str, Any]]:
         return await self._handler.get_schemas(database)
 
-    async def get_tables(self, database: str = None, schema_name: str = None) -> List[Dict[str, Any]]:
+    async def get_tables(
+        self,
+        database: str = None,
+        schema_name: str = None,
+        include_views: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """获取表列表。
+
+        include_views=True 时把视图一并返回（table_type='VIEW'），供表单主表选择；
+        默认仍只返回基表，保持既有调用方行为不变。
+        """
         schema = schema_name or (self._default_schema() if self._uses_schema_layer() else None)
-        return await self._handler.get_tables(database, schema)
+        tables = await self._handler.get_tables(database, schema)
+        if not include_views:
+            return tables
+        return await self._merge_views(tables, database, schema)
+
+    async def _merge_views(
+        self,
+        tables: List[Dict[str, Any]],
+        database: str,
+        schema: str,
+    ) -> List[Dict[str, Any]]:
+        """把视图合并进表列表，字段形状与 TableInfo 对齐。"""
+        merged = list(tables or [])
+        try:
+            views = await self._handler.get_views(database, schema)
+        except Exception as exc:
+            logger.warning("获取视图列表失败，仅返回基表: %s", exc)
+            return merged
+
+        existing = {
+            (table.get("table_name") or "").strip().lower()
+            for table in merged
+        }
+        for view in views or []:
+            name = (view.get("view_name") or "").strip()
+            if not name or name.lower() in existing:
+                continue
+            existing.add(name.lower())
+            merged.append(
+                {
+                    "schema_name": view.get("schema_name") or schema,
+                    "table_name": name,
+                    "table_type": "VIEW",
+                    "row_count": None,
+                    "total_size": None,
+                    "total_size_bytes": 0,
+                    "description": None,
+                }
+            )
+        merged.sort(key=lambda item: (item.get("table_name") or "").lower())
+        return merged
 
     async def get_table_columns(
         self, table_name: str, schema_name: str = None, database: str = None
@@ -416,6 +533,19 @@ class AsyncDatabaseManagerService:
         order_by: str = None,
         database: str = None,
     ) -> Dict[str, Any]:
+        if self.db_type in ("oracle", "dameng") and schema_name and str(schema_name).strip():
+            if not await self._handler.connect(database):
+                return {
+                    "columns": [],
+                    "rows": [],
+                    "total": 0,
+                    "page": page,
+                    "page_size": page_size,
+                }
+            try:
+                await self._apply_session_schema(schema_name)
+            except Exception as exc:
+                logger.error("Failed to set schema before query: %s", exc)
         return await self._handler.query_data(
             table_name, schema_name, page, page_size, where, order_by, database
         )
@@ -438,8 +568,8 @@ class AsyncDatabaseManagerService:
         if self.db_type == "postgresql":
             sql = f"SET search_path TO {quote_identifier(schema, 'postgresql')}, public"
             await self._handler._run_sql_command(sql)
-        elif self.db_type == "oracle":
-            sql = f"ALTER SESSION SET CURRENT_SCHEMA = {quote_identifier(schema, 'oracle')}"
+        elif self.db_type in ("oracle", "dameng"):
+            sql = f"ALTER SESSION SET CURRENT_SCHEMA = {quote_identifier(schema, self.db_type)}"
             await self._handler._run_sql_command(sql)
         elif self.db_type == "sqlserver":
             setattr(self._handler, "_session_schema", schema)
@@ -501,22 +631,64 @@ class AsyncDatabaseManagerService:
     async def rollback_to_savepoint(self, name: str) -> None:
         await self._handler.rollback_to_savepoint(name)
 
+    async def _prepare_crud_execute(
+        self,
+        database: Optional[str] = None,
+        schema_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """CRUD 前连接目标 catalog 并设置会话 schema（与 execute_sql 对齐）。"""
+        in_tx = self.in_transaction
+        if not in_tx and not await self._connect_for_execute(database):
+            return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
+        if not in_tx and schema_name and str(schema_name).strip():
+            try:
+                await self._apply_session_schema(schema_name)
+            except Exception as exc:
+                return {
+                    "success": False,
+                    "message": f"设置 schema 失败: {exc}",
+                    "affected_rows": 0,
+                }
+        return None
+
     async def insert_data(
-        self, table_name: str, data: Dict[str, Any], schema_name: str = None
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        schema_name: str = None,
+        database: str = None,
     ) -> Dict[str, Any]:
         self.ensure_write_allowed()
+        err = await self._prepare_crud_execute(database, schema_name)
+        if err:
+            return err
         return await self._handler.insert_data(table_name, data, schema_name)
 
     async def update_data(
-        self, table_name: str, data: Dict[str, Any], where: str, schema_name: str = None
+        self,
+        table_name: str,
+        data: Dict[str, Any],
+        where: str,
+        schema_name: str = None,
+        database: str = None,
     ) -> Dict[str, Any]:
         self.ensure_write_allowed()
+        err = await self._prepare_crud_execute(database, schema_name)
+        if err:
+            return err
         return await self._handler.update_data(table_name, data, where, schema_name)
 
     async def delete_data(
-        self, table_name: str, where: str, schema_name: str = None
+        self,
+        table_name: str,
+        where: str,
+        schema_name: str = None,
+        database: str = None,
     ) -> Dict[str, Any]:
         self.ensure_write_allowed()
+        err = await self._prepare_crud_execute(database, schema_name)
+        if err:
+            return err
         return await self._handler.delete_data(table_name, where, schema_name)
 
     async def execute_ddl(

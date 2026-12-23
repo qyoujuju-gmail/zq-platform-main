@@ -80,6 +80,24 @@ export interface PaginatedResponse<T> {
   pageSize: number;
 }
 
+export interface DictImportResult {
+  dict_success: number;
+  dict_skip: number;
+  dict_fail: number;
+  item_success: number;
+  item_fail: number;
+}
+
+export type DictImportConflictMode = 'skip' | 'overwrite';
+
+export type DictItemImportConflictMode = 'append' | 'overwrite';
+
+export interface DictItemImportResult {
+  success: number;
+  skip: number;
+  fail: number;
+}
+
 // ============ 字典API ============
 
 /**
@@ -126,6 +144,52 @@ export async function updateDictApi(dictId: string, data: DictUpdateInput) {
  */
 export async function deleteDictApi(dictId: string) {
   return requestClient.delete<Dict>(`/api/core/dict/${dictId}`);
+}
+
+/**
+ * 导出字典 Excel（含字典项）
+ */
+export async function exportDictExcelApi(applicationId?: string) {
+  return requestClient.get('/api/core/dict/export/excel', {
+    params: { applicationId },
+    responseType: 'blob',
+  });
+}
+
+/**
+ * 下载字典导入模板
+ */
+export async function downloadDictTemplateApi() {
+  return requestClient.get('/api/core/dict/import/template', {
+    responseType: 'blob',
+  });
+}
+
+/**
+ * 导入字典 Excel
+ */
+export async function importDictExcelApi(
+  file: File,
+  options?: {
+    applicationId?: string;
+    conflictMode?: DictImportConflictMode;
+  },
+) {
+  const formData = new FormData();
+  formData.append('file', file);
+  return requestClient.post<{ data: DictImportResult; message: string }>(
+    '/api/core/dict/import/excel',
+    formData,
+    {
+      params: {
+        applicationId: options?.applicationId,
+        conflictMode: options?.conflictMode ?? 'skip',
+      },
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    },
+  );
 }
 
 // ============ 字典项API ============
@@ -184,4 +248,45 @@ export async function updateDictItemApi(
  */
 export async function deleteDictItemApi(dictItemId: string) {
   return requestClient.delete<DictItem>(`/api/core/dict_item/${dictItemId}`);
+}
+
+/**
+ * 导出指定字典的字典项 Excel
+ */
+export async function exportDictItemExcelApi(dictId: string) {
+  return requestClient.get('/api/core/dict_item/export/excel', {
+    params: { dictId },
+    responseType: 'blob',
+  });
+}
+
+/**
+ * 下载字典项导入模板
+ */
+export async function downloadDictItemTemplateApi() {
+  return requestClient.get('/api/core/dict_item/import/template', {
+    responseType: 'blob',
+  });
+}
+
+/**
+ * 向指定字典导入字典项 Excel
+ */
+export async function importDictItemExcelApi(
+  file: File,
+  dictId: string,
+  conflictMode: DictItemImportConflictMode = 'append',
+) {
+  const formData = new FormData();
+  formData.append('file', file);
+  return requestClient.post<{ data: DictItemImportResult; message: string }>(
+    '/api/core/dict_item/import/excel',
+    formData,
+    {
+      params: { dictId, conflictMode },
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    },
+  );
 }

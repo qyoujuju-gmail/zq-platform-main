@@ -2,7 +2,13 @@
 import type { FieldPermissions, FormPermissions } from '#/api/online-dev/form-data-api';
 import type { FormMeta } from '#/api/online-dev/form-manager';
 
-import { computed, reactive, ref } from 'vue';
+import { computed, provide, reactive, ref } from 'vue';
+import {
+  getRowPk,
+  getRowUiKey,
+  resolveFormPkField,
+  resolveSubTablePkField,
+} from '#/views/online-dev/form-render/utils/form-pk';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
@@ -18,8 +24,21 @@ import {
   updateFormDataApi,
 } from '#/api/online-dev/form-data-api';
 import PreviewItem from '#/components/form-design/components/PreviewItem.vue';
-import { runFormLoadPipeline } from '#/utils/form-lifecycle-hooks';
-import { useFormData } from '#/views/online-dev/form-manager/composables/useFormData';
+import { ensureSubmitCodeGenerators } from '#/components/form-design/utils/ensureSubmitCodeGenerators';
+import {
+  executeFormLifecycleHooks,
+  runFormLoadPipeline,
+} from '#/utils/form-lifecycle-hooks';
+import { resolveFormContainerStyle } from '#/utils/form-container-style';
+import { useFormData, normalizeMultipleFieldsInFormData } from '#/views/online-dev/form-manager/composables/useFormData';
+import {
+  getFirstListViewConfig,
+  normalizeViewsConfig,
+} from '#/views/online-dev/form-manager/views/views-config';
+import {
+  mergeListViewConfig,
+  resolveFormListContainerConfig,
+} from '#/views/online-dev/form-render/utils/form-list-container-navigation';
 
 import FormDataList from './components/FormDataList.vue';
 
@@ -51,24 +70,34 @@ const formCode = computed((): string => {
 });
 
 // 表单元数据（从 FormDataList 加载后获取）
+const pkField = computed(() => resolveFormPkField(formMeta.value));
 const formMeta = ref<FormMeta | null>(null);
+
+provide(
+  'codeGeneratorFormItems',
+  computed(() => formMeta.value?.form_config?.items || []),
+);
+provide(
+  'formDesignTableConfigs',
+  computed(() => formMeta.value?.form_config?.tableConfigs || []),
+);
 
 // 列表配置（用于 page/layout 模式跳转）
 const listConfig = computed(() => {
-  const config = formMeta.value?.list_config || {};
+  const viewsConfig = normalizeViewsConfig(
+    formMeta.value?.views_config,
+    formMeta.value?.list_config,
+  );
+  const config = mergeListViewConfig(
+    formMeta.value?.list_config,
+    getFirstListViewConfig(viewsConfig),
+  );
+  const container = resolveFormListContainerConfig(config);
   return {
-    containerType: config.containerType || 'drawer',
+    ...container,
     afterSaveAction:
       config.afterSaveAction ||
       (config.closeAfterSave === false ? 'editMode' : 'close'),
-    page: {
-      showBackButton: config.page?.showBackButton ?? true,
-      openInNewTab: config.page?.openInNewTab ?? true,
-    },
-    layout: {
-      showBackButton: config.layout?.showBackButton ?? true,
-      renderMode: config.layout?.renderMode || 'condition',
-    },
   };
 });
 
@@ -137,6 +166,15 @@ const formConf = computed(() => {
   );
 });
 
+const layoutFormContainerStyle = computed(() =>
+  resolveFormContainerStyle(formConf.value, {
+    defaultPadding: 24,
+    defaultMaxWidth: '100%',
+    borderRadius: 8,
+    noBorderRadius: 8,
+  }),
+);
+
 async function loadLayoutFormPermissions() {
   if (!formCode.value) return;
   try {
@@ -187,14 +225,20 @@ async function applyLayoutFormDetail(id: string) {
   if (subTables) {
     Object.keys(subTables).forEach((key) => {
       if (Array.isArray(subTables[key])) {
+        const subPk = resolveSubTablePkField(formMeta.value, key);
         layoutFormData[key] = subTables[key].map((row: any) => ({
           ...row,
-          _id: row.id || `${Date.now()}_${Math.random()}`,
+          _id: getRowUiKey(row, subPk),
           _isEditing: false,
         }));
       }
     });
   }
+
+  normalizeMultipleFieldsInFormData(
+    layoutFormData,
+    formMeta.value?.form_config?.items || [],
+  );
 }
 
 async function runLayoutLoadPipeline(): Promise<{ loaded: boolean }> {
@@ -220,11 +264,12 @@ async function runLayoutLoadPipeline(): Promise<{ loaded: boolean }> {
       mode: currentMode,
       formCode: formCode.value,
       formData: layoutFormData,
+      formItems: formMeta.value?.form_config?.items,
       editId: currentEditId,
       routeQuery: route.query as Record<string, any>,
       initForm: () => {
         if (formMeta.value?.form_config?.items) {
-          initFormData(formMeta.value.form_config.items);
+          initFormData(formMeta.value.form_config.items, formMeta.value.form_config.tableConfigs);
         }
       },
       fetchDetail: currentEditId
@@ -264,8 +309,13 @@ async function handleLayoutSave() {
 
   layoutSaving.value = true;
   try {
+    await ensureSubmitCodeGenerators(
+      formMeta.value!.form_config.items,
+      layoutFormData,
+      formCode.value,
+    );
     const mainData = extractMainData(formMeta.value!.form_config.items);
-    const subTables = extractSubTables(formMeta.value!.form_config.items);
+    const subTables = extractSubTables(formMeta.value!.form_config.items, formMeta.value!.form_config.tableConfigs);
 
     const payload = {
       main: mainData,
@@ -273,26 +323,73 @@ async function handleLayoutSave() {
     };
 
     const action = listConfig.value.afterSaveAction || 'close';
+    const hookMode = layoutMode.value === 'add' ? 'add' : 'edit';
+    const lifecycleHooks = formMeta.value?.form_config?.lifecycleHooks;
+
+    const beforeResult = await executeFormLifecycleHooks(
+      lifecycleHooks,
+      'beforeSubmit',
+      hookMode,
+      {
+        formCode: formCode.value,
+        formData: layoutFormData,
+        formItems: formMeta.value?.form_config?.items,
+        savedId: hookMode === 'edit' ? layoutEditId.value ?? undefined : undefined,
+        payload,
+      },
+    );
+    if (beforeResult.blocked) {
+      return;
+    }
 
     if (layoutMode.value === 'add') {
       const result = await createFormDataApi(formCode.value, payload);
+
+      await executeFormLifecycleHooks(
+        lifecycleHooks,
+        'afterSubmitSuccess',
+        'add',
+        {
+          formCode: formCode.value,
+          formData: layoutFormData,
+          formItems: formMeta.value?.form_config?.items,
+          savedId: getRowPk(result, pkField.value),
+          payload,
+          response: result,
+        },
+      );
+
       ElMessage.success('创建成功');
 
-      if (action === 'editMode' && result?.id) {
-        layoutEditId.value = result.id;
+      if (action === 'editMode' && getRowPk(result, pkField.value) != null) {
+        layoutEditId.value = getRowPk(result, pkField.value);
         layoutMode.value = 'edit';
         formDataListRef.value?.reload();
         return;
       } else if (action === 'continueAdd') {
         resetFormData();
         if (formMeta.value?.form_config?.items) {
-          initFormData(formMeta.value.form_config.items);
+          initFormData(formMeta.value.form_config.items, formMeta.value.form_config.tableConfigs);
         }
         formDataListRef.value?.reload();
         return;
       }
     } else if (layoutMode.value === 'edit') {
       await updateFormDataApi(formCode.value, layoutEditId.value!, payload);
+
+      await executeFormLifecycleHooks(
+        lifecycleHooks,
+        'afterSubmitSuccess',
+        'edit',
+        {
+          formCode: formCode.value,
+          formData: layoutFormData,
+          formItems: formMeta.value?.form_config?.items,
+          savedId: layoutEditId.value ?? undefined,
+          payload,
+        },
+      );
+
       ElMessage.success('更新成功');
       if (action !== 'close') {
         formDataListRef.value?.reload();
@@ -303,6 +400,17 @@ async function handleLayoutSave() {
     handleLayoutBack();
   } catch (error: any) {
     console.error('Failed to save form data:', error);
+    await executeFormLifecycleHooks(
+      formMeta.value?.form_config?.lifecycleHooks,
+      'afterSubmitFail',
+      layoutMode.value === 'add' ? 'add' : 'edit',
+      {
+        formCode: formCode.value,
+        formData: layoutFormData,
+        formItems: formMeta.value?.form_config?.items,
+        error,
+      },
+    );
     ElMessage.error(error.message || '保存失败');
   } finally {
     layoutSaving.value = false;
@@ -367,16 +475,16 @@ function handleAdd() {
 function handleView(row: any) {
   const containerType = listConfig.value.containerType;
   if (containerType === 'page') {
-    navigateTo(buildPath('view', row.id));
+    navigateTo(buildPath('view', getRowPk(row, pkField.value)));
   } else if (containerType === 'layout') {
     const renderMode = listConfig.value.layout.renderMode;
     if (renderMode === 'route') {
       // Layout 路由渲染模式：跳转到 form-layout 路由
-      router.push(buildPath('view', row.id, true));
+      router.push(buildPath('view', getRowPk(row, pkField.value), true));
     } else {
       // Layout 条件渲染模式：使用 v-if 切换
       layoutMode.value = 'view';
-      layoutEditId.value = row.id;
+      layoutEditId.value = getRowPk(row, pkField.value);
       loadLayoutEditData();
     }
   }
@@ -385,16 +493,16 @@ function handleView(row: any) {
 function handleEdit(row: any) {
   const containerType = listConfig.value.containerType;
   if (containerType === 'page') {
-    navigateTo(buildPath('edit', row.id));
+    navigateTo(buildPath('edit', getRowPk(row, pkField.value)));
   } else if (containerType === 'layout') {
     const renderMode = listConfig.value.layout.renderMode;
     if (renderMode === 'route') {
       // Layout 路由渲染模式：跳转到 form-layout 路由
-      router.push(buildPath('edit', row.id, true));
+      router.push(buildPath('edit', getRowPk(row, pkField.value), true));
     } else {
       // Layout 条件渲染模式：使用 v-if 切换
       layoutMode.value = 'edit';
-      layoutEditId.value = row.id;
+      layoutEditId.value = getRowPk(row, pkField.value);
       loadLayoutEditData();
     }
   }
@@ -455,22 +563,7 @@ const isLayoutContainer = computed(
         <div
           v-if="!layoutLoading && formMeta"
           class="form-container"
-          :style="{
-            width: formConf.formWidth || '100%',
-            maxWidth: formConf.formMaxWidth || '100%',
-            padding: `${formConf.formPaddingTop ?? formConf.formPadding ?? 24}px ${formConf.formPaddingRight ?? formConf.formPadding ?? 24}px ${formConf.formPaddingBottom ?? formConf.formPadding ?? 24}px ${formConf.formPaddingLeft ?? formConf.formPadding ?? 24}px`,
-            margin: `${formConf.formMarginTop ?? formConf.formMargin ?? 0}px ${formConf.formMarginRight ?? formConf.formMargin ?? 0}px ${formConf.formMarginBottom ?? formConf.formMargin ?? 0}px ${formConf.formMarginLeft ?? formConf.formMargin ?? 0}px`,
-            backgroundColor: formConf.formBackground || 'var(--el-bg-color)',
-            border: formConf.formBorder
-              ? '1px solid var(--el-border-color)'
-              : 'none',
-            borderRadius: formConf.formBorder
-              ? `${formConf.formBorderRadius || 8}px`
-              : '8px',
-            boxShadow: formConf.formShadow
-              ? '0 2px 12px 0 rgba(0, 0, 0, 0.1)'
-              : 'none',
-          }"
+          :style="layoutFormContainerStyle"
         >
           <ElForm
             ref="layoutFormRef"
@@ -478,7 +571,6 @@ const isLayoutContainer = computed(
             :label-width="`${formConf.labelWidth || 100}px`"
             :label-position="formConf.labelPosition || 'right'"
             :size="formConf.size || 'default'"
-            :disabled="layoutIsReadonly"
             :style="{
               '--el-form-item-margin-bottom': `${formConf.itemSpacing || 18}px`,
             }"

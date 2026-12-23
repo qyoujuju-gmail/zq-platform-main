@@ -219,6 +219,60 @@ export async function getFormDataDetailApi(formCode: string, pk: string) {
   );
 }
 
+/** 表单附件业务上下文：能看该条数据即可读附件 */
+export interface FormFileContext {
+  formCode: string;
+  pk: string;
+}
+
+/** 表单记录附件简易元数据 */
+export interface FormFileInfoItem {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  mime_type?: null | string;
+  md5?: null | string;
+  file_ext?: null | string;
+}
+
+/** 带令牌的文件 URL 响应 */
+export interface FormFileAccessTokenUrlResponse {
+  url: string;
+  token: string;
+  expiresAt?: string;
+  expires_at?: string;
+}
+
+/**
+ * 批量获取属于某条表单记录的附件元信息（跟随 form:view）
+ */
+export async function getFormRecordFilesInfoApi(
+  context: FormFileContext,
+  fileIds: string[],
+) {
+  const ids = fileIds.filter(Boolean);
+  if (ids.length === 0) return [];
+  return requestClient.get<FormFileInfoItem[]>(
+    `/api/online_dev/form-data/${context.formCode}/detail/${context.pk}/files/info`,
+    { params: { ids: ids.join(',') } },
+  );
+}
+
+/**
+ * 获取表单记录附件的临时访问 URL（跟随 form:view）
+ */
+export async function getFormRecordFileUrlWithTokenApi(
+  context: FormFileContext,
+  fileId: string,
+  expiresIn: number = 3600,
+) {
+  return requestClient.get<FormFileAccessTokenUrlResponse>(
+    `/api/online_dev/form-data/${context.formCode}/detail/${context.pk}/files/${fileId}/access-token/url`,
+    { params: { expiresIn } },
+  );
+}
+
 /** 字段唯一值响应 */
 export interface FieldValuesResponse {
   items: { count: number; label: string; value: any }[];
@@ -273,15 +327,29 @@ export async function checkFormDataUniqueApi(
 }
 
 /**
+ * 获取当前用户在指定 form View 下的提交记录
+ */
+export async function getMySubmissionApi(formCode: string, viewId: string) {
+  return requestClient.get<{ id: string | null }>(
+    `/api/online_dev/form-data/${formCode}/my-submission`,
+    { params: { view_id: viewId } },
+  );
+}
+
+/**
  * 新增表单数据
  */
 export async function createFormDataApi(
   formCode: string,
   data: FormDataCreateInput,
+  options?: { viewId?: string },
 ) {
   return requestClient.post<Record<string, any>>(
     `/api/online_dev/form-data/${formCode}`,
     data,
+    {
+      params: options?.viewId ? { view_id: options.viewId } : undefined,
+    },
   );
 }
 
@@ -326,13 +394,14 @@ export async function batchDeleteFormDataApi(formCode: string, ids: string[]) {
 export async function exportFormDataExcelApi(
   formCode: string,
   options?: {
+    exportAsZip?: boolean;
     ids?: string[];
     includeSubTables?: boolean;
   },
 ) {
   return requestClient.download<Blob>(
     `/api/online_dev/form-data/${formCode}/export/excel`,
-    { params: options },
+    { params: options, timeout: 0 },
   );
 }
 
@@ -349,7 +418,7 @@ export async function getImportTemplateApi(formCode: string) {
 export interface ImportOptions {
   mode?: 'append' | 'overwrite'; // 导入模式：追加或覆盖
   dataHandling?: 'insert_only' | 'update_only' | 'upsert'; // 数据处理方式
-  matchField?: string; // 更新模式下的匹配字段；多个字段用逗号分隔（AND 匹配）
+  matchField?: string; // 更新模式下的匹配字段（本地补丁 §022：多个字段用逗号分隔，AND 匹配）
   validateOnly?: boolean; // 是否仅验证数据
 }
 
@@ -392,7 +461,13 @@ export interface ImportProgressData {
   processed: number;
   total: number;
   percent: number;
-  stage: 'importing' | 'parsing';
+  stage:
+    | 'importing'
+    | 'parsing'
+    | 'resolving_files'
+    | 'unpacking'
+    | 'validating'
+    | string;
   success: number;
   fail: number;
 }
@@ -715,6 +790,8 @@ export async function downloadExportTaskFileApi(
 ) {
   return requestClient.download<Blob>(
     `/api/online_dev/form-data/${formCode}/export/task/${taskId}/download`,
+    // 大 ZIP 下载可能超过默认 60s
+    { timeout: 0 },
   );
 }
 

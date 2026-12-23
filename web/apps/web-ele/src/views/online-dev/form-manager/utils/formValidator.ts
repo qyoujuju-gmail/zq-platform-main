@@ -1,6 +1,22 @@
 import { $t } from '@vben/locales';
 
+import { isRegisteredCustomBlock } from '#/components/form-design/custom-blocks/registry';
+import {
+  collectFormFieldComponents,
+} from './extractFormDesignFields';
+import { hasFdFieldTags, isFdFieldSupportedType } from '#/components/form-design/utils/fdFieldTypes';
+import {
+  collectSchemasFromTemplateNodes,
+  parseScriptTemplateStructure,
+} from '#/components/form-design/utils/parseScriptTemplate';
 import { collectDeptSelectorFields } from '#/components/form-design/utils/selectionScope';
+import {
+  flattenListColumns,
+  validateListColumnTree,
+} from '#/utils/list-column-tree';
+import { validateNestedChildTables } from './validateNestedChildTables';
+
+export { validateNestedChildTables } from './validateNestedChildTables';
 
 export interface ValidationError {
   type: 'error' | 'warning';
@@ -41,37 +57,7 @@ export function validateFormConfig(
     }
   });
 
-  // 提取所有组件（带上下文信息）
-  interface ComponentWithContext {
-    component: any;
-    parentSubTable?: string; // 所属子表单的表名
-  }
-  const allComponents: ComponentWithContext[] = [];
-
-  const traverse = (list: any[], parentSubTable?: string) => {
-    list.forEach((item) => {
-      allComponents.push({ component: item, parentSubTable });
-
-      // 如果是子表单，其 children 属于该子表单
-      if (item.type === 'sub-table' && item.children) {
-        traverse(item.children, item.field); // item.field 是表名
-      } else {
-        if (item.children) traverse(item.children, parentSubTable);
-      }
-
-      if (item.columns) {
-        item.columns.forEach((col: any) => {
-          if (col.children) traverse(col.children, parentSubTable);
-        });
-      }
-      if (item.items) {
-        item.items.forEach((subItem: any) => {
-          if (subItem.children) traverse(subItem.children, parentSubTable);
-        });
-      }
-    });
-  };
-  traverse(items);
+  const allComponents = collectFormFieldComponents(items);
 
   // 2. 详细校验
   // 分别记录主表和各从表已使用的字段
@@ -82,12 +68,15 @@ export function validateFormConfig(
     'button',
     'button-dropdown',
     'collapse',
+    'custom-block',
     'divider',
     'grid',
     'html',
     'spacer',
     'steps',
     'tabs',
+    'zq-collapse',
+    'zq-tabs',
     'text',
     'timeline',
     'title',
@@ -187,7 +176,7 @@ export function validateFormConfig(
     }
 
     // 2.4 文件选择和图片组件的数据库类型校验
-    if (['file-selector', 'image-selector'].includes(comp.type)) {
+    if (['file-selector', 'image-selector', 'image-compress-upload'].includes(comp.type)) {
       // 获取字段的数据库类型
       let fieldType = '';
 
@@ -300,7 +289,7 @@ export function validateFormConfig(
         (fieldType.includes('int') && !fieldType.includes('point')) ||
         fieldType.includes('serial');
 
-      const integerChoiceComponents = ['select', 'radio', 'checkbox'];
+      const integerChoiceComponents = ['select', 'radio', 'checkbox', 'transfer'];
 
       // 非数字类型组件列表（文本、选择等）
       const nonNumericComponents = [
@@ -309,6 +298,7 @@ export function validateFormConfig(
         'select',
         'radio',
         'checkbox',
+        'transfer',
         'cascader',
         'tree-select',
         'date-picker',
@@ -318,6 +308,7 @@ export function validateFormConfig(
         'switch',
         'file-selector',
         'image-selector',
+        'image-compress-upload',
         'region-selector',
         'user-selector',
         'dept-selector',
@@ -326,6 +317,9 @@ export function validateFormConfig(
         'table-selector',
         'linked-field',
         'scan-input',
+        'code-editor',
+        'json-visual-editor',
+        'zq-mark',
         'current-user',
         'current-datetime',
         'code-generator',
@@ -460,14 +454,18 @@ export function validateFormConfig(
       // JSON 类型字段只能使用特定组件；select 仅多选模式允许
       const allowedForJsonField = [
         'checkbox',
+        'transfer',
         'cascader',
         'tree-select',
         'region-selector',
         'file-selector',
         'image-selector',
+        'image-compress-upload',
         'sub-table',
         'textarea',
         'input',
+        'code-editor',
+        'json-visual-editor',
         'linked-field',
         'table-selector',
         'form-selector',
@@ -500,6 +498,57 @@ export function validateFormConfig(
             component: compName,
           });
         }
+      }
+
+      if (comp.type === 'transfer') {
+        const isListStorageField =
+          isJsonField ||
+          fieldType.includes('varchar') ||
+          fieldType.includes('char') ||
+          fieldType.includes('text');
+        if (!isListStorageField) {
+          errors.push({
+            type: 'warning',
+            message: $t('form-design.validator.transferFieldType', {
+              field: comp.field,
+              fieldType: fieldType.toUpperCase(),
+            }),
+            component: compName,
+          });
+        }
+      }
+    }
+
+    // 2.7.1 穿梭框选项为空校验
+    if (comp.type === 'transfer') {
+      const ds = comp.dataSource;
+      const hasDynamicSource = ds && ds.type && ds.type !== 'static';
+      if (!hasDynamicSource && (!comp.options || comp.options.length === 0)) {
+        errors.push({
+          type: 'warning',
+          message: $t('form-design.validator.transferEmptyOptions', {
+            field: comp.field,
+          }),
+          component: compName,
+        });
+      }
+
+      const minSelected = comp.transferConfig?.minSelected;
+      const maxSelected = comp.transferConfig?.maxSelected;
+      if (
+        minSelected !== undefined &&
+        maxSelected !== undefined &&
+        minSelected > maxSelected
+      ) {
+        errors.push({
+          type: 'warning',
+          message: $t('form-design.validator.transferMinMaxInvalid', {
+            field: comp.field,
+            min: minSelected,
+            max: maxSelected,
+          }),
+          component: compName,
+        });
       }
     }
 
@@ -619,6 +668,158 @@ export function validateFormConfig(
     }
   }
 
+  errors.push(...validateCustomBlocks(items));
+  errors.push(...validateNestedChildTables(items, tableConfigs));
+
+  return errors;
+}
+
+/**
+ * 校验模板中的 fd-field 声明式组件
+ */
+function validateFdFieldTemplate(
+  templateHtml: string,
+  compName: string,
+): ValidationError[] {
+  const errors: ValidationError[] = [];
+  if (!hasFdFieldTags(templateHtml)) return errors;
+
+  const { nodes, errors: parseErrors } = parseScriptTemplateStructure(templateHtml);
+  for (const msg of parseErrors) {
+    errors.push({
+      type: 'error',
+      message: msg,
+      component: compName,
+      category: 'customBlock',
+    });
+  }
+
+  const schemas = collectSchemasFromTemplateNodes(nodes);
+  const walk = (list: typeof schemas) => {
+    for (const schema of list) {
+      if (!isFdFieldSupportedType(schema.type)) {
+        errors.push({
+          type: 'error',
+          message: $t('form-manager.validator.fdFieldUnknownType', {
+            type: schema.type,
+          }),
+          component: compName,
+          category: 'customBlock',
+        });
+      }
+      if (schema.type === 'sub-table') {
+        for (const col of schema.children || []) {
+          if (!col.field) {
+            errors.push({
+              type: 'warning',
+              message: $t('form-manager.validator.fdFieldSubTableColumnNoField'),
+              component: compName,
+              category: 'customBlock',
+            });
+          }
+        }
+      }
+      if (schema.children) walk(schema.children);
+      if (schema.columns) {
+        schema.columns.forEach((col) => walk(col.children || []));
+      }
+      if (schema.items) {
+        schema.items.forEach((item) => walk(item.children || []));
+      }
+    }
+  };
+  walk(schemas);
+  return errors;
+}
+
+/**
+ * 校验自定义区块配置
+ */
+export function validateCustomBlocks(items: any[]): ValidationError[] {
+  const errors: ValidationError[] = [];
+
+  const traverse = (list: any[]) => {
+    if (!list?.length) return;
+    for (const item of list) {
+      if (item.type === 'custom-block') {
+        const compName = item.label || $t('form-design.material.components.customBlock');
+        const props = item.props || {};
+        const renderMode = props.renderMode;
+
+        if (!renderMode) {
+          errors.push({
+            type: 'error',
+            message: $t('form-manager.validator.customBlockNoRenderMode'),
+            component: compName,
+            category: 'customBlock',
+          });
+        } else if (renderMode === 'registered') {
+          if (!props.componentKey) {
+            errors.push({
+              type: 'error',
+              message: $t('form-manager.validator.customBlockNoComponent'),
+              component: compName,
+              category: 'customBlock',
+            });
+          } else if (!isRegisteredCustomBlock(props.componentKey)) {
+            errors.push({
+              type: 'error',
+              message: $t('form-manager.validator.customBlockUnknownComponent'),
+              component: compName,
+              category: 'customBlock',
+            });
+          }
+        } else if (renderMode === 'script') {
+          const hasMounted = !!props.mountedScript?.trim();
+          const hasTemplate = !!props.templateHtml?.trim();
+          if (!hasMounted && !hasTemplate) {
+            errors.push({
+              type: 'error',
+              message: $t('form-manager.validator.customBlockScriptEmpty'),
+              component: compName,
+              category: 'customBlock',
+            });
+          }
+          if (props.scriptDeps?.length && !props.updatedScript?.trim()) {
+            errors.push({
+              type: 'warning',
+              message: $t('form-manager.validator.customBlockUpdatedScriptMissing'),
+              component: compName,
+              category: 'customBlock',
+            });
+          }
+          if (props.templateHtml?.trim()) {
+            errors.push(...validateFdFieldTemplate(props.templateHtml, compName));
+          }
+        }
+
+        if (renderMode === 'registered') {
+          const componentProps = props.componentProps;
+          if (
+            componentProps != null &&
+            (typeof componentProps !== 'object' || Array.isArray(componentProps))
+          ) {
+            errors.push({
+              type: 'error',
+              message: $t('form-manager.validator.customBlockInvalidProps'),
+              component: compName,
+              category: 'customBlock',
+            });
+          }
+        }
+      }
+
+      if (item.children) traverse(item.children);
+      if (item.columns) {
+        item.columns.forEach((col: any) => traverse(col.children || []));
+      }
+      if (item.items) {
+        item.items.forEach((sub: any) => traverse(sub.children || []));
+      }
+    }
+  };
+
+  traverse(items);
   return errors;
 }
 
@@ -634,6 +835,7 @@ export function validateBeforeSave(
   tableConfigs: any[],
   listConfig: any,
   formFields: any[],
+  viewsConfig?: any,
 ): ValidationError[] {
   const errors: ValidationError[] = [];
 
@@ -643,6 +845,10 @@ export function validateBeforeSave(
     e.category = 'form';
     errors.push(e);
   });
+
+  // 1.1 表单内按钮动作配置校验
+  const formButtonErrors = validateFormActionButtons(formConfig.items);
+  errors.push(...formButtonErrors);
 
   // 2. 校验列表设计中的列配置
   const columnErrors = validateListColumns(
@@ -664,6 +870,118 @@ export function validateBeforeSave(
   const customButtonErrors = validateCustomButtons(listConfig);
   errors.push(...customButtonErrors);
 
+  // 6. 校验列表固定按钮操作钩子
+  const buttonHookErrors = validateButtonHooks(listConfig);
+  errors.push(...buttonHookErrors);
+
+  // 7. 校验数据源视图
+  const dataSourceViewErrors = validateDataSourceViews(viewsConfig);
+  errors.push(...dataSourceViewErrors);
+
+  // 8. 校验主键配置
+  errors.push(...validateTablePrimaryKeys(tableConfigs, formConfig.items));
+
+  return errors;
+}
+
+function collectWritableFormFields(items: any[]): Set<string> {
+  const fields = new Set<string>();
+  const walk = (list: any[]) => {
+    for (const item of list || []) {
+      if (item?.field) fields.add(item.field);
+      if (Array.isArray(item?.children)) walk(item.children);
+      if (Array.isArray(item?.items)) {
+        for (const sub of item.items) {
+          if (Array.isArray(sub?.children)) walk(sub.children);
+        }
+      }
+      if (Array.isArray(item?.columns)) {
+        for (const col of item.columns) {
+          if (Array.isArray(col?.children)) walk(col.children);
+        }
+      }
+    }
+  };
+  walk(items);
+  return fields;
+}
+
+/** 校验 tableConfigs 单列主键与 form_field 策略 */
+export function validateTablePrimaryKeys(
+  tableConfigs: any[],
+  formItems: any[] = [],
+): ValidationError[] {
+  const errors: ValidationError[] = [];
+  const writable = collectWritableFormFields(formItems);
+
+  for (const table of tableConfigs || []) {
+    if (!table?.tableName) continue;
+    const fields = table.fields || [];
+    const pkNames = fields
+      .filter((f: any) => f?.isPrimaryKey && f?.name)
+      .map((f: any) => f.name as string);
+    const fieldNames = new Set(
+      fields.map((f: any) => f?.name).filter(Boolean) as string[],
+    );
+    if (pkNames.length === 0) {
+      // 兼容旧配置：有 id 列或无字段定义时回退 id，不阻断
+      if (fieldNames.size > 0 && !fieldNames.has('id')) {
+        errors.push({
+          type: 'error',
+          category: 'database',
+          message: `表 ${table.tableName} 未标记主键且无 id 列，请勾选唯一主键字段`,
+          component: table.tableName,
+        });
+      }
+    } else if (pkNames.length > 1) {
+      errors.push({
+        type: 'error',
+        category: 'database',
+        message: `表 ${table.tableName} 不支持复合主键（当前 ${pkNames.length} 个）`,
+        component: table.tableName,
+      });
+    } else {
+      const strategy =
+        table.pkStrategy ||
+        (pkNames[0] === 'id' ? 'auto_uuid' : 'form_field');
+      if (
+        strategy === 'form_field' &&
+        table.type === 'main' &&
+        formItems?.length &&
+        !writable.has(pkNames[0])
+      ) {
+        errors.push({
+          type: 'warning',
+          category: 'database',
+          message: `表 ${table.tableName} 策略为「由表单字段填写」时，主键列 ${pkNames[0]} 建议出现在表单可写字段中`,
+          component: pkNames[0],
+        });
+      }
+    }
+  }
+  return errors;
+}
+
+/**
+ * 校验数据源视图：已创建的 dataSource View 必须配置 dataSourceCode
+ */
+function validateDataSourceViews(viewsConfig: any): ValidationError[] {
+  const errors: ValidationError[] = [];
+  const views = Array.isArray(viewsConfig?.views) ? viewsConfig.views : [];
+  for (const view of views) {
+    if (view?.type !== 'dataSource') continue;
+    const code = String(view?.config?.dataSourceCode || '').trim();
+    if (!code) {
+      errors.push({
+        type: 'error',
+        message: $t('form-manager.validator.dataSourceViewNoCode', {
+          name: view?.name || $t('form-manager.views.types.dataSource'),
+        }),
+        component: view?.name || $t('form-manager.views.types.dataSource'),
+        category: 'views',
+      });
+    }
+  }
   return errors;
 }
 
@@ -681,13 +999,11 @@ function validateListColumns(
     return errors;
   }
 
-  // 构建有效字段集合（表单字段 + 数据库字段）
   const validFields = new Set<string>();
   formFields.forEach((f) => {
     if (f.field) validFields.add(f.field);
   });
 
-  // 添加数据库中的所有字段（包括系统字段）
   const mainTable = tableConfigs.find((t: any) => t.type === 'main');
   if (mainTable?.fields) {
     mainTable.fields.forEach((f: any) => {
@@ -695,35 +1011,56 @@ function validateListColumns(
     });
   }
 
-  // 调试日志
-  console.log('[validateListColumns] validFields:', [...validFields]);
-  console.log(
-    '[validateListColumns] columns:',
-    listConfig.columns.map((c: any) => c.field),
-  );
-
-  // 校验每个列配置
-  listConfig.columns.forEach((col: any) => {
-    if (!col.field) {
+  const treeIssues = validateListColumnTree(listConfig.columns);
+  for (const issue of treeIssues) {
+    if (issue.message === 'columnNoField') {
       errors.push({
         type: 'warning',
         message: $t('form-manager.validator.columnNoField'),
-        component:
-          col.label || col.title || $t('form-manager.validator.unknownColumn'),
+        component: issue.field || $t('form-manager.validator.unknownColumn'),
         category: 'list',
       });
-      return;
+    } else if (issue.message === 'duplicateField' && issue.field) {
+      errors.push({
+        type: 'error',
+        message: $t('form-manager.validator.duplicateListColumnField', {
+          field: issue.field,
+        }),
+        component: issue.field,
+        category: 'list',
+      });
+    } else if (issue.message === 'emptyGroupLabel') {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.emptyGroupLabel'),
+        component: $t('form-manager.listDesign.columnGroup'),
+        category: 'list',
+      });
+    } else if (issue.message === 'emptyGroup') {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.emptyGroup'),
+        component: $t('form-manager.listDesign.columnGroup'),
+        category: 'list',
+      });
+    } else if (issue.message === 'duplicateGroupId') {
+      errors.push({
+        type: 'error',
+        message: $t('form-manager.validator.duplicateGroupId'),
+        category: 'list',
+      });
     }
+  }
 
-    // 检查字段是否存在
+  flattenListColumns(listConfig.columns).forEach((col) => {
+    if (!col.field) return;
     if (!validFields.has(col.field)) {
-      console.log('[validateListColumns] Field not found:', col.field);
       errors.push({
         type: 'error',
         message: $t('form-manager.validator.columnFieldNotExist', {
           field: col.field,
         }),
-        component: col.label || col.title || col.field,
+        component: col.label || col.field,
         category: 'list',
       });
     }
@@ -793,6 +1130,70 @@ function validateQueryFields(
     }
   });
 
+  return errors;
+}
+
+/**
+ * 校验表单设计器内按钮 / 下拉菜单项的动作配置
+ */
+function validateFormActionButtons(items: any[]): ValidationError[] {
+  const errors: ValidationError[] = [];
+
+  const checkAction = (
+    action: { actionType?: string; actionPrintTemplateIds?: unknown },
+    componentName: string,
+  ) => {
+    if (action?.actionType !== 'printTemplate') return;
+    const ids = Array.isArray(action.actionPrintTemplateIds)
+      ? action.actionPrintTemplateIds.filter(Boolean)
+      : [];
+    if (ids.length === 0) {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.formButtonNoPrintTemplate'),
+        component: componentName,
+        category: 'form',
+      });
+    }
+  };
+
+  const walk = (list: any[]) => {
+    if (!list?.length) return;
+    for (const item of list) {
+      if (item?.type === 'button') {
+        const name =
+          item.props?.buttonText ||
+          item.label ||
+          $t('form-manager.validator.formButton');
+        checkAction(item.props || {}, name);
+      } else if (item?.type === 'button-dropdown') {
+        const dropdownName =
+          item.props?.triggerText ||
+          item.label ||
+          $t('form-manager.validator.formButtonDropdown');
+        for (const menuItem of item.items || []) {
+          const menuName =
+            menuItem?.label ||
+            `${dropdownName} / ${$t('form-manager.validator.formButtonMenuItem')}`;
+          checkAction(menuItem || {}, menuName);
+        }
+      }
+
+      if (Array.isArray(item?.children)) walk(item.children);
+      if (Array.isArray(item?.items)) {
+        for (const sub of item.items) {
+          if (Array.isArray(sub?.children)) walk(sub.children);
+        }
+      }
+      if (Array.isArray(item?.columns)) {
+        for (const col of item.columns) {
+          if (Array.isArray(col?.children)) walk(col.children);
+        }
+      }
+    }
+  };
+
+  walk(items);
   return errors;
 }
 
@@ -882,12 +1283,166 @@ function validateCustomButtons(listConfig: any): ValidationError[] {
     }
 
     // 校验操作类型配置
+    if (btn.actionType === 'agent') {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.customButtonAgentDeprecated'),
+        component: btnName,
+        category: 'customButton',
+      });
+    }
+
     if (btn.actionType === 'link' && !btn.actionConfig?.url) {
       errors.push({
         type: 'error',
         message: $t('form-manager.validator.customButtonLinkNoUrl'),
         component: btnName,
         category: 'customButton',
+      });
+    }
+
+    if (btn.actionType === 'redirect' && !btn.actionConfig?.url) {
+      errors.push({
+        type: 'error',
+        message: $t('form-manager.validator.customButtonRedirectNoUrl'),
+        component: btnName,
+        category: 'customButton',
+      });
+    }
+
+    if (
+      btn.actionType === 'script' &&
+      !btn.actionConfig?.script?.trim()
+    ) {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.customButtonNoScript'),
+        component: btnName,
+        category: 'customButton',
+      });
+    }
+
+    if (btn.actionType === 'dataSource' && !btn.actionConfig?.dataSourceCode) {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.customButtonNoDataSource'),
+        component: btnName,
+        category: 'customButton',
+      });
+    }
+
+    if (btn.actionType === 'workflow' && !btn.actionConfig?.workflowId) {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.customButtonNoWorkflow'),
+        component: btnName,
+        category: 'customButton',
+      });
+    }
+
+    if (btn.actionType === 'page' && !btn.actionConfig?.pageCode) {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.customButtonNoPage'),
+        component: btnName,
+        category: 'customButton',
+      });
+    }
+
+    if (btn.actionType === 'print_template') {
+      const rawIds =
+        btn.actionConfig?.printTemplateIds ?? btn.actionConfig?.templateIds;
+      const ids = Array.isArray(rawIds) ? rawIds.filter(Boolean) : [];
+      if (ids.length === 0) {
+        errors.push({
+          type: 'warning',
+          message: $t('form-manager.validator.customButtonNoPrintTemplate'),
+          component: btnName,
+          category: 'customButton',
+        });
+      }
+    }
+  });
+
+  return errors;
+}
+
+const LIST_BUTTON_KEYS = new Set([
+  'add',
+  'view',
+  'edit',
+  'delete',
+  'batchDelete',
+  'export',
+  'import',
+]);
+
+const LIST_BUTTON_EVENTS = new Set([
+  'beforeClick',
+  'afterClickSuccess',
+  'afterClickFail',
+]);
+
+const ACTION_TYPES = new Set([
+  'script',
+  'dataSource',
+  'redirect',
+  'message',
+  'workflow',
+]);
+
+function validateButtonHooks(listConfig: any): ValidationError[] {
+  const errors: ValidationError[] = [];
+
+  if (!listConfig?.buttonHooks || !Array.isArray(listConfig.buttonHooks)) {
+    return errors;
+  }
+
+  listConfig.buttonHooks.forEach((hook: any, index: number) => {
+    const hookName = `${$t('form-manager.listDesign.buttonHooks.title')} ${index + 1}`;
+
+    if (!hook.button || !LIST_BUTTON_KEYS.has(hook.button)) {
+      errors.push({
+        type: 'error',
+        message: $t('form-manager.validator.buttonHookInvalidButton'),
+        component: hookName,
+        category: 'buttonHook',
+      });
+    }
+
+    if (!hook.event || !LIST_BUTTON_EVENTS.has(hook.event)) {
+      errors.push({
+        type: 'error',
+        message: $t('form-manager.validator.buttonHookInvalidEvent'),
+        component: hookName,
+        category: 'buttonHook',
+      });
+    }
+
+    if (!hook.actionType || !ACTION_TYPES.has(hook.actionType)) {
+      errors.push({
+        type: 'error',
+        message: $t('form-manager.validator.buttonHookInvalidAction'),
+        component: hookName,
+        category: 'buttonHook',
+      });
+    }
+
+    if (hook.actionType === 'dataSource' && !hook.actionConfig?.dataSourceCode) {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.buttonHookNoDataSource'),
+        component: hookName,
+        category: 'buttonHook',
+      });
+    }
+
+    if (hook.actionType === 'workflow' && !hook.actionConfig?.workflowId) {
+      errors.push({
+        type: 'warning',
+        message: $t('form-manager.validator.buttonHookNoWorkflow'),
+        component: hookName,
+        category: 'buttonHook',
       });
     }
   });

@@ -14,7 +14,7 @@ from app.base_schema import CSTDatetime
 class LoginRequest(BaseModel):
     """登录请求"""
     username: str = Field(..., description="用户名")
-    password: str = Field(..., description="密码")
+    password: str = Field(..., description="密码（开启传输加密时为 RSA-OAEP Base64 密文）")
     captcha_id: Optional[str] = Field(None, description="图形验证码ID（失败3次后必填）")
     captcha_code: Optional[str] = Field(None, description="图形验证码（失败3次后必填）")
 
@@ -22,6 +22,27 @@ class LoginRequest(BaseModel):
 class LoginCaptchaStatusResponse(BaseModel):
     """登录验证码状态"""
     captchaRequired: bool = Field(..., description="是否需要图形验证码")
+
+
+class LoginPublicKeyResponse(BaseModel):
+    """登录密码加密公钥"""
+    enabled: bool = Field(..., description="是否启用密码传输加密")
+    publicKey: str = Field(default="", description="RSA 公钥 PEM（SubjectPublicKeyInfo）")
+    algorithm: str = Field(default="RSA-OAEP-SHA256", description="加密算法")
+    maxAgeSeconds: int = Field(default=120, description="密文时间戳有效窗口（秒）")
+
+
+class PasswordPolicyResponse(BaseModel):
+    """密码复杂度策略（供前端表单提示与校验）"""
+    enableLoginPasswordEncrypt: bool = Field(default=False, description="登录密码传输加密")
+    enablePasswordComplexity: bool = Field(default=False, description="是否启用密码复杂度")
+    minLength: int = Field(default=8, description="最小长度")
+    maxLength: int = Field(default=64, description="最大长度")
+    requireUppercase: bool = Field(default=True, description="须包含大写字母")
+    requireLowercase: bool = Field(default=True, description="须包含小写字母")
+    requireDigit: bool = Field(default=True, description="须包含数字")
+    requireSpecialChar: bool = Field(default=False, description="须包含特殊字符")
+    forbidUsername: bool = Field(default=True, description="禁止包含用户名")
 
 
 class TokenResponse(BaseModel):

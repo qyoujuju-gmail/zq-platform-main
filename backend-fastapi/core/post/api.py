@@ -145,7 +145,7 @@ async def check_post_unique(
 @router.post("/batch/delete", response_model=PostBatchDeleteOut, summary="批量删除岗位")
 async def batch_delete_posts(
     data: PostBatchDeleteIn,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """批量删除岗位"""
@@ -344,7 +344,7 @@ async def update_post(
 @router.delete("/{post_id}", response_model=ResponseModel, summary="删除岗位")
 async def delete_post(
     post_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除岗位"""

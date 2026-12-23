@@ -10,6 +10,28 @@ type LayoutType =
 type ThemeModeType = 'auto' | 'dark' | 'light';
 
 /**
+ * 页面背景渐变类型（light / dark 各自独立配置，预设 type 名共用）
+ */
+type LightBackgroundType =
+  | 'aurora'
+  | 'blue-pink'
+  | 'blue-red'
+  | 'cool-sky'
+  | 'custom'
+  | 'cyan-coral'
+  | 'default'
+  | 'lavender'
+  | 'lemon-cream'
+  | 'mint'
+  | 'ocean-breeze'
+  | 'peach'
+  | 'rose-mist'
+  | 'soft-blue'
+  | 'sunrise'
+  | 'sunset-glow'
+  | (Record<never, never> & string);
+
+/**
  * 偏好设置按钮位置
  * fixed 固定在右侧
  * header 顶栏
@@ -111,6 +133,7 @@ export type {
   LayoutHeaderMenuAlignType,
   LayoutHeaderModeType,
   LayoutType,
+  LightBackgroundType,
   LoginExpiredModeType,
   NavigationStyleType,
   PageTransitionType,

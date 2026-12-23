@@ -69,6 +69,35 @@ class BaseService(Generic[T, CreateSchema, UpdateSchema]):
                     display_name=cls.RESOURCE_DISPLAY_NAME
                 )
     
+    @staticmethod
+    def apply_create_audit_fields(
+        db_obj: Any,
+        current_user_id: Optional[str] = None,
+        dept_id: Optional[str] = None,
+    ) -> None:
+        """填充创建审计字段（sys_creator_id / sys_modifier_id / sys_dept_id）"""
+        user_info = get_current_user_info_from_context()
+        user_id = current_user_id or (user_info.get('user_id') if user_info else None)
+        if user_id:
+            if hasattr(db_obj, 'sys_creator_id'):
+                db_obj.sys_creator_id = user_id
+            if hasattr(db_obj, 'sys_modifier_id'):
+                db_obj.sys_modifier_id = user_id
+        if hasattr(db_obj, 'sys_dept_id'):
+            resolved_dept = dept_id or (user_info.get('dept_id') if user_info else None)
+            if resolved_dept:
+                db_obj.sys_dept_id = resolved_dept
+
+    @staticmethod
+    def apply_update_audit_fields(
+        db_obj: Any,
+        current_user_id: Optional[str] = None,
+    ) -> None:
+        """填充更新审计字段（sys_modifier_id）"""
+        user_id = current_user_id or get_current_user_id_from_context()
+        if user_id and hasattr(db_obj, 'sys_modifier_id'):
+            db_obj.sys_modifier_id = user_id
+    
     @classmethod
     async def create(
         cls,
@@ -88,20 +117,7 @@ class BaseService(Generic[T, CreateSchema, UpdateSchema]):
         """
         db_obj = cls.model(**data.model_dump())
         
-        # 从上下文获取用户信息
-        user_info = get_current_user_info_from_context()
-        
-        # 自动设置创建人ID
-        # 优先使用传入的 current_user_id，如果没有则从上下文获取
-        user_id = current_user_id or (user_info.get('user_id') if user_info else None)
-        if user_id and hasattr(db_obj, 'sys_creator_id'):
-            db_obj.sys_creator_id = user_id
-        
-        # 自动设置部门ID
-        if user_info and hasattr(db_obj, 'sys_dept_id'):
-            dept_id = user_info.get('dept_id')
-            if dept_id:
-                db_obj.sys_dept_id = dept_id
+        cls.apply_create_audit_fields(db_obj, current_user_id=current_user_id)
         
         db.add(db_obj)
         if auto_commit:
@@ -201,13 +217,9 @@ class BaseService(Generic[T, CreateSchema, UpdateSchema]):
         update_data = data.model_dump(exclude_unset=True)
         for field, value in update_data.items():
             setattr(db_obj, field, value)
-        
-        # 自动设置修改人ID
-        # 优先使用传入的 current_user_id，如果没有则从上下文获取
-        user_id = current_user_id or get_current_user_id_from_context()
-        if user_id and hasattr(db_obj, 'sys_modifier_id'):
-            db_obj.sys_modifier_id = user_id
-        
+
+        cls.apply_update_audit_fields(db_obj, current_user_id=current_user_id)
+
         if auto_commit:
             await db.commit()
             await db.refresh(db_obj)
@@ -346,10 +358,7 @@ class BaseService(Generic[T, CreateSchema, UpdateSchema]):
         for field, value in update_data.items():
             setattr(db_obj, field, value)
         
-        # 自动设置修改人ID
-        user_id = current_user_id or user_info.get("user_id")
-        if user_id and hasattr(db_obj, 'sys_modifier_id'):
-            db_obj.sys_modifier_id = user_id
+        cls.apply_update_audit_fields(db_obj, current_user_id=current_user_id or user_info.get("user_id"))
         
         if auto_commit:
             await db.commit()

@@ -83,6 +83,24 @@ function generateParts(conf: any) {
 
           break;
         }
+        case 'zq-collapse': {
+          const title = item.props?.title || '';
+          const variant = item.props?.variant
+            ? ` variant="${item.props.variant}"`
+            : '';
+          const arrowPosition = item.props?.arrowPosition
+            ? ` arrow-position="${item.props.arrowPosition}"`
+            : '';
+          const defaultExpanded =
+            item.props?.defaultExpanded === false
+              ? ' :default-expanded="false"'
+              : '';
+          html += `${space}<ZqCollapsePanel title="${title}"${variant}${arrowPosition}${defaultExpanded}${vIf}>\n`;
+          html += traverse(item.children || [], indent + 2);
+          html += `${space}</ZqCollapsePanel>\n`;
+
+          break;
+        }
         case 'divider': {
           // 分割线
           const props = Object.entries(item.props)
@@ -129,6 +147,19 @@ function generateParts(conf: any) {
             html += `${space}  </el-tab-pane>\n`;
           });
           html += `${space}</el-tabs>\n`;
+
+          break;
+        }
+        case 'zq-tabs': {
+          const vertical = item.props?.vertical ? ' vertical' : '';
+          const width = item.props?.width ? ` width="${item.props.width}"` : '';
+          html += `${space}<ZqTabs model-value="${item.items?.[0]?.name || '1'}"${vertical}${width}${vIf}>\n`;
+          item.items?.forEach((subItem: any) => {
+            html += `${space}  <ZqTab key="${subItem.name}" label="${subItem.label}">\n`;
+            html += traverse(subItem.children, indent + 4);
+            html += `${space}  </ZqTab>\n`;
+          });
+          html += `${space}</ZqTabs>\n`;
 
           break;
         }
@@ -214,9 +245,13 @@ const handleReset = () => {
 }
 
 function getItemDefaultValue(item: any) {
-  if (item.type === 'checkbox') return [];
+  if (item.type === 'checkbox' || item.type === 'transfer') return [];
   if (['input-number', 'rate', 'slider'].includes(item.type)) return 0;
   if (item.type === 'switch') return false;
+  if (item.type === 'code-editor' || item.type === 'zq-mark') return '';
+  if (item.type === 'json-visual-editor') {
+    return item.props?.rootAsObject === false ? null : {};
+  }
   return null;
 }
 
@@ -253,6 +288,7 @@ function generateComponentTag(item: any) {
     select: 'el-select',
     radio: 'el-radio-group',
     checkbox: 'el-checkbox-group',
+    transfer: 'el-transfer',
     date: 'el-date-picker',
     'input-number': 'el-input-number',
     time: 'el-time-picker',
@@ -261,6 +297,9 @@ function generateComponentTag(item: any) {
     rate: 'el-rate',
     color: 'el-color-picker',
     'rich-text': 'RichTextEditor',
+    'code-editor': 'CodeEditor',
+    'json-visual-editor': 'JsonVisualEditor',
+    'zq-mark': 'ZqMarkEditorForm',
   };
 
   const tagName = tagMap[item.type] || 'el-input';
@@ -274,6 +313,21 @@ function generateComponentTag(item: any) {
   // 富文本组件
   if (item.type === 'rich-text') {
     return `<RichTextEditor v-model="formData.${item.field}" ${props} />`;
+  }
+
+  // 代码编辑组件
+  if (item.type === 'code-editor') {
+    return `<CodeEditor v-model="formData.${item.field}" ${props} />`;
+  }
+
+  // JSON 可视化编辑组件
+  if (item.type === 'json-visual-editor') {
+    return `<JsonVisualEditor v-model="formData.${item.field}" ${props} />`;
+  }
+
+  // ZqMark Markdown 编辑器
+  if (item.type === 'zq-mark') {
+    return `<ZqMarkEditorForm v-model="formData.${item.field}" ${props} />`;
   }
 
   // 处理选项子组件
@@ -311,6 +365,16 @@ function generateComponentTag(item: any) {
       }
       // No default
     }
+  }
+
+  if (item.type === 'transfer' && item.options) {
+    const dataItems = item.options
+      .map(
+        (opt: any) =>
+          `{ key: ${typeof opt.value === 'string' ? `'${opt.value}'` : opt.value}, label: '${opt.label}' }`,
+      )
+      .join(', ');
+    return `<el-transfer v-model="formData.${item.field}" :data="[${dataItems}]" ${props} />`;
   }
 
   return content

@@ -276,6 +276,7 @@ def _build_model_response(model: LLMModel, provider: Optional[LLMProvider] = Non
         "id": model.id,
         "provider_id": model.provider_id,
         "provider_name": provider.name if provider else "",
+        "provider_type": provider.provider_type if provider else "",
         "model_name": model.model_name,
         "display_name": model.display_name,
         "model_type": model.model_type or "chat",

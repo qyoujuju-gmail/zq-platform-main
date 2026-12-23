@@ -79,9 +79,9 @@ async def get_data_scope_filter(
     elif config_dict['filter_type'] == 'dept_and_children':
         # 获取部门树
         if user_info.get("dept_id"):
-            from core.auth.dept.service import DeptService
-            dept_ids = await DeptService.get_dept_and_children_ids(db, user_info.get("dept_id"))
-            config_dict['dept_ids'] = dept_ids
+            from core.dept.service import DeptService
+            descendants = await DeptService.get_descendants(db, user_info.get("dept_id"))
+            config_dict['dept_ids'] = [user_info.get("dept_id")] + [d.id for d in descendants]
         else:
             config_dict['dept_ids'] = []
     

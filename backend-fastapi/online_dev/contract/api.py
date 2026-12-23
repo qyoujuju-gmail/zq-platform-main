@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.base_schema import PaginatedResponse
+from app.db_dialect import format_datetime_value
 from online_dev.contract.schema import (
     ContractInstanceCreate,
     ContractInstanceListItem,
@@ -44,9 +45,7 @@ router = APIRouter(prefix="/contract", tags=["合同管理"])
 
 def _format_datetime(dt) -> str:
     """格式化日期时间"""
-    if dt:
-        return dt.strftime("%Y-%m-%d %H:%M:%S")
-    return ""
+    return format_datetime_value(dt)
 
 
 async def _build_template_out(template) -> dict:

@@ -91,6 +91,15 @@
   overflow: hidden;
 }
 
+/* 无 footer 时只预留 header 高度，避免底部空白条 */
+.zq-dialog.is-fullscreen.no-footer .el-dialog__body {
+  height: calc(100vh - 84px);
+}
+
+.zq-dialog.no-footer .el-dialog__footer {
+  display: none;
+}
+
 .zq-dialog.is-fullscreen .zq-dialog-body {
   height: 100%;
 }

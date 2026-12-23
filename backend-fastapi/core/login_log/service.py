@@ -82,13 +82,26 @@ class LoginLogService(BaseService[LoginLog, LoginLogCreate, LoginLogUpdate]):
             session_id: Optional[str] = None,
             remark: Optional[str] = None,
             login_type: str = "password",
+            dept_id: Optional[str] = None,
     ) -> LoginLog:
         """记录登录日志"""
+        sys_creator_id = user_id
+        sys_dept_id = dept_id
+        if user_id and not sys_dept_id:
+            from core.user.model import User
+            result = await db.execute(
+                select(User.dept_id).where(User.id == user_id)
+            )
+            sys_dept_id = result.scalar_one_or_none()
+
         login_log = LoginLog(
             username=username,
             status=status,
             login_ip=login_ip,
             user_id=user_id,
+            sys_creator_id=sys_creator_id,
+            sys_modifier_id=sys_creator_id,
+            sys_dept_id=sys_dept_id,
             failure_reason=failure_reason,
             failure_message=failure_message,
             ip_location=ip_location,

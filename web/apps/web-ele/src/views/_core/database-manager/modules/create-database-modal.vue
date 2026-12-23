@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, reactive, ref, watch } from 'vue';
 
 import { $t } from '@vben/locales';
@@ -13,7 +14,6 @@ import {
 } from 'element-plus';
 
 import { createDatabaseApi } from '#/api/core/database-manager';
-import { ZqDialog } from '#/components/zq-dialog';
 
 const props = defineProps<{
   dbName: string;

@@ -476,7 +476,8 @@ const runMessageWithExistingUserMsg = (
   cancelStream = chatApi.sendMessage(
     userMsg.content,
     inputs,
-    (event) => handleStreamEvent(event, assistantMsgId),
+    (event) =>
+      handleStreamEvent(event, currentAssistantMsgId.value || assistantMsgId),
     (error) => {
       console.error('Stream error:', error);
       updateAssistantMessage(assistantMsgId, {
@@ -547,7 +548,8 @@ const runMessage = (
   cancelStream = chatApi.sendMessage(
     userMessage,
     inputs,
-    (event) => handleStreamEvent(event, assistantMsgId),
+    (event) =>
+      handleStreamEvent(event, currentAssistantMsgId.value || assistantMsgId),
     (error) => {
       console.error('Stream error:', error);
       updateAssistantMessage(assistantMsgId, {
@@ -586,7 +588,8 @@ const resumeExecution = (userInput: any) => {
   cancelStream = chatApi.resumeExecution(
     currentRunId.value || conversationId.value || '',
     userInput,
-    (event) => handleStreamEvent(event, assistantMsgId),
+    (event) =>
+      handleStreamEvent(event, currentAssistantMsgId.value || assistantMsgId),
     (error) => {
       console.error('Resume stream error:', error);
       updateAssistantMessage(assistantMsgId, {

@@ -17,6 +17,7 @@ import {
 import { $t, getSystemLanguage, loadLocaleMessages } from '@vben/locales';
 import { preferences, updatePreferences } from '@vben/preferences';
 
+import { useDebounceFn } from '@vueuse/core';
 import {
   ElButton,
   ElDivider,
@@ -224,6 +225,7 @@ async function loadConfig() {
     logoFit.value = defaults.logo.fit;
   } finally {
     loading.value = false;
+    applyPreferences();
   }
 }
 
@@ -290,13 +292,33 @@ function applyPreferences() {
   });
 }
 
+/** 编辑时即时预览 */
+const applyPreferencesDebounced = useDebounceFn(async () => {
+  if (loading.value) return;
+  const prevLocale = preferences.app.locale;
+  applyPreferences();
+  if (appLocale.value !== prevLocale) {
+    const actualLocale =
+      appLocale.value === 'auto' ? getSystemLanguage() : appLocale.value;
+    await loadLocaleMessages(actualLocale);
+  }
+}, 80);
+
+watch(
+  () => buildConfig(),
+  () => {
+    if (loading.value) return;
+    applyPreferencesDebounced();
+  },
+  { deep: true },
+);
+
 async function save() {
   if (loading.value) return;
   try {
     applyPreferences();
 
     if (appLocale.value !== preferences.app.locale) {
-      // 如果是跟随系统，获取系统语言
       const actualLocale =
         appLocale.value === 'auto' ? getSystemLanguage() : appLocale.value;
       await loadLocaleMessages(actualLocale);

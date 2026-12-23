@@ -32,6 +32,7 @@
   "save": "保存",
   "saveSuccess": "保存成功",
   "saveError": "保存失败",
+  "livePreviewTip": "修改即时预览，点击保存后永久生效",
   "loadSuccess": "加载成功",
   "loadError": "加载失败",
   "previewConfig": "预览配置",
@@ -160,6 +161,32 @@
     "recordGetRequestsTip": "关闭后将跳过 GET 方法的 API 请求日志",
     "excludeHighFrequency": "排除高频接口",
     "excludeHighFrequencyTip": "开启后将跳过聊天、用户信息、字典、UI 偏好等高频轮询接口"
+  },
+  "passwordConfig": {
+    "title": "密码配置",
+    "sections": {
+      "transport": "传输安全",
+      "complexity": "密码复杂度"
+    },
+    "enableLoginPasswordEncrypt": "登录密码传输加密",
+    "enableLoginPasswordEncryptTip": "开启后，账号密码登录时前端使用 RSA 加密密码再提交；关闭后以明文传输（仅建议内网调试）。对应服务端 LOGIN_PASSWORD_ENCRYPT_ENABLED，界面配置优先于环境变量默认值",
+    "enablePasswordComplexity": "启用密码复杂度",
+    "enablePasswordComplexityTip": "默认关闭。开启后，修改/重置密码须满足下方规则（登录校验不受影响）",
+    "minLength": "最小长度",
+    "minLengthTip": "建议不少于 8 位，范围 6–64",
+    "maxLength": "最大长度",
+    "maxLengthTip": "建议不超过 64 位（与常见策略及 bcrypt 有效长度对齐），范围 6–64",
+    "requireLowercase": "必须包含小写字母",
+    "requireLowercaseTip": "至少包含一个 a–z 字符",
+    "requireUppercase": "必须包含大写字母",
+    "requireUppercaseTip": "至少包含一个 A–Z 字符",
+    "requireDigit": "必须包含数字",
+    "requireDigitTip": "至少包含一个 0–9 数字",
+    "requireSpecialChar": "必须包含特殊字符",
+    "requireSpecialCharTip": "至少包含一个特殊符号，如 !@#$%^&* 等",
+    "forbidUsername": "禁止包含用户名",
+    "forbidUsernameTip": "密码中不得包含该用户的用户名（不区分大小写）",
+    "complexityNoCharRuleWarning": "已开启复杂度但未勾选任何字符类型要求，将仅按长度规则校验"
   },
   "modelConfig": "模型配置",
   "model": {

@@ -1,19 +1,26 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import type { ApplicationListItem } from '#/api/core/application';
 
 import { onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 import {
   AppWindow,
+  ChevronRight,
+  Code,
   Copy,
+  Download,
   Edit,
   IconifyIcon,
+  Laptop,
   Play,
   Plus,
   Settings,
   Square,
   Trash2,
+  Upload,
 } from '@vben/icons';
 import { $t } from '@vben/locales';
 
@@ -23,7 +30,6 @@ import {
   ElEmpty,
   ElInput,
   ElMessage,
-  ElMessageBox,
   ElPagination,
   ElTag,
   ElTooltip,
@@ -35,11 +41,15 @@ import {
   getApplicationListApi,
   publishApplicationApi,
 } from '#/api/core/application';
-import ZqDialog from '#/components/zq-dialog/zq-dialog.vue';
 
 import ApplicationFormModal from './modules/application-form-modal.vue';
+import ApplicationDeleteDialog from './modules/application-delete-dialog.vue';
+import ApplicationExportDialog from './modules/export-dialog.vue';
+import ApplicationImportDialog from './modules/import-dialog.vue';
 
 defineOptions({ name: 'ApplicationList' });
+
+const router = useRouter();
 
 // 搜索关键词
 const searchKeyword = ref('');
@@ -50,7 +60,7 @@ const applicationList = ref<ApplicationListItem[]>([]);
 // 分页
 const pagination = ref({
   current: 1,
-  pageSize: 12,
+  pageSize: 30,
   total: 0,
 });
 
@@ -61,11 +71,20 @@ const loading = ref(false);
 const showFormModal = ref(false);
 const editingApp = ref<ApplicationListItem | null>(null);
 
-// 发布/停用对话框状态
+// 发布/停用/删除对话框状态
 const showPublishDialog = ref(false);
 const showDisableDialog = ref(false);
+const showDeleteDialog = ref(false);
+const deleteConfirmLoading = ref(false);
 const currentApp = ref<ApplicationListItem | null>(null);
 const appUrl = ref('');
+
+const showExportDialog = ref(false);
+const showImportDialog = ref(false);
+const exportApp = ref<ApplicationListItem | null>(null);
+
+const showEnterDialog = ref(false);
+const enterTargetApp = ref<ApplicationListItem | null>(null);
 
 // Element Plus Tag 类型
 type TagType =
@@ -118,22 +137,51 @@ const handleCreate = () => {
   showFormModal.value = true;
 };
 
+const handleImport = () => {
+  showImportDialog.value = true;
+};
+
+const handleExport = (app: ApplicationListItem) => {
+  exportApp.value = app;
+  showExportDialog.value = true;
+};
+
 // 编辑应用
 const handleEdit = (app: ApplicationListItem) => {
   editingApp.value = app;
   showFormModal.value = true;
 };
 
-// 进入应用（在新 tab 打开子应用）
+const openEnterChoice = (app: ApplicationListItem) => {
+  enterTargetApp.value = app;
+  showEnterDialog.value = true;
+};
+
+const closeEnterChoice = () => {
+  showEnterDialog.value = false;
+  enterTargetApp.value = null;
+};
+
+// 进入应用（同页切换，由路由守卫重拉子应用菜单）
 const handleEnter = (app: ApplicationListItem) => {
-  const subAppUrl = `${window.location.origin}/app/${app.code}`;
-  window.open(subAppUrl, '_blank');
+  void router.push(`/app/${app.code}`);
 };
 
 // 设置开发（跳转到表单管理）
 const handleDevelop = (app: ApplicationListItem) => {
-  const devUrl = `${window.location.origin}/app-dev/${app.code}/form-manager`;
-  window.open(devUrl, '_blank');
+  void router.push(`/app-dev/${app.code}/form-manager`);
+};
+
+const confirmEnterDev = () => {
+  if (!enterTargetApp.value) return;
+  handleDevelop(enterTargetApp.value);
+  closeEnterChoice();
+};
+
+const confirmEnterApp = () => {
+  if (!enterTargetApp.value) return;
+  handleEnter(enterTargetApp.value);
+  closeEnterChoice();
 };
 
 // 发布应用
@@ -183,22 +231,24 @@ const confirmDisable = async () => {
 };
 
 // 删除应用
-const handleDelete = async (app: ApplicationListItem) => {
+const handleDelete = (app: ApplicationListItem) => {
+  currentApp.value = app;
+  showDeleteDialog.value = true;
+};
+
+// 确认删除
+const confirmDelete = async () => {
+  if (!currentApp.value) return;
+  deleteConfirmLoading.value = true;
   try {
-    await ElMessageBox.confirm(
-      $t('application.deleteConfirmMsg', { name: app.name }),
-      $t('application.deleteConfirm'),
-      {
-        confirmButtonText: $t('application.confirm'),
-        cancelButtonText: $t('application.cancel'),
-        type: 'warning',
-      },
-    );
-    await deleteApplicationApi(app.id);
+    await deleteApplicationApi(currentApp.value.id);
     ElMessage.success($t('application.deleteSuccess'));
+    showDeleteDialog.value = false;
     loadApplications();
   } catch {
-    // 取消操作
+    ElMessage.error($t('application.deleteFailed'));
+  } finally {
+    deleteConfirmLoading.value = false;
   }
 };
 
@@ -251,6 +301,10 @@ onMounted(() => {
               <Plus class="mr-1 h-4 w-4" />
               {{ $t('application.createApp') }}
             </ElButton>
+            <ElButton @click="handleImport">
+              <Upload class="mr-1 h-4 w-4" />
+              {{ $t('application.importExport.importApp') }}
+            </ElButton>
           </div>
           <div class="flex items-center gap-2">
             <ElInput
@@ -280,7 +334,7 @@ onMounted(() => {
           class="group application-card cursor-pointer transition-shadow"
           :body-style="{ padding: '0' }"
           style="border: none"
-          @click="handleEnter(app)"
+          @click="openEnterChoice(app)"
         >
           <div class="p-4">
             <!-- 头部：图标 + 右侧信息区 -->
@@ -303,6 +357,14 @@ onMounted(() => {
                     class="flex flex-shrink-0 items-center -space-x-1 opacity-0 transition-opacity group-hover:opacity-100"
                     @click.stop
                   >
+                    <ElTooltip
+                      :content="$t('application.importExport.exportApp')"
+                      placement="top"
+                    >
+                      <ElButton text size="small" @click="handleExport(app)">
+                        <Download class="h-3.5 w-3.5" />
+                      </ElButton>
+                    </ElTooltip>
                     <ElTooltip
                       :content="$t('application.develop')"
                       placement="top"
@@ -358,11 +420,8 @@ onMounted(() => {
               </div>
             </div>
             <!-- 描述 -->
-            <div
-              v-if="app.description"
-              class="text-muted-foreground mb-4 line-clamp-1 text-xs"
-            >
-              {{ app.description }}
+            <div class="text-muted-foreground mb-4 line-clamp-1 text-xs">
+              {{ app.description?.trim() || $t('common.noDescription') }}
             </div>
             <!-- 第三行：标签 + 创建时间 -->
             <div class="flex items-center justify-between">
@@ -403,7 +462,7 @@ onMounted(() => {
             v-model:current-page="pagination.current"
             v-model:page-size="pagination.pageSize"
             :total="pagination.total"
-            :page-sizes="[12, 24, 36, 48]"
+            :page-sizes="[30, 60, 90]"
             :pager-count="7"
             layout="total, sizes, prev, pager, next, jumper"
             background
@@ -421,6 +480,72 @@ onMounted(() => {
       :application="editingApp"
       @success="handleSaveSuccess"
     />
+
+    <!-- 进入方式选择 -->
+    <ZqDialog
+      v-model="showEnterDialog"
+      :title="$t('application.enterChoiceTitle')"
+      width="560px"
+      :show-footer="false"
+      :show-fullscreen-button="false"
+      :close-on-click-modal="true"
+    >
+      <div class="mx-4 mb-8 mt-4">
+        <!-- <p
+          v-if="enterTargetApp"
+          class="text-muted-foreground mb-4 truncate text-sm"
+        >
+          {{ enterTargetApp.name }}
+          <span class="font-mono">({{ enterTargetApp.code }})</span>
+        </p> -->
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <button
+            type="button"
+            class="enter-choice-card group/card"
+            @click="confirmEnterDev"
+          >
+            <div class="flex w-full items-center gap-3">
+              <div
+                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--el-color-primary-light-9)] text-[var(--el-color-primary)]"
+              >
+                <Code class="h-5 w-5" />
+              </div>
+              <span class="min-w-0 flex-1 text-left text-base font-semibold">
+                {{ $t('application.enterDev') }}
+              </span>
+              <ChevronRight
+                class="h-4 w-4 shrink-0 text-[var(--el-text-color-placeholder)] transition-all group-hover/card:translate-x-0.5 group-hover/card:text-[var(--el-color-primary)]"
+              />
+            </div>
+            <p class="text-muted-foreground mt-3 text-left text-xs leading-5">
+              {{ $t('application.enterDevDesc') }}
+            </p>
+          </button>
+          <button
+            type="button"
+            class="enter-choice-card enter-choice-card--app group/card"
+            @click="confirmEnterApp"
+          >
+            <div class="flex w-full items-center gap-3">
+              <div
+                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--el-color-success-light-9)] text-[var(--el-color-success)]"
+              >
+                <Laptop class="h-5 w-5" />
+              </div>
+              <span class="min-w-0 flex-1 text-left text-base font-semibold">
+                {{ $t('application.enterApp') }}
+              </span>
+              <ChevronRight
+                class="h-4 w-4 shrink-0 text-[var(--el-text-color-placeholder)] transition-all group-hover/card:translate-x-0.5 group-hover/card:text-[var(--el-color-success)]"
+              />
+            </div>
+            <p class="text-muted-foreground mt-3 text-left text-xs leading-5">
+              {{ $t('application.enterAppDesc') }}
+            </p>
+          </button>
+        </div>
+      </div>
+    </ZqDialog>
 
     <!-- 发布对话框 -->
     <ZqDialog
@@ -497,6 +622,24 @@ onMounted(() => {
         </div>
       </div>
     </ZqDialog>
+
+    <!-- 删除确认对话框 -->
+    <ApplicationDeleteDialog
+      v-model="showDeleteDialog"
+      :application="currentApp"
+      :confirm-loading="deleteConfirmLoading"
+      @confirm="confirmDelete"
+    />
+
+    <ApplicationExportDialog
+      v-model="showExportDialog"
+      :application="exportApp"
+    />
+
+    <ApplicationImportDialog
+      v-model="showImportDialog"
+      @success="loadApplications"
+    />
   </div>
 </template>
 
@@ -517,6 +660,33 @@ onMounted(() => {
     var(--el-color-primary)
   );
   border-radius: 8px;
+}
+
+.enter-choice-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 1.25rem;
+  text-align: left;
+  cursor: pointer;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    transform 0.2s ease;
+}
+
+.enter-choice-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--el-color-primary);
+  box-shadow: 0 8px 24px var(--el-color-primary-light-8);
+}
+
+.enter-choice-card--app:hover {
+  border-color: var(--el-color-success);
+  box-shadow: 0 8px 24px var(--el-color-success-light-8);
 }
 
 .line-clamp-2 {

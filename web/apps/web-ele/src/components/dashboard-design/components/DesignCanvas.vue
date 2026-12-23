@@ -440,7 +440,6 @@ onUnmounted(() => {
 <style scoped>
 .design-canvas {
   overflow: hidden;
-  background-color: var(--el-bg-color-page);
   border-radius: 8px;
 }
 

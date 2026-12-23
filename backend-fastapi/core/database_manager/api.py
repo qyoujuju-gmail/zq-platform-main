@@ -45,7 +45,7 @@ from core.database_manager.service import (
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/database_manager", tags=["数据库管理"])
+router = APIRouter(prefix="/database_manager", tags=["数据库管理"], redirect_slashes=False)
 
 
 async def _get_service(db_name: str, db: AsyncSession) -> AsyncDatabaseManagerService:
@@ -184,10 +184,15 @@ async def create_schema(
     data: SchemaCreateIn,
     db: AsyncSession = Depends(get_db),
 ):
-    """创建 Schema（PostgreSQL / SQL Server）"""
+    """创建 Schema（PostgreSQL / SQL Server / 达梦）"""
     try:
         service = await _get_service(db_name, db)
-        success = await service.create_schema(data.name, data.database, data.owner)
+        success = await service.create_schema(
+            data.name,
+            data.database,
+            data.owner,
+            password=data.password,
+        )
         return SchemaOperationOut(
             success=success,
             message="Schema 创建成功" if success else "Schema 创建失败",
@@ -264,11 +269,16 @@ async def get_tables(
     db_name: str,
     database: str = Query(None, description="数据库名"),
     schema_name: str = Query(None, description="Schema名"),
+    include_views: bool = Query(
+        False, description="是否包含视图（table_type=VIEW）"
+    ),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取指定schema/database的所有表"""
+    """获取指定schema/database的所有表（可选包含视图）"""
     service = await _get_service(db_name, db)
-    return await service.get_tables(database=database, schema_name=schema_name)
+    return await service.get_tables(
+        database=database, schema_name=schema_name, include_views=include_views
+    )
 
 
 @router.get("/{db_name}/tables/{table_name}/structure", response_model=TableStructure, summary="获取表结构")

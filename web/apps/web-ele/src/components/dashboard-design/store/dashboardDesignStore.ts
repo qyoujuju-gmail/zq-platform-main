@@ -60,6 +60,7 @@ export type WidgetType =
   | 'clock' // 时钟
   | 'countdown' // 倒计时
   | 'data-table' // 数据表格
+  | 'pivot-table' // 汇总透视表
   | 'filter-date' // 日期筛选器
   | 'filter-date-range' // 日期范围筛选器
   | 'filter-input' // 输入框筛选器
@@ -1074,6 +1075,38 @@ export function getWidgetMaterials(): WidgetMaterial[] {
       },
     },
     {
+      type: 'pivot-table',
+      title: '汇总透视表',
+      icon: 'Table',
+      category: 'list',
+      defaultW: 8,
+      defaultH: 5,
+      minW: 4,
+      minH: 3,
+      defaultProps: {
+        title: '汇总透视表',
+        rowFields: ['name'],
+        columnField: '',
+        columnOrder: 'firstSeen',
+        metrics: [
+          { field: 'value', label: '数值', precision: 0 },
+        ],
+        fieldLabels: {},
+        colorRules: [],
+        rowMerge: true,
+        showTotalRow: true,
+        showHeader: true,
+        border: true,
+        stripe: false,
+        size: 'default',
+        data: [
+          { name: 'A', value: 100 },
+          { name: 'B', value: 200 },
+          { name: 'C', value: 300 },
+        ],
+      },
+    },
+    {
       type: 'iframe',
       title: $t('dashboard-design.material.widgets.iframe'),
       icon: 'Globe',
@@ -1333,12 +1366,46 @@ export const useDashboardDesignStore = defineStore('dashboard-design', () => {
   const globalParams = ref<Record<string, any>>({});
   const globalParamsVersion = ref(0);
 
+  // 值未变化时不触发版本号自增，避免无意义的整页重载
   const updateGlobalParam = (key: string, value: any) => {
+    if (globalParams.value[key] === value) return;
     globalParams.value = { ...globalParams.value, [key]: value };
     globalParamsVersion.value++;
   };
 
+  // 批量写入（只自增一次版本号）；用于筛选器初值等成组变更
+  const setGlobalParams = (patch: Record<string, any>) => {
+    let changed = false;
+    const next = { ...globalParams.value };
+    for (const [key, value] of Object.entries(patch)) {
+      if (next[key] !== value) {
+        next[key] = value;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    globalParams.value = next;
+    globalParamsVersion.value++;
+  };
+
+  // 微任务级合并写入：同一轮挂载的多个筛选器初值只触发一次数据加载
+  const pendingGlobalParams = new Map<string, any>();
+  let pendingFlushScheduled = false;
+  const queueGlobalParam = (key: string, value: any) => {
+    pendingGlobalParams.set(key, value);
+    if (pendingFlushScheduled) return;
+    pendingFlushScheduled = true;
+    Promise.resolve().then(() => {
+      pendingFlushScheduled = false;
+      if (pendingGlobalParams.size === 0) return;
+      const patch = Object.fromEntries(pendingGlobalParams);
+      pendingGlobalParams.clear();
+      setGlobalParams(patch);
+    });
+  };
+
   const removeGlobalParam = (key: string) => {
+    if (!(key in globalParams.value)) return;
     const next = { ...globalParams.value };
     delete next[key];
     globalParams.value = next;
@@ -1710,6 +1777,8 @@ export const useDashboardDesignStore = defineStore('dashboard-design', () => {
     moveWidgetToTop,
     moveWidgetToBottom,
     updateGlobalParam,
+    setGlobalParams,
+    queueGlobalParam,
     removeGlobalParam,
     clearGlobalParams,
     undo,

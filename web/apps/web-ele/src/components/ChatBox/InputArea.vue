@@ -7,9 +7,9 @@ import type { Attachment, AttachmentType, VoiceMessage } from './types';
  */
 import { computed, ref } from 'vue';
 
-import { Loader2, Mic, MicOff, Paperclip, Send, Square, X } from '@vben/icons';
+import { Loader2, Mic, MicOff, Paperclip, Send, Square, X, Brain, ChevronDown } from '@vben/icons';
 
-import { ElMessage, ElUpload } from 'element-plus';
+import { ElMessage, ElOption, ElSelect, ElUpload } from 'element-plus';
 
 import { transcribeAudioApi } from '#/api/ai-platform/ai-platform';
 import { uploadFile } from '#/api/core/file';
@@ -26,6 +26,20 @@ const props = withDefaults(
     placeholder?: string;
     /** 语音模式：'transcribe' 识别后填入输入框，'send' 识别后直接发送（类似微信语音） */
     voiceMode?: 'send' | 'transcribe';
+    /** 是否显示思考模式开关 */
+    enableThinkingToggle?: boolean;
+    /** 思考模式开关文案 */
+    thinkingModeLabel?: string;
+    /** 思考模式开关提示 */
+    thinkingModeTip?: string;
+    /** 思考模式是否开启 */
+    thinkingMode?: boolean;
+    /** 是否显示模型选择（仅 LLM chat 模型） */
+    enableModelSelect?: boolean;
+    modelId?: string;
+    modelOptions?: Array<{ id: string; name: string }>;
+    modelSelectPlaceholder?: string;
+    loadingModels?: boolean;
   }>(),
   {
     loading: false,
@@ -37,6 +51,15 @@ const props = withDefaults(
     voiceMode: 'send', // 默认使用微信语音模式
     maxAttachmentSize: 10,
     acceptFileTypes: '.pdf,.doc,.docx,.txt,.md,.json,.csv,.xlsx,.ppt,.pptx',
+    enableThinkingToggle: false,
+    thinkingModeLabel: '',
+    thinkingModeTip: '',
+    thinkingMode: false,
+    enableModelSelect: false,
+    modelId: '',
+    modelOptions: () => [],
+    modelSelectPlaceholder: '',
+    loadingModels: false,
   },
 );
 
@@ -48,11 +71,15 @@ const emit = defineEmits<{
   (e: 'send-voice', voice: VoiceMessage, audioBlob: Blob): void;
   /** 语音识别完成（send 模式） */
   (e: 'voice-transcribed', voiceId: string, text: string): void;
+  (e: 'update:thinkingMode', value: boolean): void;
+  (e: 'update:modelId', value: string): void;
 }>();
 
 // 输入内容
 const inputText = ref('');
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
+/** 中文等 IME 组字中，Enter 用于选词/确认，不应触发发送 */
+const isComposing = ref(false);
 
 // 附件列表
 const attachments = ref<Attachment[]>([]);
@@ -115,6 +142,14 @@ const hasUploadingFiles = computed(() => {
   return attachments.value.some((att) => att.status === 'uploading');
 });
 
+// 切换思考模式
+const toggleThinkingMode = () => {
+  if (props.disabled || props.loading) {
+    return;
+  }
+  emit('update:thinkingMode', !props.thinkingMode);
+};
+
 // 是否可以发送（必须输入文字才能发送）
 const canSend = computed(() => {
   const hasText = inputText.value.trim().length > 0;
@@ -132,8 +167,20 @@ const adjustHeight = () => {
 };
 
 // 处理键盘事件
+const handleCompositionStart = () => {
+  isComposing.value = true;
+};
+
+const handleCompositionEnd = () => {
+  isComposing.value = false;
+};
+
 const handleKeydown = (e: KeyboardEvent) => {
   if (e.key === 'Enter' && !e.shiftKey) {
+    // IME 组字中按 Enter 用于确认候选，不能发送
+    if (e.isComposing || isComposing.value || e.keyCode === 229) {
+      return;
+    }
     e.preventDefault();
     handleSend();
   }
@@ -604,6 +651,8 @@ const formatRecordingTime = (seconds: number) => {
         rows="2"
         class="input-textarea"
         @input="adjustHeight"
+        @compositionstart="handleCompositionStart"
+        @compositionend="handleCompositionEnd"
         @keydown="handleKeydown"
         @paste="handlePaste"
       ></textarea>
@@ -612,6 +661,51 @@ const formatRecordingTime = (seconds: number) => {
       <div class="input-toolbar">
         <!-- 左侧：附件按钮 -->
         <div class="toolbar-left">
+          <div
+            v-if="enableThinkingToggle || enableModelSelect"
+            class="toolbar-ai-group"
+          >
+            <button
+              v-if="enableThinkingToggle"
+              type="button"
+              class="thinking-mode-chip"
+              :class="{ 'is-active': thinkingMode }"
+              :disabled="disabled || loading"
+              :title="thinkingModeTip || thinkingModeLabel || undefined"
+              :aria-pressed="thinkingMode"
+              :aria-label="thinkingModeTip || thinkingModeLabel || 'Thinking mode'"
+              @click="toggleThinkingMode"
+            >
+              <span class="thinking-mode-icon">
+                <Brain class="size-3" />
+              </span>
+              <span class="thinking-mode-track" aria-hidden="true">
+                <span class="thinking-mode-thumb" />
+              </span>
+            </button>
+
+            <ElSelect
+              v-if="enableModelSelect"
+              :model-value="modelId"
+              class="model-select-chip"
+              popper-class="model-select-chip-popper"
+              size="small"
+              filterable
+              :disabled="disabled || loading"
+              :loading="loadingModels"
+              :placeholder="modelSelectPlaceholder || '选择模型'"
+              :suffix-icon="ChevronDown"
+              @update:model-value="(v: string) => emit('update:modelId', v)"
+            >
+              <ElOption
+                v-for="item in modelOptions"
+                :key="item.id"
+                :label="item.name"
+                :value="item.id"
+              />
+            </ElSelect>
+          </div>
+
           <ElUpload
             v-if="enableAttachment || enableImage"
             :show-file-list="false"
@@ -677,7 +771,6 @@ const formatRecordingTime = (seconds: number) => {
 .input-area-wrapper {
   position: relative;
   padding: 12px 16px;
-  background: var(--el-bg-color);
 }
 
 .input-area-wrapper.is-dragging {
@@ -949,6 +1042,167 @@ const formatRecordingTime = (seconds: number) => {
   gap: 4px;
 }
 
+.toolbar-ai-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 2px;
+}
+
+.thinking-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 6px 0 5px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 999px;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  transition:
+    border-color 0.25s ease,
+    background-color 0.25s ease,
+    box-shadow 0.25s ease,
+    color 0.25s ease;
+  user-select: none;
+}
+
+.thinking-mode-chip:hover:not(:disabled) {
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
+}
+
+.thinking-mode-chip.is-active {
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-8);
+}
+
+.thinking-mode-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.thinking-mode-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.25s ease;
+}
+
+.thinking-mode-chip.is-active .thinking-mode-icon {
+  transform: scale(1.05);
+}
+
+.thinking-mode-text {
+  display: none;
+}
+
+.model-select-chip {
+  width: auto;
+  max-width: 128px;
+}
+
+.model-select-chip :deep(.el-select__wrapper) {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none !important;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--el-text-color-secondary);
+  transition:
+    border-color 0.25s ease,
+    background-color 0.25s ease,
+    box-shadow 0.25s ease,
+    color 0.25s ease;
+}
+
+.model-select-chip :deep(.el-select__wrapper:hover) {
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
+}
+
+.model-select-chip :deep(.el-select__wrapper.is-focused) {
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-8) !important;
+}
+
+.model-select-chip :deep(.el-select__selection) {
+  min-width: 0;
+}
+
+.model-select-chip :deep(.el-select__selected-item),
+.model-select-chip :deep(.el-select__placeholder) {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.model-select-chip :deep(.el-select__selected-item) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-select-chip :deep(.el-select__suffix) {
+  color: inherit;
+}
+
+.model-select-chip :deep(.el-select__caret) {
+  width: 12px;
+  height: 12px;
+  font-size: 12px;
+}
+
+.model-select-chip.is-disabled :deep(.el-select__wrapper),
+.model-select-chip :deep(.el-select__wrapper.is-disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.thinking-mode-track {
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--el-fill-color-darker);
+  transition: background-color 0.25s ease;
+}
+
+.thinking-mode-chip.is-active .thinking-mode-track {
+  background: var(--el-color-primary-light-7);
+}
+
+.thinking-mode-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--el-bg-color);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  transition:
+    transform 0.25s cubic-bezier(0.4, 0, 0.2, 1),
+    background-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.thinking-mode-chip.is-active .thinking-mode-thumb {
+  transform: translateX(13px);
+  background: var(--el-color-primary);
+  box-shadow: 0 1px 4px var(--el-color-primary-light-5);
+}
+
 /* 工具栏按钮 */
 .toolbar-btn {
   display: flex;
@@ -1018,5 +1272,18 @@ const formatRecordingTime = (seconds: number) => {
 
 .send-btn.is-stop:hover {
   background: var(--el-color-danger-dark-2);
+}
+</style>
+
+<style>
+.model-select-chip-popper.el-popper {
+  border-radius: 10px;
+}
+
+.model-select-chip-popper .el-select-dropdown__item {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  line-height: 28px;
 }
 </style>

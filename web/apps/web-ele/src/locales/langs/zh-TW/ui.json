@@ -1,6 +1,7 @@
 {
   "layout": {
-    "poweredBy": "由 ZQ-Platform 提供"
+    "poweredBy": "由 ZQ-Platform 提供",
+    "mainAppHome": "主應用首頁"
   },
   "actionMessage": {
     "createSuccess": "創建成功",

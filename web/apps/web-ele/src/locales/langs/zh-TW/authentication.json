@@ -11,6 +11,8 @@
   "captcha": "圖形驗證碼",
   "captchaTip": "請輸入圖形驗證碼",
   "captchaLoadError": "圖形驗證碼加載失敗",
+  "passwordEncryptError": "密碼加密失敗，請重新整理頁面後重試",
+  "passwordEncryptTooLong": "密碼過長，無法加密傳輸，請縮短後重試",
   "sendCodeSuccess": "驗證碼已發送，請注意查收",
   "sendCodeFailed": "驗證碼發送失敗",
   "smsLoginDisabled": "簡訊登入未開啟",

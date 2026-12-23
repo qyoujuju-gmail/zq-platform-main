@@ -84,7 +84,8 @@ watch(
     if (!props.isDesignMode && val !== undefined) {
       inputValue.value = val;
       if (paramKey.value) {
-        store.updateGlobalParam(paramKey.value, val);
+        // 初值用队列合并写入：同一轮挂载的多个筛选器只触发一次整页刷新
+        store.queueGlobalParam(paramKey.value, val);
       }
     }
   },

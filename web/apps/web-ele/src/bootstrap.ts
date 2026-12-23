@@ -6,6 +6,7 @@ import { preferences } from '@vben/preferences';
 import { initStores } from '@vben/stores';
 import '@vben/styles';
 import '@vben/styles/ele';
+
 import { useTitle } from '@vueuse/core';
 import ElementPlus from 'element-plus';
 import { ElLoading } from 'element-plus';
@@ -17,8 +18,11 @@ import { initSetupVbenForm, useVbenForm } from './adapter/form';
 import App from './app.vue';
 import { setupZqTable } from './components/zq-table';
 import { router } from './router';
+import { initMarkPlugins } from './utils/mark-plugins';
 
 async function bootstrap(namespace: string) {
+  await initMarkPlugins();
+
   // 初始化组件适配器
   await initComponentAdapter();
 

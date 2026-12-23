@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { Plus } from '@vben/icons';
 import { $t } from '@vben/locales';
@@ -57,6 +57,12 @@ const booleanOptions = [
   { label: $t('common.yes'), value: true },
   { label: $t('common.no'), value: false },
 ];
+
+const selectableFields = computed(() =>
+  props.fields.filter(
+    (field) => field.value !== undefined && field.value !== null && field.value !== '',
+  ),
+);
 
 // 初始化
 watch(
@@ -370,7 +376,7 @@ const getValueInputType = (rule: ConditionRule) => {
 
         >
           <ElOption
-            v-for="field in fields"
+            v-for="field in selectableFields"
             :key="field.value"
             :label="field.label"
             :value="field.value"

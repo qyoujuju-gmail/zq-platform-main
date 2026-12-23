@@ -1,0 +1,54 @@
+# Single-image deployment. Usage:
+#   docker compose -f docker-compose.all-in-one.yml up -d --build
+# Or:
+#   docker run -d --name zq-platform -p 80:80 -v zq-platform-aio-data:/data zq-platform:latest
+#
+# Optional OnlyOffice sidecar (same docker network, container name must be "onlyoffice"):
+#   docker run -d --name onlyoffice --network <this-project>_default \
+#     -e JWT_ENABLED=true -e JWT_SECRET=change-me \
+#     onlyoffice/documentserver:9.4.0.1
+#   then recreate this service with ONLYOFFICE_ENABLED=true
+
+name: zq-platform-aio
+
+services:
+  zq:
+    build:
+      context: .
+      dockerfile: docker/all-in-one/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-2.1.0}
+        VITE_GLOB_API_URL: /basic-api
+        VITE_APP_TITLE: ${APP_NAME:-zq-platform}
+    image: zq-platform:latest
+    container_name: zq-platform
+    restart: unless-stopped
+    shm_size: 256mb
+    ports:
+      - "${WEB_PORT:-80}:80"
+    environment:
+      APP_VERSION: ${APP_VERSION:-2.1.0}
+      TZ: ${TIMEZONE:-Asia/Shanghai}
+      TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
+      DB_PASSWORD: ${DB_PASSWORD:-zqplatform}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-zqplatform}
+      FILE_STORAGE_TYPE: ${FILE_STORAGE_TYPE:-minio}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-zqplatform}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-zqplatform}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-zq-platform}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms256m -Xmx512m}
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-onlyoffice-jwt-secret-change-me}
+    volumes:
+      - zq-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 300s
+
+volumes:
+  zq-data:
+    name: zq-platform-aio-data

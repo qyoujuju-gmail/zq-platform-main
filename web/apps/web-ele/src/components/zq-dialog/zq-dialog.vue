@@ -34,6 +34,7 @@ const props = withDefaults(defineProps<ZqDialogProps>(), {
   draggable: true,
   destroyOnClose: true,
   closeOnClickModal: false,
+  closeOnPressEscape: true,
   appendToBody: true,
   beforeClose: undefined,
 });
@@ -53,6 +54,19 @@ watch(
   () => props.modelValue,
   (val) => {
     visible.value = val;
+    // 每次打开时按当前 defaultFullscreen 复位，避免沿用上次切换结果
+    if (val) {
+      isFullscreen.value = props.defaultFullscreen;
+    }
+  },
+);
+
+watch(
+  () => props.defaultFullscreen,
+  (val) => {
+    if (!visible.value) {
+      isFullscreen.value = val;
+    }
   },
 );
 
@@ -84,6 +98,9 @@ const dialogClass = computed(() => {
   const classes = ['zq-dialog'];
   if (isFullscreen.value) {
     classes.push('is-fullscreen');
+  }
+  if (!props.showFooter) {
+    classes.push('no-footer');
   }
   if (props.contentHeight) {
     classes.push('has-content-height');
@@ -199,6 +216,7 @@ defineExpose(expose);
     :draggable="draggable"
     :destroy-on-close="destroyOnClose"
     :close-on-click-modal="closeOnClickModal"
+    :close-on-press-escape="closeOnPressEscape"
     :append-to-body="appendToBody"
     :fullscreen="isFullscreen"
     align-center

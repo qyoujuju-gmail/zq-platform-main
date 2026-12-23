@@ -1,9 +1,6 @@
 <script lang="ts" setup>
-import type { Component } from 'vue';
 
-import type { CardListItem, CardListOptions } from '#/components/card-list';
-
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import { Page } from '@vben/common-ui';
 import { Palette, Settings } from '@vben/icons';
@@ -11,34 +8,12 @@ import { $t } from '@vben/locales';
 
 import { ElButton, ElCard, ElScrollbar, ElTooltip } from 'element-plus';
 
-import { CardList } from '#/components/card-list';
+import { ZqTabs, type ZqTabItem } from '@zq/ui';
 
 import AppSettingsForm from './modules/app-settings-form.vue';
 import UIPreferencesForm from './modules/ui-preferences-form.vue';
 
 defineOptions({ name: 'UIConfigManager' });
-
-interface SettingMenuItem extends CardListItem {
-  id: string;
-  name: string;
-  key: 'app' | 'ui';
-  icon: Component;
-}
-
-const menuItems = ref<SettingMenuItem[]>([
-  {
-    id: 'app',
-    name: $t('ui-config.appConfig'),
-    key: 'app',
-    icon: Settings,
-  },
-  {
-    id: 'ui',
-    name: $t('ui-config.styleConfig'),
-    key: 'ui',
-    icon: Palette,
-  },
-]);
 
 const selectedMenuId = ref<string>('app');
 
@@ -46,24 +21,25 @@ const uiPreferencesFormRef = ref<InstanceType<typeof UIPreferencesForm>>();
 const appSettingsFormRef = ref<InstanceType<typeof AppSettingsForm>>();
 const saving = ref(false);
 
-const cardListOptions: CardListOptions<SettingMenuItem> = {
-  searchFields: [{ field: 'name' }],
-  titleField: 'name',
-  displayMode: 'center',
-};
+const tabItems = computed<ZqTabItem[]>(() => [
+  {
+    key: 'app',
+    label: $t('ui-config.appConfig'),
+    icon: Settings,
+  },
+  {
+    key: 'ui',
+    label: $t('ui-config.styleConfig'),
+    icon: Palette,
+  },
+]);
 
-function handleMenuSelect(id: string | undefined) {
-  selectedMenuId.value = id || 'ui';
-}
+const selectedItem = computed(() =>
+  tabItems.value.find((item) => item.key === selectedMenuId.value),
+);
 
-function getMenuTitle(key: string): string {
-  const item = menuItems.value.find((m) => m.id === key);
-  return item?.name || '';
-}
-
-function getMenuIcon(key: string): Component | undefined {
-  const item = menuItems.value.find((m) => m.id === key);
-  return item?.icon;
+function handleTabChange(key: string) {
+  selectedMenuId.value = key;
 }
 
 function handleReset() {
@@ -101,35 +77,32 @@ async function handleSave() {
 <template>
   <Page auto-content-height>
     <div class="flex h-full">
-      <!-- 左侧菜单 -->
-      <div class="mr-3 w-[235px]">
-        <CardList
-          :items="menuItems"
-          :selected-id="selectedMenuId"
-          :options="cardListOptions"
-          :loading="false"
-          class="ui-config-menu"
-          @select="handleMenuSelect"
-        >
-          <template #item="{ item }">
-            <div class="flex items-center gap-2 text-sm font-medium">
-              <component :is="item.icon" class="size-4" />
-              {{ item.name }}
-            </div>
-          </template>
-        </CardList>
+      <!-- 左侧竖向 Tab（与系统配置一致） -->
+      <div class="bg-card mr-3 flex-shrink-0 rounded-[8px] p-4">
+        <ZqTabs
+          v-model="selectedMenuId"
+          :items="tabItems"
+          vertical
+          @change="handleTabChange"
+        />
       </div>
 
       <!-- 右侧内容 -->
       <div class="flex-1 overflow-hidden">
-        <ElCard shadow="never" class="ui-config-card flex h-full flex-col">
+        <ElCard
+          shadow="never"
+          class="config-card flex h-full flex-col !border-none"
+        >
           <template #header>
             <div class="card-header">
               <component
-                :is="getMenuIcon(selectedMenuId)"
-                class="mr-2 size-5"
+                :is="selectedItem?.icon"
+                class="mr-2 size-5 opacity-60"
               />
-              <span>{{ getMenuTitle(selectedMenuId) }}</span>
+              <span>{{ selectedItem?.label }}</span>
+              <span class="text-muted-foreground ml-3 text-xs font-normal">
+                {{ $t('ui-config.livePreviewTip') }}
+              </span>
               <div class="ml-auto flex gap-2">
                 <ElTooltip
                   :content="$t('preferences.resetTip')"
@@ -147,15 +120,14 @@ async function handleSave() {
           </template>
 
           <ElScrollbar class="flex-1">
-            <!-- UI配置 -->
-            <template v-if="selectedMenuId === 'ui'">
-              <UIPreferencesForm ref="uiPreferencesFormRef" />
-            </template>
-
-            <!-- 应用配置 -->
-            <template v-else-if="selectedMenuId === 'app'">
-              <AppSettingsForm ref="appSettingsFormRef" />
-            </template>
+            <AppSettingsForm
+              v-if="selectedMenuId === 'app'"
+              ref="appSettingsFormRef"
+            />
+            <UIPreferencesForm
+              v-else-if="selectedMenuId === 'ui'"
+              ref="uiPreferencesFormRef"
+            />
           </ElScrollbar>
         </ElCard>
       </div>
@@ -164,23 +136,7 @@ async function handleSave() {
 </template>
 
 <style scoped>
-.ui-config-menu :deep(.el-card__body) {
-  padding: 16px;
-}
-
-.ui-config-menu :deep(.mb-4.flex) {
-  display: none;
-}
-
-.ui-config-menu :deep(.el-form-item__label) {
-  font-weight: 500;
-}
-
-.ui-config-card {
-  border: none;
-}
-
-.ui-config-card :deep(.el-card__body) {
+.config-card :deep(.el-card__body) {
   flex: 1;
   display: flex;
   flex-direction: column;

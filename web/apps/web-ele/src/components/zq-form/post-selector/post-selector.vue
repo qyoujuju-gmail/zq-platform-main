@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { PostSelectorEmits, PostSelectorProps } from './types';
 
 import { computed, onMounted, ref, useAttrs, watch } from 'vue';
@@ -18,7 +19,6 @@ import {
 } from 'element-plus';
 
 import { getPostListApi, getPostsByIds } from '#/api/core/post';
-import { ZqDialog } from '#/components/zq-dialog';
 
 defineOptions({
   name: 'PostSelector',
@@ -589,7 +589,7 @@ defineExpose({
     gap: 0;
     height: 500px;
     overflow: hidden;
-    background-color: hsl(var(--background));
+    // background-color: hsl(var(--background));
     box-shadow: 0 1px 3px hsl(var(--border) / 12%);
   }
 

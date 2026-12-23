@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, ref, watch } from 'vue';
 
 import { TriangleAlert } from '@vben/icons';
@@ -6,7 +7,6 @@ import { $t } from '@vben/locales';
 
 import { ElButton, ElInput } from 'element-plus';
 
-import { ZqDialog } from '#/components/zq-dialog';
 
 export type DangerousObjectType = 'database' | 'schema' | 'table';
 

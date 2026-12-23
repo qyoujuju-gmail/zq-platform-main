@@ -12,20 +12,51 @@ echo "=========================================="
 
 echo "[1/2] 数据库初始化..."
 
-# 检查 versions 目录是否有迁移文件
-MIGRATION_COUNT=$(ls alembic/versions/*.py 2>/dev/null | wc -l)
+DB_TYPE=${DB_TYPE:-postgresql}
 
-if [ "$MIGRATION_COUNT" -eq "0" ]; then
+if [ "$DB_TYPE" = "dameng" ]; then
+  echo "  达梦数据库：检查 schema 状态..."
+  ALEMBIC_EXISTS=$(python -c "
+import asyncio
+from app.db_dialect import (
+    apply_platform_session_schema_async,
+    create_platform_async_engine,
+    dameng_is_alembic_stamped_async,
+)
+async def check():
+    try:
+        engine = create_platform_async_engine()
+        async with engine.connect() as conn:
+            await apply_platform_session_schema_async(conn)
+            print(1 if await dameng_is_alembic_stamped_async(conn) else 0)
+        await engine.dispose()
+    except Exception:
+        print(0)
+asyncio.run(check())
+" 2>/dev/null || echo "0")
+
+  if [ "$ALEMBIC_EXISTS" -eq "0" ] 2>/dev/null; then
+    echo "  首次部署达梦库，执行 bootstrap..."
+    python scripts/bootstrap_dameng_schema.py 2>&1
+  else
+    echo "  达梦 schema 已初始化 (alembic_version)，跳过 Alembic 迁移"
+  fi
+else
+  # 检查 versions 目录是否有迁移文件
+  MIGRATION_COUNT=$(ls alembic/versions/*.py 2>/dev/null | wc -l)
+
+  if [ "$MIGRATION_COUNT" -eq "0" ]; then
     echo "  未发现迁移文件，自动生成..."
     python -m alembic revision --autogenerate -m "initial" 2>&1 | tail -3
-fi
+  fi
 
-# 执行迁移
-python -m alembic upgrade head 2>&1 || {
+  # 执行迁移
+  python -m alembic upgrade head 2>&1 || {
     echo "  [WARN] 迁移失败，5秒后重试..."
     sleep 5
     python -m alembic upgrade head 2>&1 || echo "  [WARN] 迁移再次失败，跳过"
-}
+  }
+fi
 
 # 检查是否需要导入初始数据（仅首次部署时）
 USER_COUNT=$(python -c "

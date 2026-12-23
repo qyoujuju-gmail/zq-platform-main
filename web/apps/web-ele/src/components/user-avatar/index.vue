@@ -119,13 +119,26 @@ const effectiveUserName = computed(() => {
 // 获取有效的头像 URL（处理 getFileUrl）
 const effectiveAvatarUrl = ref<string | undefined>(undefined);
 
-// 异步加载头像URL
+// 异步加载头像URL；失败时保持 undefined，继续显示名称默认头像
 async function loadAvatarUrl() {
   const avatarPath =
     props.avatar || props.user?.avatar || userDetail.value?.avatar;
-  effectiveAvatarUrl.value = avatarPath
-    ? await getFileUrl(avatarPath)
-    : undefined;
+  if (!avatarPath) {
+    effectiveAvatarUrl.value = undefined;
+    return;
+  }
+  try {
+    const url = await getFileUrl(avatarPath);
+    // 空串视为失败，避免切到 ElAvatar 后图片报错变成空白
+    effectiveAvatarUrl.value = url || undefined;
+  } catch {
+    effectiveAvatarUrl.value = undefined;
+  }
+}
+
+/** 图片加载失败：回退到名称渐变头像 */
+function handleAvatarError() {
+  effectiveAvatarUrl.value = undefined;
 }
 
 // 监听头像路径变化
@@ -264,7 +277,10 @@ watch(
               :style="{
                 boxShadow: shadow ? '0 2px 8px rgba(0, 0, 0, 0.15)' : 'none',
               }"
-            />
+              @error="handleAvatarError"
+            >
+              <span class="avatar-text-fallback">{{ userInitials }}</span>
+            </ElAvatar>
           </div>
           <div v-if="showInfo" class="avatar-info">
             <div v-if="loading" class="info-skeleton">
@@ -309,7 +325,7 @@ watch(
           <div class="user-header">
             <div class="user-avatar-large">
               <div
-                v-if="!userDetail.avatar"
+                v-if="!effectiveAvatarUrl"
                 class="avatar-gradient"
                 :style="{
                   width: '64px',
@@ -327,7 +343,12 @@ watch(
                 :src="effectiveAvatarUrl"
                 :alt="userDetail.name"
                 :size="64"
-              />
+                @error="handleAvatarError"
+              >
+                <span class="avatar-text-fallback">{{
+                  generateAvatarText(userDetail.name)
+                }}</span>
+              </ElAvatar>
             </div>
             <div class="user-basic-info">
               <div class="user-name">{{ userDetail.name }}</div>
@@ -456,7 +477,10 @@ watch(
           :style="{
             boxShadow: shadow ? '0 2px 8px rgba(0, 0, 0, 0.15)' : 'none',
           }"
-        />
+          @error="handleAvatarError"
+        >
+          <span class="avatar-text-fallback">{{ userInitials }}</span>
+        </ElAvatar>
       </div>
       <div v-if="showInfo" class="avatar-info">
         <div v-if="loading" class="info-skeleton">
@@ -524,6 +548,12 @@ watch(
 
   :deep(.el-avatar) {
     flex-shrink: 0;
+
+    .avatar-text-fallback {
+      font-weight: 700;
+      color: white;
+      white-space: nowrap;
+    }
   }
 }
 

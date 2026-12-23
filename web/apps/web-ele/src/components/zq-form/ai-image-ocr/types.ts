@@ -5,6 +5,10 @@ export interface AiImageOcrProps {
   disabled?: boolean;
   clearable?: boolean;
   maxSize?: number;
+  /** 所属表单编码（有 recordPk 时跟随表单数据权限读图） */
+  formCode?: string;
+  /** 所属表单记录主键 */
+  recordPk?: string;
 }
 
 export interface AiImageOcrEmits {

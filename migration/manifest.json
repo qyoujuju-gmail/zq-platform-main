@@ -1,0 +1,626 @@
+{
+ "generated_at": "2026-12-21 23:57:40",
+ "application": {
+  "id": "EBajY5BkFSbO4bmNMgEIm",
+  "code": "WeldManager",
+  "name": "焊接管理"
+ },
+ "database": {
+  "name": "zq_platform",
+  "business_schemas": [
+   "steel",
+   "weld_manager",
+   "material_manager"
+  ]
+ },
+ "keep": {
+  "steel_tables": [
+   "assembly",
+   "assembly_item",
+   "component",
+   "component_part",
+   "record",
+   "record_item"
+  ],
+  "steel_data_tables": [
+   "component",
+   "component_part",
+   "record",
+   "record_item"
+  ],
+  "steel_data_skipped_derived": [
+   "assembly",
+   "assembly_item"
+  ],
+  "weld_manager_tables": [
+   "acceptance_level_rule",
+   "commission_archive",
+   "commission_item_archive",
+   "commission_no_release",
+   "feature_switch",
+   "inspection_commission",
+   "inspection_commission_item",
+   "inspection_internal_rework",
+   "inspection_report",
+   "inspection_sample_batch",
+   "inspection_sample_item",
+   "material_category",
+   "material_group",
+   "painting_code",
+   "person_entry",
+   "person_info",
+   "pipe",
+   "pipe_class",
+   "pipe_info",
+   "pipe_material",
+   "pipe_param",
+   "pipe_rating",
+   "pressure_test_package",
+   "pressure_test_package_line",
+   "weld_joint",
+   "weld_param",
+   "weld_record",
+   "weld_record_item",
+   "welder",
+   "welder_qualification_item",
+   "welder_welding_qualification",
+   "welding_consumable"
+  ],
+  "weld_manager_views": [
+   "v_uncommissioned_items",
+   "v_weld_inspection_dashboard",
+   "v_weld_inspection_summary",
+   "v_weld_inspection_top10",
+   "v_weld_joint_method_group",
+   "v_weld_unit_list",
+   "v_weld_joint_pick"
+  ],
+  "forms": [
+   "acceptance_level_rule",
+   "app_config",
+   "coating_code",
+   "commission_seq",
+   "inspection_commission",
+   "inspection_commission_item",
+   "inspection_sample_batch",
+   "inspection_sample_item",
+   "material_category",
+   "material_group",
+   "person_info",
+   "pipe_info",
+   "pipe_level_id",
+   "pipe_material",
+   "pipe_material_base",
+   "pipe_material_item",
+   "pipe_param",
+   "pipe_rating",
+   "steel_component",
+   "steel_record",
+   "structure_material_item",
+   "weld_joint_pick",
+   "weld_process_data",
+   "weld_record_entry",
+   "weld_record_item",
+   "welder",
+   "welding_consumable"
+  ],
+  "pages": [
+   "commission_page",
+   "steel_assembly_ledger",
+   "steel_workload_dashboard",
+   "uncommissioned_items_page",
+   "weld_inspection_dashboard",
+   "weld_manager"
+  ],
+  "menus": [
+   {
+    "id": "TlVt5HW41nWS8weKjNZr0",
+    "name": "基础表格",
+    "path": "/form-render/base_form"
+   },
+   {
+    "id": "puIrhRJa6oeWfcBKwxMYe",
+    "name": "工艺焊接管理",
+    "path": "/page-render/weld_manager"
+   },
+   {
+    "id": "J-WBgibgmbaG8jR2Fg1f7",
+    "name": "焊接面板",
+    "path": "/page-render/weld_panel"
+   },
+   {
+    "id": "viopHhMBBSa8lCVZ4CzLW",
+    "name": "结构",
+    "path": "//"
+   },
+   {
+    "id": "WBMWuUn_Gm-4k3mgLrVx5",
+    "name": "管线信息表",
+    "path": "/form-render/pipe_info/v/fe341a54-34a0-4b45-84a1-861aa6917bf0"
+   },
+   {
+    "id": "hdiQvmf9Huq0r5kXXzs27",
+    "name": "materialPipe",
+    "path": "/material-pipe"
+   },
+   {
+    "id": "YPt8EPpivqsuxJk0Adjz_",
+    "name": "materialStructure",
+    "path": "/material-structure"
+   },
+   {
+    "id": "ls4_Conyp-cioX0sexYEL",
+    "name": "材质体系",
+    "path": "/form-render/material_group"
+   },
+   {
+    "id": "Tp8F50bh8Ti3j5VvQPOPm",
+    "name": "材质表",
+    "path": "/form-render/pipe_material"
+   },
+   {
+    "id": "gM-IYhmaLeQ3o-yYuPsNP",
+    "name": "检测判定规则",
+    "path": "/form-render/acceptance_level_rule"
+   },
+   {
+    "id": "ogTT_Iag9wsYusT21eNqy",
+    "name": "石化等级表",
+    "path": "/form-render/pipe_rating"
+   },
+   {
+    "id": "jKSIkviMlIAfQbRSJuhY1",
+    "name": "管子参数表",
+    "path": "/form-render/pipe_param"
+   },
+   {
+    "id": "LuPMliaonAjuF2GAZ_5Cu",
+    "name": "防腐代码",
+    "path": "/form-render/coating_code"
+   },
+   {
+    "id": "WF0FiS7Ne5cgEFYE08q40",
+    "name": "默认列表",
+    "path": "/form-render/pipe_level_id/v/__legacy_default_list_view__"
+   },
+   {
+    "id": "_ohYUnZvZmSmT_yCrTzCS",
+    "name": "材质代号表",
+    "path": "/form-render/material_category"
+   },
+   {
+    "id": "MiFJdDZfJI4nymQAZx-4Z",
+    "name": "焊材表",
+    "path": "/form-render/welding_consumable"
+   },
+   {
+    "id": "V_qrhy-85O0y8Lm3Ou2R3",
+    "name": "人员信息表",
+    "path": "/form-render/person_info"
+   },
+   {
+    "id": "HN8c_bixmMZDXrNdV8QuT",
+    "name": "结构材料明细",
+    "path": "/form-render/structure_material_item/v/__legacy_default_list_view__"
+   },
+   {
+    "id": "p2HT3SmqiQMWV9xn63rP9",
+    "name": "管道材料基础表",
+    "path": "/form-render/pipe_material_base/v/__legacy_default_list_view__"
+   },
+   {
+    "id": "dDrTAISmfbUeVqhxTAh7i",
+    "name": "管道材料库明细",
+    "path": "/form-render/pipe_material_item/v/__legacy_default_list_view__"
+   },
+   {
+    "id": "x8B6moUnUBe5qsYjbX2RS",
+    "name": "委托单明细",
+    "path": "/form-render/inspection_commission_item"
+   },
+   {
+    "id": "6ilvPJTYfejVSEfZfGwVy",
+    "name": "工艺焊接数据库",
+    "path": "/form-render/weld_process_data"
+   },
+   {
+    "id": "d94b66eff028466db7c65",
+    "name": "应用配置",
+    "path": "/form-render/app_config"
+   },
+   {
+    "id": "h1P8VF0Rw7D4WqRhKboQ9",
+    "name": "抽口明细",
+    "path": "/form-render/inspection_sample_item"
+   },
+   {
+    "id": "8JWa6BkejlpHaCnpGOdvY",
+    "name": "抽检批次表",
+    "path": "/form-render/inspection_sample_batch"
+   },
+   {
+    "id": "e84c5c5d8ff846bf96567",
+    "name": "未委托抽口明细",
+    "path": "/page-render/uncommissioned_items_page"
+   },
+   {
+    "id": "_i_T8pxx-pBKekrqQnWqM",
+    "name": "检测委托单",
+    "path": "/form-render/inspection_commission"
+   },
+   {
+    "id": "alwvkSLPmIwzDyBPPWcko",
+    "name": "焊工表",
+    "path": "/form-render/welder"
+   },
+   {
+    "id": "bNQbqI-nCesWMwulD_VQv",
+    "name": "焊接抽检看板",
+    "path": "/page-render/weld_inspection_dashboard"
+   },
+   {
+    "id": "0rLAx6Rh3ELO9A9ubiG1I",
+    "name": "焊接记录",
+    "path": "/form-render/weld_record_item"
+   },
+   {
+    "id": "pU1IS7g7yqMxlCTZ1Xdf5",
+    "name": "焊接记录录入",
+    "path": "/form-render/weld_record_entry"
+   },
+   {
+    "id": "mn_commission_pg_093",
+    "name": "委托单生成与核对",
+    "path": "/page-render/commission_page"
+   },
+   {
+    "id": "mn_commission_seq111",
+    "name": "委托单流水号",
+    "path": "/form-render/commission_seq"
+   },
+   {
+    "id": "mFGSMTGPC43XmUrHTOfv5",
+    "name": "构件数据库",
+    "path": "/form-render/steel_component/v/__legacy_default_list_view__"
+   },
+   {
+    "id": "lfRxChqBYaNJf2UFV-FQk",
+    "name": "结构日报",
+    "path": "/form-render/steel_record/v/__legacy_default_list_view__"
+   },
+   {
+    "id": "kXL1zGnprS34bSvXfltV1",
+    "name": "班组长工作量统计",
+    "path": "/page-render/steel_workload_dashboard"
+   },
+   {
+    "id": "kOaJQFXWZPpcPy--21hQC",
+    "name": "临时组拼件台账",
+    "path": "/page-render/steel_assembly_ledger"
+   }
+  ],
+  "data_sources": [
+   "commission_items_detail",
+   "inspection_commission_pre",
+   "person_pipefitter",
+   "pipe_nominal_diameter",
+   "steel_assembly_items_by_no",
+   "steel_assembly_list",
+   "steel_assembly_pending",
+   "steel_component_quota",
+   "steel_leader_last_crew",
+   "steel_person_crew_available",
+   "steel_person_leader_available",
+   "steel_workload_leader_options",
+   "steel_workload_pivot",
+   "steel_workload_process_options",
+   "steel_workload_summary",
+   "v_uncommissioned_items",
+   "v_weld_inspection_dashboard",
+   "v_weld_inspection_summary",
+   "v_weld_inspection_top10",
+   "v_weld_unit_list",
+   "weld_qual_check",
+   "welder_pipe_welding"
+  ],
+  "workflows": [
+   {
+    "id": "wf_confirm_commission",
+    "code": "inspection_confirm_commission",
+    "name": "抽检确认委托"
+   },
+   {
+    "id": "f2af1efd589f41e483180",
+    "code": "inspection_generate_commission",
+    "name": "抽检生成委托"
+   },
+   {
+    "id": "3FRbbQk24SkAAObOJWNig",
+    "code": "weld_record_sync",
+    "name": "焊接记录更新数据库"
+   }
+  ],
+  "dicts": [
+   "NDC_mark",
+   "Process",
+   "acceptance_level",
+   "defect_mark",
+   "frame_code",
+   "inspection_method",
+   "process_step",
+   "project_code",
+   "unit_no",
+   "weld_mark",
+   "weld_method",
+   "weld_type",
+   "welding_position"
+  ],
+  "system_config_weld": 3,
+  "code_sequence": 15,
+  "form_sub_table_active": 7,
+  "material_manager_tables": [
+   "pipe_material_base",
+   "pipe_material_item",
+   "structure_material_item"
+  ],
+  "material_manager_data_tables": [
+   "pipe_material_base",
+   "pipe_material_item",
+   "structure_material_item"
+  ]
+ },
+ "exclude": {
+  "steel_tables": [
+   "_imp_component_clean",
+   "bak_component_20261215",
+   "bak_component_del_20261214",
+   "bak_component_part_20261215",
+   "bak_component_part_del_20261214",
+   "bak_form_meta_sc_20261214",
+   "bak_form_meta_sc_20261215",
+   "bak_form_meta_sr_20261215",
+   "bak_form_meta_sr_20261215_v2"
+  ],
+  "weld_manager_tables": [
+   "bak_ai_workflow_20261011",
+   "bak_commission_level_before_20261009",
+   "bak_core_menu_093",
+   "bak_dashboard_before_20261009",
+   "bak_dashboard_before_ut_20261009",
+   "bak_data_source_20261128_221126",
+   "bak_data_source_dash_20261127",
+   "bak_ds_094",
+   "bak_ds_110",
+   "bak_ds_112",
+   "bak_ds_app_config_105",
+   "bak_ds_app_config_108",
+   "bak_ds_weld_pick_100",
+   "bak_fn_gen_095",
+   "bak_fn_gen_098",
+   "bak_fn_gen_099",
+   "bak_fn_gen_3arg_092",
+   "bak_fn_gen_comm_20261011",
+   "bak_fn_generate_commissions_20261011",
+   "bak_form_meta_089",
+   "bak_form_meta_091",
+   "bak_form_meta_107",
+   "bak_form_meta_111",
+   "bak_form_meta_113",
+   "bak_form_meta_114",
+   "bak_form_meta_wpd_20261011",
+   "bak_form_meta_wre_20261011",
+   "bak_form_meta_wre_20261128_221126",
+   "bak_form_meta_wre_20261128_222240",
+   "bak_form_meta_wri_20261010",
+   "bak_form_sample_batch_096",
+   "bak_form_sample_batch_097",
+   "bak_form_sample_batch_101",
+   "bak_form_sample_batch_103",
+   "bak_menu_111",
+   "bak_menu_112",
+   "bak_page_meta_090",
+   "bak_page_meta_094",
+   "bak_page_meta_110",
+   "bak_page_meta_112",
+   "bak_page_meta_20261011",
+   "bak_page_meta_dash_20261011",
+   "bak_page_meta_dash_20261127",
+   "bak_page_meta_dash_pagesize_20261127",
+   "bak_page_meta_wr_20261011",
+   "bak_sample_item_102",
+   "bak_sys_config_105",
+   "bak_sys_config_108",
+   "bak_sysfn_113",
+   "bak_sysfn_115",
+   "bak_sysfn_116",
+   "bak_sysfn_117",
+   "bak_v_uncommissioned_items_089",
+   "bak_v_weld_joint_pick_097",
+   "bak_view_col_091",
+   "bak_view_def_091",
+   "bak_view_defs_20261011",
+   "bak_view_weld_joint_pick_096",
+   "bak_viewdef_20261009",
+   "bak_viewdef_v2_20261009",
+   "bak_viewdef_v3_20261009",
+   "bak_viewdef_v4_20261009",
+   "bak_viewdef_v5_20261010",
+   "bak_weld_joint_091",
+   "bak_weld_joint_pick_20261011",
+   "bak_weld_record_20261011",
+   "bak_weld_record_item_20261011",
+   "bak_wj_col_091",
+   "bak_wj_insp_method_20261009",
+   "bak_wj_insp_method_v2_20261009",
+   "test3"
+  ],
+  "weld_manager_views": [
+   "v_inspection_closure",
+   "v_inspection_merged",
+   "v_internal_rework_stats",
+   "v_weld_joint_full",
+   "v_weld_record_detail",
+   "v_welder_welding_qualification"
+  ],
+  "data_sources": [
+   "inspection_merged",
+   "internal_rework_stats",
+   "pipe_param_spec",
+   "steel_workload_day_list",
+   "steel_workload_leader_process",
+   "test",
+   "weld_app_config",
+   "weld_close_view",
+   "weld_joint_full",
+   "weld_joint_full_2",
+   "weld_pick_candidates",
+   "weld_pick_coverage",
+   "weld_record_detail"
+  ],
+  "forms": [
+   "pipe",
+   "test2",
+   "test3"
+  ],
+  "pages": [
+   "weld_record"
+  ],
+  "menus": [
+   "iecjetnEAaragR9k-yFav"
+  ],
+  "workflows": [
+   {
+    "id": "ZtCMNF45n4LZCgwgvrxXj",
+    "code": "a222",
+    "name": "222"
+   },
+   {
+    "id": "KMY0hy0ptWEGcxogNSbI2",
+    "code": "test",
+    "name": "test"
+   },
+   {
+    "id": "wrSyncProcess0000001",
+    "code": "weld_record_sync_process",
+    "name": "weld_record_sync_process"
+   }
+  ]
+ },
+ "files": [
+  {
+   "path": "01_inventory.md",
+   "bytes": 14887,
+   "sha256": "ab18b25dea8041155f4585bd83922dd43eaff786a7dffe18c9006724f630e6f3"
+  },
+  {
+   "path": "README.md",
+   "bytes": 12489,
+   "sha256": "527386922fe26a29a37efca24eb2d8c3daf9ced077413bc48985c0d45c48eb33"
+  },
+  {
+   "path": "metadata/ai_workflow.json",
+   "bytes": 13835,
+   "sha256": "d25f1df5cec5fe9d4839d7d31830a93e072fe843aa04ce0d8768d0f596ac300f"
+  },
+  {
+   "path": "metadata/code_sequence.json",
+   "bytes": 6866,
+   "sha256": "73388022aa6f2191de81c205faec6796fc31cfb3be04c7cc318cb5aa2d7037f8"
+  },
+  {
+   "path": "metadata/core_application.json",
+   "bytes": 623,
+   "sha256": "1c513fe9d819fde352d1eda4952863c65d63c9264789e18b516187eacd58296d"
+  },
+  {
+   "path": "metadata/core_data_source.json",
+   "bytes": 61642,
+   "sha256": "5af31884b7da99788fecc3922d3ec666f9f9292912c01744f107b3891f93da85"
+  },
+  {
+   "path": "metadata/core_dict.json",
+   "bytes": 6237,
+   "sha256": "f3709c5eebe2510251f76c209828ffe4e542d6dd71219cd557aa1ecabc52c4a7"
+  },
+  {
+   "path": "metadata/core_dict_item.json",
+   "bytes": 34318,
+   "sha256": "66acba908672b41c591eb15e8c8b6099de6a618e6e13c569cc7c84f09da660a6"
+  },
+  {
+   "path": "metadata/core_menu.json",
+   "bytes": 41730,
+   "sha256": "3e3b8d47c116f8217846f1ddfc19ad12d283a2efd0a4c31aa6b689774eeafcd7"
+  },
+  {
+   "path": "metadata/core_system_config.json",
+   "bytes": 1607,
+   "sha256": "fc445c5099a7ccc6c6eb19855dca8bc3f492f18ffab47bef7ebb20568698b9a8"
+  },
+  {
+   "path": "metadata/form_meta.json",
+   "bytes": 990926,
+   "sha256": "f6bd5572900676834d22967cb8c307d8d944a420e74f3741dca8a645f66ab7a4"
+  },
+  {
+   "path": "metadata/form_sub_table.json",
+   "bytes": 4102,
+   "sha256": "dc7afe59e83b8d82772a5040fcb418b4a842c8f15aab1d1dfc4e3cfa26d95765"
+  },
+  {
+   "path": "metadata/page_meta.json",
+   "bytes": 43379,
+   "sha256": "33e0cb21e53277e46258e45efecf4686d6c19a53190c38641e14c001077961af"
+  },
+  {
+   "path": "sql/10_steel_schema.sql",
+   "bytes": 26455,
+   "sha256": "d7f31cbd58a9aa4c6120977601f09860e39817f9190c6555bad1caaa79ebf414"
+  },
+  {
+   "path": "sql/11_weld_manager_schema.sql",
+   "bytes": 231855,
+   "sha256": "84a15b27e84f7d6d8bc328417f068c12f336e1fa698f5a69fc9859b0121f5711"
+  },
+  {
+   "path": "sql/12_core_user_sync_trigger.sql",
+   "bytes": 4514,
+   "sha256": "63bc1b8e6bc99a40224379ece12119217762b855598c6722e53f356d30bbfb4d"
+  },
+  {
+   "path": "sql/13_material_manager_schema.sql",
+   "bytes": 24442,
+   "sha256": "857b3e4ec61aba7a87f59c3151ffa4d2cf6f4ddccc8e9009fbfe03c3ebb041e3"
+  },
+  {
+   "path": "sql/20_steel_data.sql",
+   "bytes": 7923325,
+   "sha256": "eac9aa6a1489ab203a571178b4cfa5aa64b98bf9edd8807b04552c82d669b935"
+  },
+  {
+   "path": "sql/21_weld_manager_data.sql",
+   "bytes": 14708995,
+   "sha256": "72443fb3b73dc68fab5408023eb6dc83f69b7ed718176c5a1312c6847d764464"
+  },
+  {
+   "path": "sql/22_material_manager_data.sql",
+   "bytes": 16380883,
+   "sha256": "ff8c6316f6e5bb37a8db241e055dc98dc7a57b3d7e7c86e3ab2dbde414b14dce"
+  },
+  {
+   "path": "sql/30_platform_metadata.sql",
+   "bytes": 1074430,
+   "sha256": "f749453f1e8248bb03f975e503019eb94730a223461fdfcd0c90e0897e4e8c93"
+  },
+  {
+   "path": "sql/41_steel_regenerate_assembly.sql",
+   "bytes": 714,
+   "sha256": "dd3f7105c500767782d576c5972a56cf2d162c2cd629558c9894c5ae84328df3"
+  },
+  {
+   "path": "sql/42_verify_after_restore.sql",
+   "bytes": 2981,
+   "sha256": "d4c85d14de8eb39c83478fbe4bca74200e21ece268241e7137dd71be51767d0a"
+  }
+ ]
+}

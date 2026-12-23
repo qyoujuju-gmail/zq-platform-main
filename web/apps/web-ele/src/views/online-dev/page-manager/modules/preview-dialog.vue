@@ -6,6 +6,9 @@ import { $t } from '@vben/locales';
 import { ElDialog, ElEmpty, ElMessage } from 'element-plus';
 
 import { getPageDetailApi } from '#/api/online-dev/page-manager';
+import CustomPageHost from '#/components/custom-page-design/CustomPageHost.vue';
+import { normalizeCustomPageConfig } from '#/components/custom-page-design/customPageConfig';
+import { PAGE_TYPE_CUSTOM } from '#/components/custom-page-design/types';
 import DashboardRenderer from '#/components/dashboard-design/DashboardRenderer.vue';
 
 interface Props {
@@ -25,18 +28,31 @@ const dialogVisible = computed({
 });
 
 const loading = ref(false);
-const pageConfig = ref<string>('');
+const pageConfig = ref<Record<string, any>>({});
 const pageName = ref('');
+const pageCode = ref('');
+const pageType = ref('dashboard');
 
-// 监听弹窗打开
+const isCustomPage = computed(() => pageType.value === PAGE_TYPE_CUSTOM);
+const customPageConfig = computed(() =>
+  isCustomPage.value ? normalizeCustomPageConfig(pageConfig.value) : null,
+);
+const dashboardConfig = computed(() =>
+  !isCustomPage.value && Object.keys(pageConfig.value).length > 0
+    ? JSON.stringify(pageConfig.value)
+    : '',
+);
+
 watch(
   () => props.modelValue,
   async (visible) => {
     if (visible && props.pageId) {
       await loadPageData(props.pageId);
     } else {
-      pageConfig.value = '';
+      pageConfig.value = {};
       pageName.value = '';
+      pageCode.value = '';
+      pageType.value = 'dashboard';
     }
   },
 );
@@ -46,10 +62,9 @@ async function loadPageData(pageId: string) {
   try {
     const page = await getPageDetailApi(pageId);
     pageName.value = page.name;
-    pageConfig.value =
-      page.page_config && Object.keys(page.page_config).length > 0
-        ? JSON.stringify(page.page_config)
-        : '';
+    pageCode.value = page.code;
+    pageType.value = page.page_type || 'dashboard';
+    pageConfig.value = page.page_config || {};
   } catch (error: any) {
     ElMessage.error(error?.message || $t('page-manager.editor.loadFailed'));
   } finally {
@@ -61,26 +76,20 @@ async function loadPageData(pageId: string) {
 <template>
   <ElDialog
     v-model="dialogVisible"
-    :title="`${$t('page-manager.preview')} - ${pageName}`"
+    :title="pageName || $t('page-manager.preview')"
     width="90%"
     top="5vh"
-    :close-on-click-modal="false"
     destroy-on-close
   >
-    <div class="preview-container" style="height: 75vh">
-      <DashboardRenderer v-if="pageConfig" :config="pageConfig" />
-      <ElEmpty
-        v-else
-        :description="$t('page-manager.previewDialog.noConfig')"
+    <div v-loading="loading" class="min-h-[60vh]">
+      <CustomPageHost
+        v-if="isCustomPage && customPageConfig"
+        :config="customPageConfig"
+        :page-code="pageCode"
+        preview-mode
       />
+      <DashboardRenderer v-else-if="dashboardConfig" :config="dashboardConfig" />
+      <ElEmpty v-else :description="$t('common.noData')" />
     </div>
   </ElDialog>
 </template>
-
-<style scoped>
-.preview-container {
-  overflow: hidden;
-  background-color: var(--el-bg-color-page);
-  border-radius: 8px;
-}
-</style>

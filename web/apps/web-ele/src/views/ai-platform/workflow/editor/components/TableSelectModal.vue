@@ -22,7 +22,6 @@ import { $t } from '@vben/locales';
 import {
   ElButton,
   ElCheckbox,
-  ElDialog,
   ElIcon,
   ElMessage,
   ElOption,
@@ -42,6 +41,8 @@ import {
 } from '#/api/core/database-manager';
 import { DatabaseTreeNodeIcon } from '#/components/database-tree-node-icon';
 import { DatabaseTreeNodeLabel } from '#/components/database-tree-node-label';
+import { ZqDialog } from '#/components/zq-dialog';
+import { hasSchemaLayer } from '#/views/_core/database-manager/utils/db-type-capabilities';
 
 // 树节点类型
 interface TreeNode {
@@ -96,12 +97,28 @@ export interface TableRelation {
   relationType: 'many-to-many' | 'many-to-one' | 'one-to-many' | 'one-to-one';
 }
 
-const props = defineProps<{
-  dbConfig?: DbConfigInfo;
-  selectedTables?: string[];
-  tableRelations?: TableRelation[];
-  visible: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    dbConfig?: DbConfigInfo;
+    selectedTables?: string[];
+    tableFields?: Record<
+      string,
+      Array<{
+        comment?: string;
+        isPrimaryKey?: boolean;
+        name: string;
+        type: string;
+      }>
+    >;
+    tableRelations?: TableRelation[];
+    visible: boolean;
+    /** 表关系可选：单表可直接确认，多表也可跳过关系配置 */
+    relationsOptional?: boolean;
+  }>(),
+  {
+    relationsOptional: false,
+  },
+);
 
 const emit = defineEmits<{
   select: [
@@ -179,7 +196,16 @@ const canGoNext = computed(() => {
 const canGoPrev = computed(() => currentStep.value > 0);
 
 // 是否是最后一步
-const isLastStep = computed(() => currentStep.value === steps.length - 1);
+const isLastStep = computed(() => {
+  if (props.relationsOptional && checkedCount.value <= 1) {
+    return currentStep.value === 0;
+  }
+  return currentStep.value === steps.length - 1;
+});
+
+const showRelationStep = computed(
+  () => !props.relationsOptional || checkedCount.value >= 2,
+);
 
 // 获取已选表的信息列表
 const selectedTableInfoList = computed(() => {
@@ -194,15 +220,25 @@ watch(
       currentStep.value = 0;
       // 初始化已选中的表
       checkedTables.value = new Map();
+      if (props.dbConfig) {
+        currentDbConfig.value = { ...props.dbConfig };
+      }
       if (props.selectedTables && props.selectedTables.length > 0) {
         props.selectedTables.forEach((tableName) => {
+          const savedFields = props.tableFields?.[tableName] || [];
           checkedTables.value.set(tableName, {
             tableName,
             dbName: props.dbConfig?.dbName || '',
             dbType: props.dbConfig?.dbType || '',
             database: props.dbConfig?.database || '',
             schema: props.dbConfig?.schema,
-            fields: [],
+            fields: savedFields.map((field) => ({
+              name: field.name,
+              type: field.type,
+              comment: field.comment || '',
+              nullable: true,
+              isPrimaryKey: !!field.isPrimaryKey,
+            })),
           });
         });
       }
@@ -215,15 +251,6 @@ watch(
 watch(dialogVisible, (val) => {
   emit('update:visible', val);
 });
-
-function hasSchemaLayer(dbType?: string) {
-  const normalized = dbType?.toLowerCase() || '';
-  return (
-    normalized === 'postgresql' ||
-    normalized === 'sqlserver' ||
-    normalized === 'oracle'
-  );
-}
 
 // 加载数据库配置列表
 async function loadDatabaseConfigs() {
@@ -531,6 +558,14 @@ function handlePrev() {
 
 // 下一步
 function handleNext() {
+  if (
+    props.relationsOptional &&
+    currentStep.value === 0 &&
+    checkedCount.value <= 1
+  ) {
+    handleConfirm();
+    return;
+  }
   if (currentStep.value < steps.length - 1) {
     currentStep.value++;
   }
@@ -545,18 +580,39 @@ function handleConfirm() {
     return;
   }
 
-  // 验证表关系
-  for (const rel of relations.value) {
-    if (
-      !rel.sourceTable ||
-      !rel.sourceField ||
-      !rel.targetTable ||
-      !rel.targetField
-    ) {
-      ElMessage.warning(
-        $t('ai-platform.workflow.editor.tableSelectModal.completeRelations'),
-      );
-      return;
+  // 验证表关系（仅在非可选模式下强制完整配置）
+  if (!props.relationsOptional) {
+    for (const rel of relations.value) {
+      if (
+        !rel.sourceTable ||
+        !rel.sourceField ||
+        !rel.targetTable ||
+        !rel.targetField
+      ) {
+        ElMessage.warning(
+          $t('ai-platform.workflow.editor.tableSelectModal.completeRelations'),
+        );
+        return;
+      }
+    }
+  } else {
+    for (const rel of relations.value) {
+      const hasAnyField =
+        rel.sourceTable ||
+        rel.sourceField ||
+        rel.targetTable ||
+        rel.targetField;
+      const isComplete =
+        rel.sourceTable &&
+        rel.sourceField &&
+        rel.targetTable &&
+        rel.targetField;
+      if (hasAnyField && !isComplete) {
+        ElMessage.warning(
+          $t('ai-platform.workflow.editor.tableSelectModal.completeRelations'),
+        );
+        return;
+      }
     }
   }
 
@@ -569,7 +625,15 @@ function handleConfirm() {
     schema: firstTable?.schema,
   };
 
-  emit('select', tables, dbConfig, relations.value);
+  emit('select', tables, dbConfig, props.relationsOptional
+    ? relations.value.filter(
+        (rel) =>
+          rel.sourceTable &&
+          rel.sourceField &&
+          rel.targetTable &&
+          rel.targetField,
+      )
+    : relations.value);
   dialogVisible.value = false;
 }
 
@@ -593,35 +657,34 @@ onMounted(() => {
 </script>
 
 <template>
-  <ElDialog
+  <ZqDialog
     v-model="dialogVisible"
-    :show-close="false"
-    fullscreen
+    default-fullscreen
+    :show-footer="false"
+    :show-fullscreen-button="false"
+    :show-close-button="false"
+    :draggable="false"
     :close-on-click-modal="false"
     :close-on-press-escape="false"
+    content-height="100%"
     class="table-select-modal"
-    header-class="!pb-0"
+    :destroy-on-close="true"
   >
-    <template #header>
-      <div
-        class="bg-background-deep flex h-14 w-full items-center justify-between rounded-[8px] px-6 shadow-sm"
-      >
-        <!-- 左侧：Logo和标题 -->
-        <div class="flex items-center gap-3">
-          <div class="flex items-center gap-2">
-            <div
-              class="bg-primary flex h-8 w-8 items-center justify-center rounded"
-            >
-              <Database class="h-4 w-4 text-white" />
-            </div>
-            <span class="text-foreground/70 text-base font-medium">{{
-              $t('ai-platform.workflow.editor.tableSelectModal.title')
-            }}</span>
+    <template #title>
+      <div class="flex w-full min-w-0 items-center justify-between gap-3">
+        <div class="flex shrink-0 items-center gap-2">
+          <div
+            class="bg-primary flex h-8 w-8 items-center justify-center rounded"
+          >
+            <Database class="h-4 w-4 text-white" />
           </div>
+          <span class="text-foreground/70 text-base font-medium">{{
+            $t('ai-platform.workflow.editor.tableSelectModal.title')
+          }}</span>
         </div>
 
         <!-- 中间：步骤条 -->
-        <div class="absolute left-1/2 flex -translate-x-1/2 items-center">
+        <div class="flex min-w-0 flex-1 items-center justify-center">
           <template v-for="(step, index) in steps" :key="index">
             <div
               class="flex cursor-pointer items-center px-4 py-1"
@@ -662,7 +725,7 @@ onMounted(() => {
         </div>
 
         <!-- 右侧：操作按钮 -->
-        <div class="flex items-center gap-3">
+        <div class="flex shrink-0 items-center gap-3">
           <ElButton v-if="canGoPrev" @click="handlePrev">
             {{ $t('ai-platform.workflow.editor.tableSelectModal.prevStep') }}
           </ElButton>
@@ -694,9 +757,9 @@ onMounted(() => {
     </template>
 
     <!-- 步骤内容 -->
-    <div class="h-[calc(100vh-120px)] overflow-hidden">
+    <div class="h-full overflow-hidden">
       <!-- 步骤1: 选择数据表 -->
-      <div v-show="currentStep === 0" class="flex h-full gap-4 py-4">
+      <div v-show="currentStep === 0" class="flex h-full gap-4">
         <!-- 左侧：数据库树形结构 -->
         <div
           class="border-border bg-card flex h-full w-[300px] flex-col rounded-lg border"
@@ -1057,18 +1120,31 @@ onMounted(() => {
               <div class="text-center">
                 <p class="text-muted-foreground mb-2 text-sm">
                   {{
-                    $t(
-                      'ai-platform.workflow.editor.tableSelectModal.noRelations',
-                    )
+                    relationsOptional
+                      ? $t('data-source.sqlScriptAI.relationsOptionalHint')
+                      : $t(
+                          'ai-platform.workflow.editor.tableSelectModal.noRelations',
+                        )
                   }}
                 </p>
-                <p class="text-muted-foreground text-xs">
+                <p v-if="!relationsOptional" class="text-muted-foreground text-xs">
                   {{
                     $t(
                       'ai-platform.workflow.editor.tableSelectModal.addRelationHint',
                     )
                   }}
                 </p>
+                <ElButton
+                  v-if="relationsOptional"
+                  type="primary"
+                  plain
+                  class="mt-3"
+                  @click="handleConfirm"
+                >
+                  {{
+                    $t('ai-platform.workflow.editor.tableSelectModal.confirmSelect')
+                  }}
+                </ElButton>
               </div>
             </div>
             <div v-else class="space-y-3 p-3">
@@ -1253,17 +1329,23 @@ onMounted(() => {
         </div>
       </div>
     </div>
-  </ElDialog>
+  </ZqDialog>
 </template>
 
 <style>
 .table-select-modal .el-dialog__header {
-  /* padding: 16px; */
   margin-right: 0;
 }
 
 .table-select-modal .el-dialog__body {
   padding: 0;
+}
+
+/* 标题区放步骤条时取消 truncate，避免步骤被裁切 */
+.table-select-modal .el-dialog__header .truncate {
+  overflow: visible;
+  text-overflow: unset;
+  white-space: normal;
 }
 
 /* 懒加载时 loading 替换箭头位置 */

@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { ZqTabs, ZqCollapsePanel } from '@zq/ui';
 import type {
   DataSourceConfig,
   FormItemSchema,
 } from '../store/formDesignStore';
 
+import CustomBlockHost from '../custom-blocks/CustomBlockHost.vue';
+import { normalizeGridGutter, normalizeGridRowGap } from '../utils/parseScriptTemplate';
 import { resolveItemDefaultValue } from '../utils/defaultValueResolver';
 import { $t } from '@vben/locales';
 import { CircleHelp } from '@vben/icons';
@@ -75,26 +78,52 @@ import MoneyInput from '../../zq-form/money-input/money-input.vue';
 import PostSelector from '../../zq-form/post-selector/post-selector.vue';
 import RegionSelector from '../../zq-form/region-selector/region-selector.vue';
 import RichTextEditor from '../../zq-form/rich-text-editor/rich-text-editor.vue';
+import { ZqMarkEditorForm } from '../../zq-form/zq-mark-editor';
 import RoleSelector from '../../zq-form/role-selector/role-selector.vue';
 import UserSelector from '../../zq-form/user-selector/user-selector.vue';
 import TableSelector from '../../zq-form/table-selector/table-selector.vue';
+import { Transfer } from '../../zq-form/transfer';
 import FormSelector from '../../zq-form/form-selector/form-selector.vue';
 import SignaturePad from '../../zq-form/signature-pad/signature-pad.vue';
 import QRCodeGenerator from '../../zq-form/qrcode-generator/qrcode-generator.vue';
 import BarcodeGenerator from '../../zq-form/barcode-generator/barcode-generator.vue';
 import ScanInput from '../../zq-form/scan-input/scan-input.vue';
+import CodeEditor from '../../zq-form/code-editor/code-editor.vue';
+import JsonVisualEditor from '../../zq-form/json-visual-editor/json-visual-editor.vue';
+
+
 import { useFormDesignStore } from '../store/formDesignStore';
 import {
   getStepsContainerStyle,
   getStepsSpace,
 } from '../utils/stepsHelpers';
+import { buildZqTabItems, ensureZqTabItem, isZqTabActive, normalizeZqTabKey } from '../utils/zqTabsHelpers';
+import { ensureZqCollapseProps } from '../utils/zqCollapseHelpers';
+import { buildTransferData } from '../utils/transferHelpers';
+import { getComponentBindProps } from '../utils/formDesignItemUtils';
+import {
+  buildFormDataSearchFields,
+  formatFormDataRecordLabel,
+  getFormDataLabelFields,
+  getFormDataLabelSeparator,
+  getSelectorLabelFields,
+  getSelectorLabelSeparator,
+  hasFormDataLabelFields,
+} from '../utils/displayLabelFields';
+import {
+  buildDesignTimeDataSourceParams,
+  buildRuntimeDataSourceParams,
+  extractListRows,
+  resolveTableSelectorLabelField,
+  resolveTableSelectorValueField,
+} from '../utils/table-selector-field-probe';
 
 defineOptions({
   name: 'FormItemWrapper',
 });
 
 // 移动端不支持的组件类型
-const MOBILE_UNSUPPORTED_TYPES = ['timeline', 'current-datetime', 'money-input', 'ai-image-ocr', 'cron-selector', 'color'];
+const MOBILE_UNSUPPORTED_TYPES = ['timeline', 'current-datetime', 'money-input', 'ai-image-ocr', 'cron-selector', 'color', 'transfer', 'custom-block'];
 
 const props = withDefaults(
   defineProps<{
@@ -119,6 +148,9 @@ const shouldHideLabel = computed(
 const isMobileUnsupported = computed(() => {
   return props.previewMode === 'mobile' && MOBILE_UNSUPPORTED_TYPES.includes(props.schema.type);
 });
+
+/** 设计画布中自定义区块预览用的空表单数据 */
+const designCustomBlockModel = ref<Record<string, any>>({});
 
 /** 子表单在设计画布上的显示模式（与运行时 displayMode 一致） */
 const subTableDisplayMode = computed(
@@ -153,6 +185,14 @@ const effectiveOptions = computed(() => {
     return props.schema.options || [];
   }
   return dynamicOptions.value;
+});
+
+const transferDesignData = computed(() => {
+  if (props.schema.type !== 'transfer') return [];
+  return buildTransferData(
+    effectiveOptions.value,
+    props.schema.props?.propAliases,
+  );
 });
 
 // 转换接口返回数据为选项格式
@@ -398,7 +438,7 @@ const handleFormDataRemoteSearch = useDebounceFn((query: string) => {
 
 // 加载表单数据选项
 async function loadFormDataOptions(config: DataSourceConfig) {
-  if (!config.formCode || !config.formLabelField || !config.formValueField) return;
+  if (!config.formCode || !hasFormDataLabelFields(config) || !config.formValueField) return;
   // 级联/树形选择懒加载模式下不做全量加载
   if (['cascader', 'tree-select'].includes(props.schema.type) && config.formLazyLoad === true) return;
 
@@ -410,10 +450,7 @@ async function loadFormDataOptions(config: DataSourceConfig) {
 
     // 如果启用了搜索且有搜索关键词，添加搜索参数（支持 label 和描述字段混合搜索）
     if (config.formEnableSearch && formDataSearchKeyword.value) {
-      const searchFields = [config.formLabelField];
-      if (config.formDescField) {
-        searchFields.push(config.formDescField);
-      }
+      const searchFields = buildFormDataSearchFields(config);
       params.search = formDataSearchKeyword.value;
       params.search_fields = searchFields.join(',');
     }
@@ -429,7 +466,6 @@ async function loadFormDataOptions(config: DataSourceConfig) {
     if (['cascader', 'tree-select'].includes(props.schema.type) && config.formCode && config.formParentField) {
       const parentField = config.formParentField;
       const valueField = config.formValueField!;
-      const labelField = config.formLabelField!;
 
       function buildTree(flatItems: any[], parentId: any = null): any[] {
         return flatItems
@@ -443,7 +479,7 @@ async function loadFormDataOptions(config: DataSourceConfig) {
           .map((item: any) => {
             const children = buildTree(flatItems, item[valueField]);
             const node: any = {
-              label: item[labelField] ?? '',
+              label: formatFormDataRecordLabel(item, config, ''),
               value: item[valueField] ?? '',
               _raw: item,
             };
@@ -459,7 +495,7 @@ async function loadFormDataOptions(config: DataSourceConfig) {
     } else {
       // 转换为选项格式（支持描述字段）
       dynamicOptions.value = items.map((item: any) => ({
-        label: item[config.formLabelField!] ?? '',
+        label: formatFormDataRecordLabel(item, config, ''),
         value: item[config.formValueField!] ?? '',
         desc: config.formDescField ? (item[config.formDescField] ?? '') : '',
         _raw: item, // 保留完整的原始数据
@@ -532,28 +568,79 @@ watchEffect(() => {
       // 非手风琴模式，全展开
       activeCollapse.value = items.map((i: any) => i.name);
     }
-  } else if (
-    props.schema.type === 'tabs' &&
-    items.length > 0 && // 如果没有选中的标签，默认选中第一个
-    (!activeTab.value || !items.find((i: any) => i.name === activeTab.value))
-  ) {
-    const firstItem = items[0];
-    if (firstItem) {
-      activeTab.value = firstItem.name || '';
+  } else if (props.schema.type === 'zq-collapse') {
+    props.schema.props = ensureZqCollapseProps(props.schema.props);
+    if (!Array.isArray(props.schema.children)) {
+      props.schema.children = [];
+    }
+  } else if (props.schema.type === 'tabs' && items.length > 0) {
+    if (
+      !activeTab.value ||
+      !items.find((i: any) => i.name === activeTab.value)
+    ) {
+      const firstItem = items[0];
+      if (firstItem) {
+        activeTab.value = firstItem.name ?? '';
+      }
+    }
+  } else if (props.schema.type === 'zq-tabs' && items.length > 0) {
+    if (
+      !activeTab.value ||
+      !items.find((i: any) => isZqTabActive(activeTab.value, i.name))
+    ) {
+      const firstItem = items[0];
+      if (firstItem) {
+        activeTab.value = normalizeZqTabKey(firstItem.name);
+        items.forEach((tab: any) => ensureZqTabItem(tab));
+      }
     }
   }
 });
 
+const DESIGN_INTERACTIVE_SELECTOR =
+  'input, textarea, button, select, .el-input, .el-textarea, .el-select, .el-date-editor, .el-time-picker, .el-picker, .el-switch, .el-slider, .el-rate, .el-checkbox, .el-radio, .el-cascader, .el-color-picker';
+
+function isDesignInteractiveTarget(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    !!target.closest(DESIGN_INTERACTIVE_SELECTOR)
+  );
+}
+
 const handleSelect = (event: MouseEvent) => {
   const multiSelect = event.ctrlKey || event.metaKey;
   const rangeSelect = event.shiftKey;
-  store.setActive(props.schema.id, multiSelect, rangeSelect);
+  const alreadyActive = store.activeId === props.schema.id;
+
+  // 已选中组件内点击输入控件：仅操作控件，不重复 setActive（避免 ElDatePicker 弹层与属性面板并发更新）
+  if (!multiSelect && !rangeSelect && alreadyActive && isDesignInteractiveTarget(event.target)) {
+    return;
+  }
+
+  nextTick(() => {
+    store.setActive(props.schema.id, multiSelect, rangeSelect);
+  });
 };
 
 // 双击编辑标签
 const handleDoubleClick = () => {
   // 布局组件不支持双击编辑
-  if (['button', 'button-dropdown', 'collapse', 'divider', 'grid', 'tabs'].includes(props.schema.type)) {
+  if (
+    [
+      'button',
+      'button-dropdown',
+      'collapse',
+      'custom-block',
+      'divider',
+      'grid',
+      'spacer',
+      'steps',
+      'tabs',
+      'title',
+      'zq-collapse',
+      'zq-tabs',
+    ].includes(props.schema.type)
+  ) {
     return;
   }
   isEditing.value = true;
@@ -665,6 +752,11 @@ const handleAdd = (_evt: any) => {
   // 暂时忽略，用户手动点击选中即可
 };
 
+const zqTabItems = computed(() => {
+  if (props.schema.type !== 'zq-tabs') return [];
+  return buildZqTabItems(props.schema.items || []);
+});
+
 // 组件映射表
 const COMPONENT_MAP: Record<string, any> = {
   input: ElInput,
@@ -692,6 +784,7 @@ const COMPONENT_MAP: Record<string, any> = {
   'region-selector': RegionSelector,
   'ai-image-ocr': AiImageOcr,
   'rich-text': RichTextEditor,
+  'zq-mark': ZqMarkEditorForm,
   'current-user': CurrentUser,
   'current-datetime': CurrentDatetime,
   'code-generator': CodeGenerator,
@@ -699,11 +792,14 @@ const COMPONENT_MAP: Record<string, any> = {
   'formula-input': FormulaInput,
   'linked-field': LinkedField,
   'table-selector': TableSelector,
+  transfer: Transfer,
   'form-selector': FormSelector,
   'signature-pad': SignaturePad,
   'qrcode-generator': QRCodeGenerator,
   'barcode-generator': BarcodeGenerator,
   'scan-input': ScanInput,
+  'code-editor': CodeEditor,
+  'json-visual-editor': JsonVisualEditor,
 };
 
 function collectPreviewFormData(
@@ -770,7 +866,17 @@ function getComponentMap(type: string) {
 
     <!-- 栅格布局渲染 -->
     <div v-else-if="schema.type === 'grid'" class="grid-layout">
-      <ElRow :gutter="schema.props.gutter" class="h-full min-h-[60px]">
+      <ElRow
+        :gutter="normalizeGridGutter(schema.props?.gutter)"
+        :style="
+          normalizeGridRowGap(schema.props?.gutter)
+            ? { rowGap: `${normalizeGridRowGap(schema.props?.gutter)}px` }
+            : undefined
+        "
+        :justify="schema.props?.justify"
+        :align="schema.props?.align"
+        class="h-full min-h-[60px] w-full"
+      >
         <ElCol
           v-for="(col, index) in schema.columns"
           :key="index"
@@ -873,6 +979,43 @@ function getComponentMap(type: string) {
       </ElCollapse>
     </div>
 
+    <!-- ZQ 折叠面板 -->
+    <div v-else-if="schema.type === 'zq-collapse'" class="mb-2">
+      <div class="border border-dashed border-[var(--el-border-color)] p-1">
+        <ZqCollapsePanel
+          :title="schema.props?.title || $t('form-design.material.components.zqCollapse')"
+          :model-value="true"
+          :variant="schema.props?.variant || 'border'"
+          :arrow-position="schema.props?.arrowPosition || 'left'"
+        >
+          <div class="min-h-[50px] p-1">
+            <draggable
+              :model-value="schema.children || []"
+              group="form-design"
+              item-key="id"
+              class="min-h-[50px]"
+              ghost-class="ghost"
+              :animation="200"
+              @update:model-value="
+                (list) => {
+                  schema.children = list;
+                }
+              "
+              @add="handleAdd"
+            >
+              <template #item="{ element }">
+                <FormItemWrapper
+                  :schema="element"
+                  :active="store.activeId === element.id"
+                  @delete="handleDelete"
+                />
+              </template>
+            </draggable>
+          </div>
+        </ZqCollapsePanel>
+      </div>
+    </div>
+
     <!-- 标签页 -->
     <div v-else-if="schema.type === 'tabs'" class="mb-2">
       <ElTabs
@@ -907,6 +1050,50 @@ function getComponentMap(type: string) {
           </div>
         </ElTabPane>
       </ElTabs>
+    </div>
+
+    <!-- ZQ 标签页 -->
+    <div v-else-if="schema.type === 'zq-tabs'" class="mb-2">
+      <div
+        class="border border-dashed border-[var(--el-border-color)] p-2"
+        :class="schema.props?.vertical ? 'flex items-start gap-3' : ''"
+      >
+        <ZqTabs
+          v-model="activeTab"
+          :items="zqTabItems"
+          :vertical="schema.props?.vertical"
+          :width="schema.props?.width"
+          :item-width="schema.props?.itemWidth"
+          class="flex-shrink-0"
+          :class="schema.props?.vertical ? '' : 'mb-2'"
+        />
+        <div class="min-w-0 flex-1">
+          <div
+            v-for="(item, index) in schema.items"
+            v-show="isZqTabActive(activeTab, item.name)"
+            :key="index"
+            class="min-h-[50px] p-2"
+          >
+            <draggable
+              v-model="item.children"
+              group="form-design"
+              item-key="id"
+              class="min-h-[50px]"
+              ghost-class="ghost"
+              :animation="200"
+              @add="handleAdd"
+            >
+              <template #item="{ element }">
+                <FormItemWrapper
+                  :schema="element"
+                  :active="store.activeId === element.id"
+                  @delete="handleDelete"
+                />
+              </template>
+            </draggable>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 步骤组件 -->
@@ -994,6 +1181,15 @@ function getComponentMap(type: string) {
       <ElAlert v-bind="schema.props as any" />
     </div>
 
+    <!-- 自定义区块 -->
+    <div v-else-if="schema.type === 'custom-block'" class="py-2">
+      <CustomBlockHost
+        :item="schema"
+        :model-value="designCustomBlockModel"
+        :preview-mode="previewMode"
+      />
+    </div>
+
     <!-- 下拉按钮 -->
     <div
       v-else-if="schema.type === 'button-dropdown'"
@@ -1076,7 +1272,18 @@ function getComponentMap(type: string) {
             v-if="!schema.hideLabel"
             class="mb-2 flex justify-between text-sm font-bold text-[var(--el-text-color-primary)]"
           >
-            <span>{{ $t('form-design.material.components.subTable') }}: {{ schema.label }}</span>
+            <span class="flex items-center gap-2">
+              <span
+                >{{ $t('form-design.material.components.subTable') }}:
+                {{ schema.label }}</span
+              >
+              <span
+                v-if="schema.props?.nestHostOnly"
+                class="rounded bg-[var(--el-color-warning-light-7)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--el-color-warning)]"
+              >
+                {{ $t('form-design.attribute.subTable.nestedHostBadge') }}
+              </span>
+            </span>
             <span
               class="text-xs font-normal text-[var(--el-text-color-placeholder)]"
               >{{ $t('form-design.attribute.addSubTableFirstTip') }}</span>
@@ -1249,11 +1456,18 @@ function getComponentMap(type: string) {
       <!-- 动态组件渲染 -->
       <component
         :is="getComponentMap(schema.type)"
-        v-bind="schema.props"
+        v-bind="getComponentBindProps(schema.type, schema.props)"
+        :design-mode="schema.type === 'code-generator'"
         :model-value="
-          isCodeDisplayStatic(schema.type, schema.props?.dataSource)
-            ? schema.defaultValue
-            : dummyValue
+          schema.type === 'transfer'
+            ? []
+            : schema.type === 'code-editor' || schema.type === 'zq-mark'
+              ? schema.defaultValue ?? ''
+              : schema.type === 'json-visual-editor'
+                ? schema.defaultValue ?? (schema.props?.rootAsObject === false ? null : {})
+                : isCodeDisplayStatic(schema.type, schema.props?.dataSource)
+                  ? schema.defaultValue
+                  : dummyValue
         "
         :form-data="
           ['qrcode-generator', 'barcode-generator', 'formula-input', 'linked-field', 'dept-selector', 'user-selector'].includes(schema.type)
@@ -1266,7 +1480,11 @@ function getComponentMap(type: string) {
           ['cascader'].includes(schema.type) ? effectiveOptions : (schema.type === 'table-selector' ? schema.options : undefined)
         "
         :data="
-          ['tree-select'].includes(schema.type) ? effectiveOptions : undefined
+          schema.type === 'transfer'
+            ? transferDesignData
+            : ['tree-select'].includes(schema.type)
+              ? effectiveOptions
+              : undefined
         "
         :node-key="schema.type === 'tree-select' ? 'value' : undefined"
         :render-after-expand="schema.type === 'tree-select' ? false : undefined"
@@ -1277,22 +1495,65 @@ function getComponentMap(type: string) {
         :data-source-type="schema.type === 'table-selector' ? schema.dataSource?.type : undefined"
         :dict-code="schema.type === 'table-selector' ? schema.dataSource?.dictCode : undefined"
         :data-source-code="schema.type === 'table-selector' ? schema.dataSource?.dataSourceCode : undefined"
+        :api-url="schema.type === 'table-selector' ? schema.dataSource?.apiUrl : undefined"
+        :api-method="schema.type === 'table-selector' ? schema.dataSource?.apiMethod : undefined"
+        :api-params="schema.type === 'table-selector' ? schema.dataSource?.apiParams : undefined"
+        :data-source-execute-params="
+          schema.type === 'table-selector' && schema.dataSource?.type === 'dataSource'
+            ? buildDesignTimeDataSourceParams(schema.dataSource.dataSourceParams)
+            : undefined
+        "
+        :data-source-param-configs="
+          schema.type === 'table-selector' ? schema.dataSource?.dataSourceParams : undefined
+        "
         :form-code="schema.type === 'table-selector' ? schema.dataSource?.formCode : (schema.type === 'form-selector' ? schema.formSelectorConfig?.formCode : undefined)"
-        :label-field="schema.type === 'table-selector' ? schema.dataSource?.formLabelField : (schema.type === 'form-selector' ? schema.formSelectorConfig?.labelField : undefined)"
-        :value-field="schema.type === 'table-selector' ? schema.dataSource?.formValueField : (schema.type === 'form-selector' ? schema.formSelectorConfig?.valueField : undefined)"
+        :view-id="schema.type === 'form-selector' ? schema.formSelectorConfig?.viewId : undefined"
+        :label-field="
+          schema.type === 'table-selector'
+            ? getFormDataLabelFields(schema.dataSource)[0] ||
+              resolveTableSelectorLabelField(schema.dataSource)
+            : schema.type === 'form-selector'
+              ? getSelectorLabelFields(schema.formSelectorConfig)[0] ||
+                schema.formSelectorConfig?.labelField
+              : undefined
+        "
+        :label-fields="
+          schema.type === 'table-selector'
+            ? getFormDataLabelFields(schema.dataSource)
+            : schema.type === 'form-selector'
+              ? getSelectorLabelFields(schema.formSelectorConfig)
+              : undefined
+        "
+        :label-separator="
+          schema.type === 'table-selector'
+            ? getFormDataLabelSeparator(schema.dataSource)
+            : schema.type === 'form-selector'
+              ? getSelectorLabelSeparator(schema.formSelectorConfig)
+              : undefined
+        "
+        :value-field="
+          schema.type === 'table-selector'
+            ? resolveTableSelectorValueField(schema.dataSource)
+            : schema.type === 'form-selector'
+              ? schema.formSelectorConfig?.valueField
+              : undefined
+        "
         :dialog-title="schema.type === 'table-selector' ? schema.tableSelectorConfig?.dialogTitle : (schema.type === 'form-selector' ? schema.props?.dialogTitle : undefined)"
         :dialog-width="schema.type === 'table-selector' ? schema.tableSelectorConfig?.dialogWidth : (schema.type === 'form-selector' ? schema.props?.dialogWidth : undefined)"
         :columns="schema.type === 'table-selector' ? schema.tableSelectorConfig?.columns : undefined"
         :search-fields="schema.type === 'table-selector' ? schema.tableSelectorConfig?.searchFields : undefined"
         :collapse-tags="schema.type === 'table-selector' ? schema.tableSelectorConfig?.collapseTags : undefined"
         :filterable="schema.type === 'select' ? ((hasSearchParam || hasFormDataSearch) ? true : schema.props?.filterable) : schema.props?.filterable"
+        :disabled="schema.type === 'transfer' ? true : schema.props?.disabled"
         :remote="schema.type === 'select' && (hasSearchParam || hasFormDataSearch) ? true : undefined"
         :remote-method="schema.type === 'select' ? (hasSearchParam ? handleRemoteSearch : (hasFormDataSearch ? handleFormDataRemoteSearch : undefined)) : undefined"
         :style="{
           width:
-            schema.type !== 'switch' && schema.props.width
-              ? schema.props.width
-              : undefined,
+            schema.type === 'code-editor' || schema.type === 'json-visual-editor' || schema.type === 'zq-mark'
+              ? '100%'
+              : schema.type !== 'switch' && schema.props.width
+                ? schema.props.width
+                : undefined,
         }"
       >
         <!-- 前缀后缀 (input 类型使用 prepend/append) -->

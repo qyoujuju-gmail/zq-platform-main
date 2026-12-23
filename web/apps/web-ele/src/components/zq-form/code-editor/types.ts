@@ -55,6 +55,7 @@ export interface CodeEditorEmits {
   (e: 'focus'): void;
   (e: 'blur'): void;
   (e: 'ready', view: EditorView): void;
+  (e: 'historyChange', state: { canUndo: boolean; canRedo: boolean }): void;
 }
 
 export interface CodeEditorExpose {
@@ -66,6 +67,16 @@ export interface CodeEditorExpose {
   getValue: () => string;
   /** 设置代码内容 */
   setValue: (value: string) => void;
+  /** 撤销 */
+  undo: () => boolean;
+  /** 重做 */
+  redo: () => boolean;
+  /** 是否可撤销 */
+  canUndo: () => boolean;
+  /** 是否可重做 */
+  canRedo: () => boolean;
   /** 格式化代码(仅支持 JSON) */
   format: () => void;
+  /** 请求重新测量布局（侧栏折叠等场景） */
+  refreshLayout: () => void;
 }

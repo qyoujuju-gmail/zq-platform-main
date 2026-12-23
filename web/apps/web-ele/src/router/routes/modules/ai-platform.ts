@@ -7,7 +7,7 @@ const routes: RouteRecordRaw[] = [
       title: '执行历史',
     },
     name: 'AIWorkflowRuns',
-    path: '/ai-platform/workflow-runs',
+    path: '/logic-engine/workflow-runs',
     component: () => import('#/views/ai-platform/workflow-runs/index.vue'),
   },
   {
@@ -16,7 +16,7 @@ const routes: RouteRecordRaw[] = [
       title: '执行历史',
     },
     name: 'SubAppAIWorkflowRuns',
-    path: '/app/:appCode/ai-platform/workflow-runs',
+    path: '/app/:appCode/logic-engine/workflow-runs',
     component: () => import('#/views/ai-platform/workflow-runs/index.vue'),
   },
   {
@@ -25,7 +25,7 @@ const routes: RouteRecordRaw[] = [
       title: '执行历史',
     },
     name: 'SubAppDevAIWorkflowRuns',
-    path: '/app-dev/:appCode/ai-platform/workflow-runs',
+    path: '/app-dev/:appCode/logic-engine/workflow-runs',
     component: () => import('#/views/ai-platform/workflow-runs/index.vue'),
   },
   // 工作流编辑器 - 主应用
@@ -36,7 +36,7 @@ const routes: RouteRecordRaw[] = [
       noBasicLayout: true,
     },
     name: 'AIWorkflowEditor',
-    path: '/ai-platform/workflow/editor/:id',
+    path: '/logic-engine/workflow/editor/:id',
     component: () => import('#/views/ai-platform/workflow/editor/index.vue'),
   },
   // 工作流编辑器 - 子应用
@@ -47,7 +47,7 @@ const routes: RouteRecordRaw[] = [
       noBasicLayout: true,
     },
     name: 'SubAppAIWorkflowEditor',
-    path: '/app/:appCode/ai-platform/workflow/editor/:id',
+    path: '/app/:appCode/logic-engine/workflow/editor/:id',
     component: () => import('#/views/ai-platform/workflow/editor/index.vue'),
   },
   // 工作流编辑器 - 子应用开发模式
@@ -58,7 +58,7 @@ const routes: RouteRecordRaw[] = [
       noBasicLayout: true,
     },
     name: 'SubAppDevAIWorkflowEditor',
-    path: '/app-dev/:appCode/ai-platform/workflow/editor/:id',
+    path: '/app-dev/:appCode/logic-engine/workflow/editor/:id',
     component: () => import('#/views/ai-platform/workflow/editor/index.vue'),
   },
   // 智能体编辑器 - 主应用

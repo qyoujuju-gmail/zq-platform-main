@@ -49,6 +49,12 @@ const getMethodColor = (method: string) => {
           {{ data.url || 'https://api.example.com' }}
         </span>
       </div>
+      <div
+        v-if="data.auth_type && data.auth_type !== 'none'"
+        class="text-muted-foreground truncate text-[10px]"
+      >
+        {{ data.auth_type }} · {{ data.timeout || 30 }}s
+      </div>
     </div>
   </BaseNode>
 </template>

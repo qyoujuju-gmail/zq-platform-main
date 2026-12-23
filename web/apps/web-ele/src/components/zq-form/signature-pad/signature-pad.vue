@@ -8,7 +8,7 @@ import { $t } from '@vben/locales';
 
 import { ElButton } from 'element-plus';
 
-import { getFileUrl } from '#/composables/useFileUrl';
+import { getFileUrl, type FormFileContext } from '#/composables/useFileUrl';
 
 import MobileSignatureDialog from './MobileSignatureDialog.vue';
 import SignatureDialog from './SignatureDialog.vue';
@@ -38,6 +38,32 @@ const isHovering = ref(false);
 const signatureDialogVisible = ref(false);
 const mobileSignatureDialogVisible = ref(false);
 
+const formFileContext = computed<FormFileContext | undefined>(() => {
+  if (
+    props.formCode &&
+    props.recordPk != null &&
+    String(props.recordPk).trim() !== ''
+  ) {
+    return { formCode: props.formCode, pk: String(props.recordPk) };
+  }
+  return undefined;
+});
+
+/** 本会话刚签完、尚未入库的签名 fileId */
+const sessionLocalFileIds = ref<Set<string>>(new Set());
+
+async function resolveSignatureUrl(fileId: string) {
+  const ctx = formFileContext.value;
+  if (!ctx) return getFileUrl(fileId);
+  const url = await getFileUrl(fileId, 3600, ctx);
+  if (url) return url;
+  // 刚签名尚未保存入库：允许走文件 ACL
+  if (sessionLocalFileIds.value.has(String(fileId))) {
+    return getFileUrl(fileId);
+  }
+  return '';
+}
+
 // 计算属性
 const isDisabled = computed(() => props.disabled || props.readonly);
 const hasSignature = computed(() => !!props.modelValue && !!signatureUrl.value);
@@ -65,6 +91,11 @@ function openMobileSignatureDialog() {
 
 // 签名完成回调
 function handleSignatureComplete(fileId: string) {
+  if (fileId) {
+    const next = new Set(sessionLocalFileIds.value);
+    next.add(String(fileId));
+    sessionLocalFileIds.value = next;
+  }
   emit('update:modelValue', fileId);
   emit('change', fileId);
   emit('signed');
@@ -89,7 +120,7 @@ async function loadSignature(fileId: string) {
   }
 
   try {
-    const url = await getFileUrl(fileId);
+    const url = await resolveSignatureUrl(fileId);
     signatureUrl.value = url;
   } catch (error) {
     console.error('Load signature failed:', error);
@@ -97,10 +128,10 @@ async function loadSignature(fileId: string) {
   }
 }
 
-// 监听 modelValue 变化
+// 监听 modelValue / 业务上下文变化
 watch(
-  () => props.modelValue,
-  (newValue) => {
+  () => [props.modelValue, props.formCode, props.recordPk] as const,
+  ([newValue]) => {
     if (newValue) {
       loadSignature(newValue);
     } else {

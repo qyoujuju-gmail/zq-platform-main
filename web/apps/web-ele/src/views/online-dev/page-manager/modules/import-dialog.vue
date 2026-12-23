@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
   PageImportCheckResult,
   PageImportInput,
@@ -23,7 +24,7 @@ import {
   checkImportPageApi,
   importPageConfigApi,
 } from '#/api/online-dev/page-manager';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 interface Props {
@@ -221,6 +222,15 @@ async function handleConfirmImport() {
           </ElDescriptionsItem>
           <ElDescriptionsItem :label="$t('page-manager.code')">
             {{ importData.code }}
+          </ElDescriptionsItem>
+          <ElDescriptionsItem :label="$t('page-manager.pageType.label')">
+            {{
+              $t(
+                importData.page_type === 'custom'
+                  ? 'page-manager.pageType.custom'
+                  : 'page-manager.pageType.dashboard',
+              )
+            }}
           </ElDescriptionsItem>
           <ElDescriptionsItem
             v-if="importData.category"

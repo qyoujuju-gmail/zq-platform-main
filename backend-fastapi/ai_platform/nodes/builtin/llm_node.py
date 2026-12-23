@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Generator, List
+from typing import Any, Dict, Generator, List, Union, AsyncGenerator
 
 from ..base import BaseNode, NodeContext, NodeResult
 from ..registry import NodeRegistry
@@ -64,6 +64,68 @@ class LLMNode(BaseNode):
         },
     ]
     
+    def _resolve_context_variable(self, context: NodeContext, variable_name: str) -> Any:
+        name = (variable_name or '').strip()
+        if not name:
+            return None
+
+        value = context.get_variable_raw(name)
+        if value is not None:
+            return value
+
+        stripped = name
+        if stripped.startswith('{{') and stripped.endswith('}}'):
+            stripped = stripped[2:-2].strip()
+            value = context.get_variable_raw(stripped)
+            if value is not None:
+                return value
+
+        if '.' in stripped:
+            short_name = stripped.split('.')[-1]
+            return context.variables.get(short_name)
+
+        return context.variables.get(stripped)
+
+    def _apply_rag_system_prompt(self, context: NodeContext, system_prompt: str) -> str:
+        if not self.config.get('auto_inject_rag_instructions', True):
+            return system_prompt
+
+        rag_var = (self.config.get('rag_context_variable') or '').strip() or 'knowledge_context'
+        context_text = self._resolve_context_variable(context, rag_var)
+        if not context_text or not str(context_text).strip():
+            return system_prompt
+
+        from ai_platform.knowledge.services.rag_context_service import apply_rag_to_system_prompt
+
+        return apply_rag_to_system_prompt(system_prompt or '', str(context_text))
+
+    def _get_conversation_history_messages(
+        self,
+        context: NodeContext,
+    ) -> List[Dict[str, Any]]:
+        history = list(context.conversation_history or [])
+        if not self.config.get('strip_history_citations', True):
+            return history
+
+        from ai_platform.knowledge.services.rechat_service import (
+            strip_citation_markers_from_content,
+        )
+
+        cleaned: List[Dict[str, Any]] = []
+        for message in history:
+            if message.get('role') == 'assistant':
+                content = message.get('content')
+                if isinstance(content, str):
+                    cleaned.append({
+                        **message,
+                        'content': strip_citation_markers_from_content(content),
+                    })
+                else:
+                    cleaned.append(message)
+            else:
+                cleaned.append(message)
+        return cleaned
+
     def execute(self, context: NodeContext) -> NodeResult:
         """执行 LLM 调用（同步方法，通过运行异步方法实现）"""
         import asyncio
@@ -138,6 +200,8 @@ class LLMNode(BaseNode):
                 system_prompt = context.resolve_template(system_prompt)
             if user_prompt:
                 user_prompt = context.resolve_template(user_prompt)
+
+            system_prompt = self._apply_rag_system_prompt(context, system_prompt)
             
             logger.info(f'LLM execute_async - 解析后 user_prompt: {user_prompt[:200] if user_prompt else "无"}')
             
@@ -155,7 +219,7 @@ class LLMNode(BaseNode):
             
             # 添加对话历史
             if self.config.get('use_conversation_history', False):
-                messages.extend(context.conversation_history)
+                messages.extend(self._get_conversation_history_messages(context))
             
             # 只有配置了 user_prompt 才添加用户消息
             if user_prompt:
@@ -170,16 +234,25 @@ class LLMNode(BaseNode):
                 # 结构化输出模式：使用 Function Calling（异步）
                 result = await self._execute_structured_output_async(
                     llm_service, model_id, messages, temperature, max_tokens,
-                    output_schema, output_var, start_time
+                    output_schema, output_var, start_time,
+                    db_session=context.db_session,
                 )
                 return result
             else:
                 # 普通文本输出模式（异步）
+                model_caps = await self._resolve_model_caps_async(
+                    context.db_session,
+                    model_id,
+                )
+                thinking_kwargs = self._build_thinking_kwargs(
+                    model_caps.get('provider_type', ''),
+                )
                 response = await llm_service.chat_async(
                     model_id=model_id,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    **thinking_kwargs,
                 )
                 
                 elapsed_time = int((time.time() - start_time) * 1000)
@@ -276,6 +349,8 @@ class LLMNode(BaseNode):
                 system_prompt = context.resolve_template(system_prompt)
             if user_prompt:
                 user_prompt = context.resolve_template(user_prompt)
+
+            system_prompt = self._apply_rag_system_prompt(context, system_prompt)
             
             logger.info(f'LLM stream - 解析后 user_prompt: {user_prompt[:200] if user_prompt else "无"}')
             
@@ -298,7 +373,7 @@ class LLMNode(BaseNode):
             
             # 添加对话历史
             if self.config.get('use_conversation_history', False):
-                messages.extend(context.conversation_history)
+                messages.extend(self._get_conversation_history_messages(context))
             
             # 只有配置了 user_prompt 才添加用户消息
             if user_prompt:
@@ -317,6 +392,10 @@ class LLMNode(BaseNode):
                 return result
             else:
                 # 普通文本输出模式
+                model_caps = self._resolve_structured_model_caps(llm_service, model_id)
+                thinking_kwargs = self._build_thinking_kwargs(
+                    model_caps.get('provider_type', ''),
+                )
                 accumulated_content = ''
                 total_tokens = 0
                 
@@ -325,6 +404,7 @@ class LLMNode(BaseNode):
                     messages=messages,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    **thinking_kwargs,
                 ):
                     accumulated_content += chunk.content
                     
@@ -365,7 +445,274 @@ class LLMNode(BaseNode):
                 error=str(e),
                 elapsed_time=elapsed_time,
             )
+
+    async def execute_stream_async(
+        self,
+        context: NodeContext,
+    ) -> AsyncGenerator[Union[LLMStreamChunkEvent, NodeResult], None]:
+        """异步流式执行 LLM 调用（在工作流 async 上下文中使用）"""
+        start_time = time.time()
+
+        try:
+            from ai_platform.services.llm_service import LLMService
+
+            model_id = self.config.get('model_id', '')
+            system_prompt = self.config.get('system_prompt', '')
+            user_prompt = self.config.get('user_prompt', '')
+            temperature = self.config.get('temperature', 0.7)
+            max_tokens = self.config.get('max_tokens', 2048)
+            output_mode = self.config.get('output_mode', 'text')
+            output_schema_source = self.config.get('output_schema_source', 'static')
+            output_schema = self.config.get('output_schema', [])
+
+            if output_schema_source == 'variable':
+                output_schema_variable = self.config.get('output_schema_variable', '')
+                if output_schema_variable:
+                    var_name = output_schema_variable.strip()
+                    if var_name.startswith('{{') and var_name.endswith('}}'):
+                        var_name = var_name[2:-2].strip()
+                    if '.' in var_name:
+                        var_name = var_name.split('.')[-1]
+                    resolved = context.variables.get(var_name)
+                    if resolved is not None:
+                        try:
+                            if isinstance(resolved, list):
+                                output_schema = resolved
+                            elif isinstance(resolved, str):
+                                output_schema = json.loads(resolved)
+                        except (json.JSONDecodeError, TypeError) as e:
+                            logger.warning(f'解析结构化输出变量失败: {e}')
+
+            if system_prompt:
+                system_prompt = context.resolve_template(system_prompt)
+            if user_prompt:
+                user_prompt = context.resolve_template(user_prompt)
+            system_prompt = self._apply_rag_system_prompt(context, system_prompt)
+
+            if not system_prompt and not user_prompt:
+                yield LLMStreamChunkEvent(
+                    content='',
+                    is_finished=True,
+                    accumulated_content='',
+                )
+                yield NodeResult(
+                    success=False,
+                    error='请至少配置系统提示词或用户提示词',
+                )
+                return
+
+            messages = []
+            if system_prompt:
+                messages.append({'role': 'system', 'content': system_prompt})
+            if self.config.get('use_conversation_history', False):
+                messages.extend(self._get_conversation_history_messages(context))
+            if user_prompt:
+                messages.append({'role': 'user', 'content': user_prompt})
+
+            llm_service = LLMService(context.db_session)
+            output_var = self.config.get('output_variable', 'llm_response')
+
+            if output_mode == 'structured' and output_schema:
+                result = await self._execute_structured_output_async(
+                    llm_service, model_id, messages, temperature, max_tokens,
+                    output_schema, output_var, start_time,
+                    db_session=context.db_session,
+                )
+                yield LLMStreamChunkEvent(
+                    content=result.output or '',
+                    is_finished=True,
+                    accumulated_content=result.output or '',
+                    tokens_used=result.tokens_used,
+                )
+                yield result
+                return
+
+            model_caps = await self._resolve_model_caps_async(
+                context.db_session,
+                model_id,
+            )
+            thinking_kwargs = self._build_thinking_kwargs(
+                model_caps.get('provider_type', ''),
+            )
+            accumulated_content = ''
+            total_tokens = 0
+
+            async for chunk in llm_service.chat_stream(
+                model_id=model_id,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **thinking_kwargs,
+            ):
+                accumulated_content += chunk.content
+                if chunk.is_finished and chunk.total_tokens > 0:
+                    total_tokens = chunk.total_tokens
+
+                yield LLMStreamChunkEvent(
+                    content=chunk.content,
+                    is_finished=chunk.is_finished,
+                    accumulated_content=accumulated_content,
+                    tokens_used=total_tokens,
+                )
+
+            elapsed_time = int((time.time() - start_time) * 1000)
+            yield NodeResult(
+                success=True,
+                output=accumulated_content,
+                output_variables={
+                    output_var: accumulated_content,
+                    f'{output_var}_tokens': total_tokens,
+                },
+                tokens_used=total_tokens,
+                elapsed_time=elapsed_time,
+            )
+
+        except Exception as e:
+            logger.exception(f'LLM 节点异步流式执行失败: {e}')
+            elapsed_time = int((time.time() - start_time) * 1000)
+            yield LLMStreamChunkEvent(
+                content='',
+                is_finished=True,
+                accumulated_content='',
+            )
+            yield NodeResult(
+                success=False,
+                error=str(e),
+                elapsed_time=elapsed_time,
+            )
     
+    def _build_structured_tools(
+        self,
+        properties: Dict[str, Any],
+        required_fields: List[str],
+    ) -> List[Dict[str, Any]]:
+        return [{
+            'name': 'extract_structured_data',
+            'description': '从文本中提取结构化数据并返回 JSON 格式',
+            'parameters': {
+                'type': 'object',
+                'properties': properties,
+                'required': required_fields,
+            },
+        }]
+
+    def _build_structured_json_messages(
+        self,
+        messages: List[Dict[str, Any]],
+        properties: Dict[str, Any],
+        required_fields: List[str],
+    ) -> List[Dict[str, Any]]:
+        schema_hint = json.dumps(
+            {
+                'type': 'object',
+                'properties': properties,
+                'required': required_fields,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        instruction = (
+            '\n\n你必须只输出一个 JSON 对象，不要输出 Markdown 代码块、解释或额外文本。'
+            f'JSON Schema 如下：\n{schema_hint}'
+        )
+        updated = [dict(message) for message in messages]
+        if updated and updated[0].get('role') == 'system':
+            updated[0]['content'] = f'{updated[0].get("content") or ""}{instruction}'
+        else:
+            updated.insert(0, {'role': 'system', 'content': instruction.strip()})
+        return updated
+
+    def _model_caps_from_config(self) -> Dict[str, Any]:
+        return {
+            'provider_type': str(self.config.get('provider_type') or ''),
+            'model_name': str(self.config.get('model_name') or ''),
+            'display_name': str(self.config.get('label') or ''),
+            'supports_function_call': bool(self.config.get('supports_function_call', False)),
+        }
+
+    async def _resolve_model_caps_async(
+        self,
+        db_session,
+        model_id: str,
+    ) -> Dict[str, Any]:
+        from ai_platform.utils.llm_attachment_utils import resolve_model_capabilities
+
+        caps = self._model_caps_from_config()
+        if not db_session or not model_id:
+            return caps
+        db_caps = await resolve_model_capabilities(db_session, model_id)
+        return {**caps, **db_caps}
+
+    def _resolve_structured_model_caps(
+        self,
+        llm_service,
+        model_id: str,
+    ) -> Dict[str, Any]:
+        """同步路径：仅使用节点配置，避免 AsyncSession 跨事件循环访问。"""
+        return self._model_caps_from_config()
+
+    def _get_enable_thinking(self) -> bool:
+        return bool(self.config.get('enable_thinking', True))
+
+    def _build_thinking_kwargs(self, provider_type: str) -> Dict[str, Any]:
+        from ai_platform.utils.llm_attachment_utils import build_thinking_request_kwargs
+
+        return build_thinking_request_kwargs(
+            provider_type,
+            enable_thinking=self._get_enable_thinking(),
+        )
+
+    def _normalize_extracted_structured_data(self, extracted_data: Any) -> Any:
+        if isinstance(extracted_data, dict) and len(extracted_data) == 1 and 'raw' in extracted_data:
+            raw_value = extracted_data['raw']
+            if isinstance(raw_value, str):
+                try:
+                    return json.loads(raw_value)
+                except json.JSONDecodeError:
+                    return raw_value
+            return raw_value
+        return extracted_data
+
+    def _build_structured_node_result(
+        self,
+        extracted_data: Any,
+        output_var: str,
+        total_tokens: int,
+        elapsed_time: int,
+        *,
+        use_function_calling: bool,
+        call_method: str,
+        model: str = '',
+        raw_tool_arguments: Any = None,
+    ) -> NodeResult:
+        extracted_data = self._normalize_extracted_structured_data(extracted_data)
+        json_output = json.dumps(extracted_data, ensure_ascii=False, indent=2)
+        output_variables = {
+            output_var: json_output,
+            f'{output_var}_data': extracted_data,
+            f'{output_var}_tokens': total_tokens,
+        }
+        if raw_tool_arguments is not None:
+            output_variables[f'{output_var}_raw'] = raw_tool_arguments
+        if isinstance(extracted_data, dict):
+            for key, value in extracted_data.items():
+                output_variables[f'{output_var}_{key}'] = value
+        metadata = {
+            'output_mode': 'structured',
+            'use_function_calling': use_function_calling,
+            'call_method': call_method,
+        }
+        if model:
+            metadata['model'] = model
+        return NodeResult(
+            success=True,
+            output=json_output,
+            output_variables=output_variables,
+            tokens_used=total_tokens,
+            elapsed_time=elapsed_time,
+            metadata=metadata,
+        )
+
     def _execute_stream_structured_output(
         self,
         llm_service,
@@ -411,164 +758,148 @@ class LLMNode(BaseNode):
                 elapsed_time=int((time.time() - start_time) * 1000),
             )
         
-        # 构建 Function Calling 工具定义
-        tools = [{
-            'name': 'extract_structured_data',
-            'description': '从文本中提取结构化数据并返回 JSON 格式',
-            'parameters': {
-                'type': 'object',
-                'properties': properties,
-                'required': required_fields,
-            },
-        }]
-        
-        # 检查模型是否支持 Function Calling
-        # TODO: 需要改造为异步版本，当前默认支持
-        supports_fc = True
-        
+        tools = self._build_structured_tools(properties, required_fields)
+        from ai_platform.utils.llm_attachment_utils import (
+            is_tool_choice_unsupported_error,
+            should_use_function_calling,
+        )
+
+        model_caps = self._resolve_structured_model_caps(llm_service, model_id)
+        use_fc = should_use_function_calling(model_caps) if model_caps else True
+        thinking_kwargs = self._build_thinking_kwargs(
+            model_caps.get('provider_type', ''),
+        )
+
         accumulated_content = ''
         total_tokens = 0
         tool_call_arguments = ''
-        
         extracted_data = None
-        
-        if supports_fc:
-            # 使用 Function Calling 流式调用
-            for chunk in llm_service.chat_stream_sync(
-                model_id=model_id,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                tools=tools,
-                tool_choice='required',
-            ):
-                # 处理 tool_calls 流式数据
-                if chunk.tool_calls:
-                    for tc in chunk.tool_calls:
-                        if tc.arguments:
-                            # arguments 可能是 dict（已解析）或 str（流式增量）
-                            if isinstance(tc.arguments, dict):
-                                # 已解析的完整参数，直接使用
-                                extracted_data = tc.arguments
-                                accumulated_content = json.dumps(tc.arguments, ensure_ascii=False)
+        fc_failed = False
+
+        if use_fc:
+            try:
+                for chunk in llm_service.chat_stream_sync(
+                    model_id=model_id,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                    tool_choice='required',
+                    **thinking_kwargs,
+                ):
+                    if chunk.tool_calls:
+                        for tc in chunk.tool_calls:
+                            if tc.arguments:
+                                if isinstance(tc.arguments, dict):
+                                    extracted_data = tc.arguments
+                                    accumulated_content = json.dumps(
+                                        tc.arguments,
+                                        ensure_ascii=False,
+                                    )
+                                else:
+                                    tool_call_arguments += str(tc.arguments)
+                                    accumulated_content = tool_call_arguments
+                    elif chunk.tool_call_delta:
+                        if chunk.tool_call_delta.get('arguments'):
+                            args = chunk.tool_call_delta['arguments']
+                            if isinstance(args, str):
+                                tool_call_arguments += args
                             else:
-                                # 字符串形式的增量参数
-                                tool_call_arguments += str(tc.arguments)
-                                accumulated_content = tool_call_arguments
-                elif chunk.tool_call_delta:
-                    # 处理增量的 tool_call 数据
-                    if chunk.tool_call_delta.get('arguments'):
-                        args = chunk.tool_call_delta['arguments']
-                        if isinstance(args, str):
-                            tool_call_arguments += args
-                        else:
-                            tool_call_arguments += json.dumps(args, ensure_ascii=False)
-                        accumulated_content = tool_call_arguments
-                elif chunk.content:
-                    accumulated_content += chunk.content
-                
-                if chunk.is_finished and chunk.total_tokens > 0:
-                    total_tokens = chunk.total_tokens
-                
-                yield LLMStreamChunkEvent(
-                    content=chunk.content or '',
-                    is_finished=chunk.is_finished,
-                    accumulated_content=accumulated_content,
-                    tokens_used=total_tokens,
-                )
-            
-            elapsed_time = int((time.time() - start_time) * 1000)
-            
-            # 解析 tool_call 参数
-            if extracted_data:
-                # 已经有解析好的数据（dict 类型）
-                json_output = json.dumps(extracted_data, ensure_ascii=False, indent=2)
-                
-                output_variables = {
-                    output_var: json_output,
-                    f'{output_var}_data': extracted_data,
-                    f'{output_var}_tokens': total_tokens,
-                }
-                
-                for key, value in extracted_data.items():
-                    output_variables[f'{output_var}_{key}'] = value
-                
-                logger.info(f'LLM 结构化输出成功 (Function Calling 流式), tokens: {total_tokens}')
-                return NodeResult(
-                    success=True,
-                    output=json_output,
-                    output_variables=output_variables,
-                    tokens_used=total_tokens,
-                    elapsed_time=elapsed_time,
-                    metadata={
-                        'output_mode': 'structured',
-                        'use_function_calling': True,
-                        'call_method': 'Function Calling Stream (tool_choice=required)',
-                    },
-                )
-            elif tool_call_arguments:
-                # 从字符串解析 JSON
-                try:
-                    extracted_data = json.loads(tool_call_arguments)
-                    json_output = json.dumps(extracted_data, ensure_ascii=False, indent=2)
-                    
-                    output_variables = {
-                        output_var: json_output,
-                        f'{output_var}_data': extracted_data,
-                        f'{output_var}_tokens': total_tokens,
-                    }
-                    
-                    for key, value in extracted_data.items():
-                        output_variables[f'{output_var}_{key}'] = value
-                    
-                    logger.info(f'LLM 结构化输出成功 (Function Calling 流式解析), tokens: {total_tokens}')
-                    return NodeResult(
-                        success=True,
-                        output=json_output,
-                        output_variables=output_variables,
+                                tool_call_arguments += json.dumps(
+                                    args,
+                                    ensure_ascii=False,
+                                )
+                            accumulated_content = tool_call_arguments
+                    elif chunk.content:
+                        accumulated_content += chunk.content
+
+                    if chunk.is_finished and chunk.total_tokens > 0:
+                        total_tokens = chunk.total_tokens
+
+                    yield LLMStreamChunkEvent(
+                        content=chunk.content or '',
+                        is_finished=chunk.is_finished,
+                        accumulated_content=accumulated_content,
                         tokens_used=total_tokens,
-                        elapsed_time=elapsed_time,
-                        metadata={
-                            'output_mode': 'structured',
-                            'use_function_calling': True,
-                            'call_method': 'Function Calling Stream (parsed from string)',
-                        },
                     )
-                except json.JSONDecodeError as e:
-                    logger.warning(f'Function Calling 参数解析失败: {e}')
+            except Exception as exc:
+                if not is_tool_choice_unsupported_error(exc):
+                    raise
+                fc_failed = True
+                logger.warning(
+                    '结构化流式 Function Calling 与 thinking 模式冲突，回退 JSON 模式: %s',
+                    exc,
+                )
+
+            if not fc_failed:
+                elapsed_time = int((time.time() - start_time) * 1000)
+                if extracted_data is not None:
+                    return self._build_structured_node_result(
+                        extracted_data,
+                        output_var,
+                        total_tokens,
+                        elapsed_time,
+                        use_function_calling=True,
+                        call_method='Function Calling Stream (tool_choice=required)',
+                    )
+                if tool_call_arguments:
+                    try:
+                        parsed_data = json.loads(tool_call_arguments)
+                        return self._build_structured_node_result(
+                            parsed_data,
+                            output_var,
+                            total_tokens,
+                            elapsed_time,
+                            use_function_calling=True,
+                            call_method='Function Calling Stream (parsed from string)',
+                        )
+                    except json.JSONDecodeError as exc:
+                        logger.warning('Function Calling 参数解析失败: %s', exc)
+                        return self._parse_json_from_text(
+                            accumulated_content,
+                            output_var,
+                            total_tokens,
+                            elapsed_time,
+                        )
+                if accumulated_content:
                     return self._parse_json_from_text(
-                        accumulated_content, output_var, total_tokens, elapsed_time
+                        accumulated_content,
+                        output_var,
+                        total_tokens,
+                        elapsed_time,
                     )
-            else:
-                # 没有 tool_call 结果，尝试从文本解析
-                return self._parse_json_from_text(
-                    accumulated_content, output_var, total_tokens, elapsed_time
-                )
-        else:
-            # 模型不支持 Function Calling，使用普通流式调用后解析文本
-            for chunk in llm_service.chat_stream_sync(
-                model_id=model_id,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-            ):
-                accumulated_content += chunk.content
-                
-                if chunk.is_finished and chunk.total_tokens > 0:
-                    total_tokens = chunk.total_tokens
-                
-                yield LLMStreamChunkEvent(
-                    content=chunk.content,
-                    is_finished=chunk.is_finished,
-                    accumulated_content=accumulated_content,
-                    tokens_used=total_tokens,
-                )
-            
-            elapsed_time = int((time.time() - start_time) * 1000)
-            
-            return self._parse_json_from_text(
-                accumulated_content, output_var, total_tokens, elapsed_time
+
+        json_messages = self._build_structured_json_messages(
+            messages,
+            properties,
+            required_fields,
+        )
+        accumulated_content = ''
+        total_tokens = 0
+        for chunk in llm_service.chat_stream_sync(
+            model_id=model_id,
+            messages=json_messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **thinking_kwargs,
+        ):
+            accumulated_content += chunk.content
+            if chunk.is_finished and chunk.total_tokens > 0:
+                total_tokens = chunk.total_tokens
+            yield LLMStreamChunkEvent(
+                content=chunk.content,
+                is_finished=chunk.is_finished,
+                accumulated_content=accumulated_content,
+                tokens_used=total_tokens,
             )
+
+        elapsed_time = int((time.time() - start_time) * 1000)
+        return self._parse_json_from_text(
+            accumulated_content,
+            output_var,
+            total_tokens,
+            elapsed_time,
+        )
     
     def _execute_structured_output(
         self,
@@ -607,100 +938,81 @@ class LLMNode(BaseNode):
                 elapsed_time=int((time.time() - start_time) * 1000),
             )
         
-        # 构建 Function Calling 工具定义
-        tools = [{
-            'name': 'extract_structured_data',
-            'description': '从文本中提取结构化数据并返回 JSON 格式',
-            'parameters': {
-                'type': 'object',
-                'properties': properties,
-                'required': required_fields,
-            },
-        }]
-        
-        # 检查模型是否支持 Function Calling
-        # TODO: 需要改造为异步版本，当前默认支持
-        supports_fc = True
-        
-        if supports_fc:
-            # 使用 Function Calling
-            response = llm_service.chat(
-                model_id=model_id,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                tools=tools,
-                tool_choice='required',
-            )
-            
-            elapsed_time = int((time.time() - start_time) * 1000)
-            
-            if response.has_tool_calls and response.tool_calls:
-                # 从 tool_calls 中提取结构化数据
-                extracted_data = response.tool_calls[0].arguments
-                
-                # 处理双重序列化问题：如果 extracted_data 是 {"raw": "..."} 格式，提取 raw 字段
-                if isinstance(extracted_data, dict) and len(extracted_data) == 1 and 'raw' in extracted_data:
-                    raw_value = extracted_data['raw']
-                    logger.info(f'检测到 raw 包装格式，提取 raw 字段: {raw_value[:200] if isinstance(raw_value, str) else raw_value}')
-                    if isinstance(raw_value, str):
-                        try:
-                            extracted_data = json.loads(raw_value)
-                            logger.info(f'成功解析 raw 字段为 JSON 对象')
-                        except json.JSONDecodeError as e:
-                            logger.warning(f'raw 字段不是有效的 JSON: {e}')
-                            # 保持原样
-                    else:
-                        extracted_data = raw_value
-                
-                json_output = json.dumps(extracted_data, ensure_ascii=False, indent=2)
-                logger.info(f'LLM 结构化输出成功 (Function Calling 同步), tokens: {response.total_tokens}')
-                
-                # 构建输出变量：既有 JSON 字符串，也有各个字段
-                output_variables = {
-                    output_var: json_output,
-                    f'{output_var}_data': extracted_data,
-                    f'{output_var}_tokens': response.total_tokens,
-                    f'{output_var}_raw': response.tool_calls[0].arguments,  # 保留原始响应
-                }
-                
-                # 将每个字段也作为独立变量输出
-                for key, value in extracted_data.items():
-                    output_variables[f'{output_var}_{key}'] = value
-                
-                return NodeResult(
-                    success=True,
-                    output=json_output,
-                    output_variables=output_variables,
-                    tokens_used=response.total_tokens,
-                    elapsed_time=elapsed_time,
-                    metadata={
-                        'model': response.model,
-                        'output_mode': 'structured',
-                        'use_function_calling': True,
-                        'call_method': 'Function Calling (tool_choice=required)',
-                    },
-                )
-            else:
-                # Function Calling 未返回结果，回退到文本解析
+        tools = self._build_structured_tools(properties, required_fields)
+        from ai_platform.utils.llm_attachment_utils import (
+            is_tool_choice_unsupported_error,
+            should_use_function_calling,
+        )
+
+        model_caps = self._resolve_structured_model_caps(llm_service, model_id)
+        use_fc = should_use_function_calling(model_caps) if model_caps else True
+        thinking_kwargs = self._build_thinking_kwargs(
+            model_caps.get('provider_type', ''),
+        )
+
+        if use_fc:
+            try:
+                async def _call_fc():
+                    return await llm_service.chat_async(
+                        model_id=model_id,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        tools=tools,
+                        tool_choice='required',
+                        **thinking_kwargs,
+                    )
+
+                response = llm_service._run_async(_call_fc())
+                elapsed_time = int((time.time() - start_time) * 1000)
+                if response.has_tool_calls and response.tool_calls:
+                    return self._build_structured_node_result(
+                        response.tool_calls[0].arguments,
+                        output_var,
+                        response.total_tokens,
+                        elapsed_time,
+                        use_function_calling=True,
+                        call_method='Function Calling (tool_choice=required)',
+                        model=response.model,
+                        raw_tool_arguments=response.tool_calls[0].arguments,
+                    )
                 logger.warning('Function Calling 未返回 tool_calls，尝试解析文本响应')
                 return self._parse_json_from_text(
-                    response.content, output_var, response.total_tokens, elapsed_time
+                    response.content,
+                    output_var,
+                    response.total_tokens,
+                    elapsed_time,
                 )
-        else:
-            # 模型不支持 Function Calling，使用文本解析
-            response = llm_service.chat(
+            except Exception as exc:
+                if not is_tool_choice_unsupported_error(exc):
+                    raise
+                logger.warning(
+                    '结构化输出 Function Calling 与 thinking 模式冲突，回退 JSON 模式: %s',
+                    exc,
+                )
+
+        json_messages = self._build_structured_json_messages(
+            messages,
+            properties,
+            required_fields,
+        )
+        async def _call_json():
+            return await llm_service.chat_async(
                 model_id=model_id,
-                messages=messages,
+                messages=json_messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                **thinking_kwargs,
             )
-            
-            elapsed_time = int((time.time() - start_time) * 1000)
-            
-            return self._parse_json_from_text(
-                response.content, output_var, response.total_tokens, elapsed_time
-            )
+
+        response = llm_service._run_async(_call_json())
+        elapsed_time = int((time.time() - start_time) * 1000)
+        return self._parse_json_from_text(
+            response.content,
+            output_var,
+            response.total_tokens,
+            elapsed_time,
+        )
     
     def _build_schema_properties(self, output_schema: List[Dict]) -> tuple:
         """
@@ -866,93 +1178,96 @@ class LLMNode(BaseNode):
         output_schema: List[Dict],
         output_var: str,
         start_time: float,
+        db_session=None,
     ) -> NodeResult:
-        """
-        异步使用 Function Calling 执行结构化输出（支持多层嵌套）
-        """
-        # 使用递归方法构建多层嵌套的 JSON Schema
+        """异步结构化输出：优先 Function Calling，thinking 不兼容时回退 JSON。"""
+        from ai_platform.utils.llm_attachment_utils import (
+            is_tool_choice_unsupported_error,
+            resolve_model_capabilities,
+            should_use_function_calling,
+        )
+
         properties, required_fields = self._build_schema_properties(output_schema)
-        
         if not properties:
             return NodeResult(
                 success=False,
                 error='结构化输出模式需要至少定义一个输出字段',
                 elapsed_time=int((time.time() - start_time) * 1000),
             )
-        
-        # 构建 Function Calling 工具定义
-        tools = [{
-            'name': 'extract_structured_data',
-            'description': '从文本中提取结构化数据并返回 JSON 格式',
-            'parameters': {
-                'type': 'object',
-                'properties': properties,
-                'required': required_fields,
-            },
-        }]
-        
-        # 使用 Function Calling（异步）
+
+        tools = self._build_structured_tools(properties, required_fields)
+        model_caps = {}
+        if db_session and model_id:
+            model_caps = await resolve_model_capabilities(db_session, model_id)
+        elif getattr(llm_service, '_db', None) and model_id:
+            model_caps = await resolve_model_capabilities(llm_service._db, model_id)
+
+        use_fc = should_use_function_calling(model_caps) if model_caps else True
+        thinking_kwargs = self._build_thinking_kwargs(
+            model_caps.get('provider_type', ''),
+        )
+
+        if use_fc:
+            try:
+                response = await llm_service.chat_async(
+                    model_id=model_id,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tools=tools,
+                    tool_choice='required',
+                    **thinking_kwargs,
+                )
+                elapsed_time = int((time.time() - start_time) * 1000)
+                if response.has_tool_calls and response.tool_calls:
+                    logger.info(
+                        'LLM 结构化输出成功 (Function Calling), tokens: %s',
+                        response.total_tokens,
+                    )
+                    return self._build_structured_node_result(
+                        response.tool_calls[0].arguments,
+                        output_var,
+                        response.total_tokens,
+                        elapsed_time,
+                        use_function_calling=True,
+                        call_method='Function Calling (tool_choice=required)',
+                        model=response.model,
+                        raw_tool_arguments=response.tool_calls[0].arguments,
+                    )
+                logger.warning('Function Calling 未返回 tool_calls，尝试解析文本响应')
+                return self._parse_json_from_text(
+                    response.content,
+                    output_var,
+                    response.total_tokens,
+                    elapsed_time,
+                )
+            except Exception as exc:
+                if not is_tool_choice_unsupported_error(exc):
+                    raise
+                logger.warning(
+                    '结构化输出 Function Calling 与 thinking 模式冲突，回退 JSON 模式: %s',
+                    exc,
+                )
+
+        json_messages = self._build_structured_json_messages(
+            messages,
+            properties,
+            required_fields,
+        )
         response = await llm_service.chat_async(
             model_id=model_id,
-            messages=messages,
+            messages=json_messages,
             temperature=temperature,
             max_tokens=max_tokens,
-            tools=tools,
-            tool_choice='required',
+            **thinking_kwargs,
         )
-        
         elapsed_time = int((time.time() - start_time) * 1000)
-        
-        if response.has_tool_calls and response.tool_calls:
-            # 从 tool_calls 中提取结构化数据
-            extracted_data = response.tool_calls[0].arguments
-            
-            # 处理双重序列化问题：如果 extracted_data 是 {"raw": "..."} 格式，提取 raw 字段
-            if isinstance(extracted_data, dict) and len(extracted_data) == 1 and 'raw' in extracted_data:
-                raw_value = extracted_data['raw']
-                logger.info(f'检测到 raw 包装格式，提取 raw 字段: {raw_value[:200] if isinstance(raw_value, str) else raw_value}')
-                if isinstance(raw_value, str):
-                    try:
-                        extracted_data = json.loads(raw_value)
-                        logger.info(f'成功解析 raw 字段为 JSON 对象')
-                    except json.JSONDecodeError as e:
-                        logger.warning(f'raw 字段不是有效的 JSON: {e}')
-                        # 保持原样
-                else:
-                    extracted_data = raw_value
-            
-            json_output = json.dumps(extracted_data, ensure_ascii=False, indent=2)
-            logger.info(f'LLM 结构化输出成功 (Function Calling), tokens: {response.total_tokens}')
-            
-            output_variables = {
-                output_var: json_output,
-                f'{output_var}_data': extracted_data,
-                f'{output_var}_tokens': response.total_tokens,
-                f'{output_var}_raw': response.tool_calls[0].arguments,  # 保留原始响应
-            }
-            
-            for key, value in extracted_data.items():
-                output_variables[f'{output_var}_{key}'] = value
-            
-            return NodeResult(
-                success=True,
-                output=json_output,
-                output_variables=output_variables,
-                tokens_used=response.total_tokens,
-                elapsed_time=elapsed_time,
-                metadata={
-                    'model': response.model,
-                    'output_mode': 'structured',
-                    'use_function_calling': True,
-                    'call_method': 'Function Calling (tool_choice=required)',
-                },
-            )
-        else:
-            # Function Calling 未返回结果，回退到文本解析
-            logger.warning('Function Calling 未返回 tool_calls，尝试解析文本响应')
-            return self._parse_json_from_text(
-                response.content, output_var, response.total_tokens, elapsed_time
-            )
+        return self._parse_json_from_text(
+            response.content,
+            output_var,
+            response.total_tokens,
+            elapsed_time,
+        )
     
     @classmethod
     def get_config_schema(cls) -> Dict[str, Any]:
@@ -996,10 +1311,44 @@ class LLMNode(BaseNode):
                     'title': '使用对话历史',
                     'default': False,
                 },
+                'rag_context_variable': {
+                    'type': 'string',
+                    'title': 'RAG 上下文变量',
+                    'description': '上游知识库检索节点输出的上下文变量名',
+                    'default': 'knowledge_context',
+                },
+                'auto_inject_rag_instructions': {
+                    'type': 'boolean',
+                    'title': '自动注入 RAG 引用规范',
+                    'description': '开启后自动将参考资料与引用规则追加到系统提示词',
+                    'default': True,
+                },
+                'strip_history_citations': {
+                    'type': 'boolean',
+                    'title': '历史消息去除引用角标',
+                    'description': '避免多轮对话引用编号串台',
+                    'default': True,
+                },
                 'use_streaming': {
                     'type': 'boolean',
                     'title': '流式输出',
                     'description': '启用后将实时输出 LLM 响应',
+                    'default': False,
+                },
+                'enable_thinking': {
+                    'type': 'boolean',
+                    'title': '思考模式',
+                    'description': '开启后模型可进行深度推理；结构化输出与 Function Calling 同时开启时可能不兼容',
+                    'default': True,
+                },
+                'provider_type': {
+                    'type': 'string',
+                    'title': '模型提供商类型',
+                    'description': '选择模型时自动写入，用于思考模式与结构化输出能力判断',
+                },
+                'supports_function_call': {
+                    'type': 'boolean',
+                    'title': '支持函数调用',
                     'default': False,
                 },
                 'output_mode': {

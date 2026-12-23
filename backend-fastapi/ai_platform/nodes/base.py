@@ -50,6 +50,120 @@ class NodeContext:
     def set_variable(self, name: str, value: Any) -> None:
         """设置变量"""
         self.variables[name] = value
+
+    def get_variable_raw(self, expr: str) -> Any:
+        """
+        获取变量原始值（不做字符串化），支持：
+        - user_ids / {{user_ids}}
+        - nodeId.output_key / {{nodeId.output_key}}
+        - user_ids[0] / {{user_ids[0]}}
+        """
+        import re
+
+        expr = (expr or '').strip()
+        if not expr:
+            return None
+
+        wrapped_match = re.match(r'^\{\{\s*(.+?)\s*\}\}$', expr)
+        var_ref = wrapped_match.group(1).strip() if wrapped_match else expr
+        return self._lookup_variable_reference(var_ref)
+
+    def _lookup_variable_reference(self, var_ref: str) -> Any:
+        import re
+
+        value = None
+        index_path = ''
+        bracket_pos = var_ref.find('[')
+        if bracket_pos > 0:
+            var_name = var_ref[:bracket_pos]
+            index_path = var_ref[bracket_pos:]
+        else:
+            var_name = var_ref
+
+        if '.' in var_name:
+            parts = var_name.split('.')
+            node_id = parts[0]
+            remaining_path = '.'.join(parts[1:])
+
+            node_outputs = self.variables.get(f'_node_{node_id}')
+            if isinstance(node_outputs, dict):
+                first_key = parts[1] if len(parts) > 1 else None
+                if first_key and first_key in node_outputs:
+                    value = node_outputs[first_key]
+                    if len(parts) > 2:
+                        nested_path = '.'.join(parts[2:])
+                        nested_value = self._get_nested_value(value, nested_path)
+                        if nested_value is not None:
+                            value = nested_value
+
+            if value is None and node_id in self.variables:
+                node_data = self.variables[node_id]
+                if isinstance(node_data, dict):
+                    first_key = parts[1] if len(parts) > 1 else None
+                    if first_key and first_key in node_data:
+                        value = node_data[first_key]
+                        if len(parts) > 2:
+                            nested_path = '.'.join(parts[2:])
+                            nested_value = self._get_nested_value(value, nested_path)
+                            if nested_value is not None:
+                                value = nested_value
+
+            if value is None and remaining_path in self.variables:
+                value = self.variables[remaining_path]
+        elif var_name in self.variables:
+            value = self.variables[var_name]
+
+        if value is None:
+            return None
+
+        if index_path:
+            nested_value = self._get_nested_value(value, index_path)
+            return nested_value if nested_value is not None else value
+        return value
+
+    @staticmethod
+    def _get_nested_value(obj: Any, path: str) -> Any:
+        import json
+        import re
+
+        if not path:
+            return obj
+
+        if path.startswith('.'):
+            path = path[1:]
+
+        current = obj
+        parts = re.split(r'(?=\[)|\.', path)
+
+        for part in parts:
+            if not part:
+                continue
+
+            if isinstance(current, str):
+                try:
+                    current = json.loads(current)
+                except (json.JSONDecodeError, TypeError):
+                    return None
+
+            index_match = re.match(r'\[(-?\d+)\]', part)
+            if index_match:
+                index = int(index_match.group(1))
+                if isinstance(current, (list, tuple)):
+                    try:
+                        current = current[index]
+                    except IndexError:
+                        return None
+                else:
+                    return None
+            elif isinstance(current, dict):
+                if part in current:
+                    current = current[part]
+                else:
+                    return None
+            else:
+                return None
+
+        return current
     
     def resolve_template(self, template: str) -> str:
         """

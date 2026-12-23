@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import type { FormInstance, FormRules } from 'element-plus';
 
 import { computed, ref } from 'vue';
@@ -7,7 +8,7 @@ import { $t } from '@vben/locales';
 
 import { ElButton, ElForm, ElFormItem, ElMessage } from 'element-plus';
 
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { UserSelector } from '#/components/zq-form/user-selector';
 
 const props = defineProps<{

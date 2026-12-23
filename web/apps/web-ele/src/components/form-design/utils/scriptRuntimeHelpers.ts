@@ -139,13 +139,119 @@ export function getWorkflowApiDocsSection() {
     title: $t('form-design.scriptRuntime.sectionWorkflow'),
     items: [
       {
-        name: '$runWorkflow(workflowId, inputs?)',
+        name: '$runWorkflow(workflowIdOrCode, inputs?)',
         desc: $t('form-design.scriptRuntime.runWorkflowIntro'),
       },
       {
         name: $t('form-design.scriptRuntime.exRunWorkflow'),
         desc: `try {\n  await ElMessageBox.confirm('确定同步数据吗？', '提示', { type: 'warning' });\n  const run = await $runWorkflow('wf_xxx', {\n    customer_id: model.customer_id,\n  });\n  if (run.outputs?.status) {\n    $setValue('sync_status', run.outputs.status);\n  }\n  ElMessage.success('同步完成');\n} catch {\n  // 用户取消或执行失败\n}`,
         isCode: true,
+      },
+    ],
+  };
+}
+
+/** 脚本编辑器左侧「HTTP 请求 ($request)」文档块 */
+export function getRequestApiDocsSection() {
+  return {
+    title: $t('form-design.scriptRuntime.sectionRequest'),
+    items: [
+      {
+        name: '$request',
+        desc: $t('form-design.scriptRuntime.requestIntro'),
+      },
+      {
+        name: '$request.get(url, config?)',
+        desc: $t('form-design.scriptRuntime.requestGetDesc'),
+      },
+      {
+        name: '$request.post(url, data?, config?)',
+        desc: $t('form-design.scriptRuntime.requestPostDesc'),
+      },
+      {
+        name: $t('form-design.scriptRuntime.exRequestGet'),
+        desc: `const res = await $request.get('/api/online_dev/form-data/order_form/list', {\n  params: {\n    page: 1,\n    page_size: 10,\n    customer_id: model.customer_id,\n  },\n});\nif (res?.items?.length) {\n  $setValue('order_name', res.items[0].name);\n}`,
+        isCode: true,
+      },
+      {
+        name: $t('form-design.scriptRuntime.exRequestPost'),
+        desc: `const res = await $request.post('/api/core/some-action', {\n  form_data_id: model.id,\n  status: model.status,\n});\nElMessage.success('操作成功');`,
+        isCode: true,
+      },
+      {
+        name: $t('form-design.scriptRuntime.noteRequest'),
+        desc: $t('form-design.scriptRuntime.noteRequestDesc'),
+      },
+    ],
+  };
+}
+
+/** 列表按钮/自定义按钮脚本编辑器「触发数据源」文档块 */
+export function getListDataSourceApiDocsSection() {
+  return {
+    title: $t('form-design.scriptRuntime.sectionDataSource'),
+    items: [
+      {
+        name: '$runDataSource(code, params?)',
+        desc: $t('form-design.scriptRuntime.runDataSourceIntro'),
+      },
+      {
+        name: '$result',
+        desc: $t('form-manager.listDesign.buttonHooks.scriptEditor.varResultDesc'),
+      },
+      {
+        name: $t('form-manager.listDesign.buttonHooks.scriptEditor.exRunDataSource'),
+        desc: `const data = await $runDataSource('order_detail', {\n  order_id: row.id,\n});\nElMessage.success('查询完成');`,
+        isCode: true,
+      },
+      {
+        name: $t('form-manager.listDesign.buttonHooks.scriptEditor.exDataSourceResult'),
+        desc: `// 「触发数据源」模式回调脚本中的 $result\nif (Array.isArray($result)) {\n  ElMessage.success(\`共 \${$result.length} 条\`);\n} else if ($result && typeof $result === 'object') {\n  console.log($result);\n}`,
+        isCode: true,
+      },
+    ],
+  };
+}
+
+/** 列表按钮/自定义按钮脚本编辑器「流程编排」文档块 */
+export function getListWorkflowApiDocsSection() {
+  return {
+    title: $t('form-design.scriptRuntime.sectionWorkflow'),
+    items: [
+      {
+        name: '$runWorkflow(workflowIdOrCode, inputs?)',
+        desc: $t('form-design.scriptRuntime.runWorkflowIntro'),
+      },
+      {
+        name: $t('form-manager.listDesign.buttonHooks.scriptEditor.exRunWorkflow'),
+        desc: `try {\n  await ElMessageBox.confirm('确定执行流程吗？', '提示', { type: 'warning' });\n  const run = await $runWorkflow('wf_xxx', {\n    form_data_id: row.id,\n  });\n  ElMessage.success('流程执行完成');\n} catch {\n  // 用户取消或执行失败\n}`,
+        isCode: true,
+      },
+    ],
+  };
+}
+
+/** 列表按钮脚本编辑器「HTTP 请求 ($request)」文档块 */
+export function getListRequestApiDocsSection() {
+  return {
+    title: $t('form-design.scriptRuntime.sectionRequest'),
+    items: [
+      {
+        name: '$request',
+        desc: $t('form-design.scriptRuntime.requestIntro'),
+      },
+      {
+        name: '$request.get(url, config?)',
+        desc: $t('form-design.scriptRuntime.requestGetDesc'),
+      },
+      {
+        name: $t('form-manager.listDesign.buttonHooks.scriptEditor.exRequest'),
+        desc: `const res = await $request.get('/api/online_dev/form-data/order_form/list', {\n  params: {\n    page: 1,\n    page_size: 10,\n    id: row.id,\n  },\n});\nElMessage.success('查询完成');`,
+        isCode: true,
+      },
+      {
+        name: $t('form-design.scriptRuntime.noteRequest'),
+        desc: $t('form-design.scriptRuntime.noteRequestDesc'),
       },
     ],
   };

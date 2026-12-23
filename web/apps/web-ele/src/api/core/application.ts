@@ -55,6 +55,7 @@ export interface ApplicationListItem {
   version: number;
   owner_id: null | string;
   system_menu_ids: string[];
+  sort: number;
   sys_create_datetime: string;
 }
 
@@ -69,6 +70,7 @@ export interface ApplicationCreateInput {
   home_path?: string;
   config?: Record<string, any>;
   system_menu_ids?: string[];
+  sort?: number;
 }
 
 /** 更新应用请求 */
@@ -84,6 +86,7 @@ export interface ApplicationUpdateInput {
   config?: Record<string, any>;
   team_ids?: string[];
   system_menu_ids?: string[];
+  sort?: number;
 }
 
 /** 列表查询参数 */
@@ -115,7 +118,7 @@ export interface ApplicationStats {
  */
 export async function getApplicationListApi(params?: ApplicationListParams) {
   return requestClient.get<PaginatedResponse<ApplicationListItem>>(
-    '/api/core/applications/',
+    '/api/core/applications',
     { params },
   );
 }
@@ -163,7 +166,7 @@ export async function getApplicationDetailApi(id: string) {
  * 创建应用
  */
 export async function createApplicationApi(data: ApplicationCreateInput) {
-  return requestClient.post<Application>('/api/core/applications/', data);
+  return requestClient.post<Application>('/api/core/applications', data);
 }
 
 /**
@@ -197,7 +200,7 @@ export async function disableApplicationApi(id: string) {
 /**
  * 删除应用
  */
-export async function deleteApplicationApi(id: string, hard = false) {
+export async function deleteApplicationApi(id: string, hard = true) {
   return requestClient.delete(`/api/core/applications/${id}`, {
     params: { hard },
   });

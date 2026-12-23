@@ -7,26 +7,23 @@ import time
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from uuid import UUID
-
-from sqlalchemy import text
 
 from ..base import BaseNode, NodeContext, NodeResult
 from ..registry import NodeRegistry
 from ..utils.db_execution import (
     DbTarget,
+    build_manager_sql_exec_kwargs,
     build_sql_param_dict,
-    build_where_clause_platform,
     build_where_clause_raw,
     default_connection_write_warnings,
     format_limit_clause,
     format_select_sql,
     merge_result_metadata,
-    normalize_return_fields,
+    prepare_db_target,
     quote_table_for_target,
     resolve_db_target,
-    resolve_handler_schema_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,7 +79,7 @@ class BaseDatabaseNode(BaseNode):
     """
     数据库操作节点基类
 
-    default 连接走平台 AsyncSession；第三方连接走 AsyncDatabaseManagerService。
+    default 与第三方连接均经 AsyncDatabaseManagerService 执行。
     """
 
     node_type = 'database'
@@ -114,14 +111,6 @@ class BaseDatabaseNode(BaseNode):
 
     def _get_db_target(self) -> DbTarget:
         return resolve_db_target(self.config.get('db_config'))
-
-    def _build_full_table_name(self, table: str, target: Optional[DbTarget] = None) -> str:
-        """构建完整的表名（平台 PG 路径）"""
-        db_config = self.config.get('db_config', {})
-        schema = db_config.get('schema', '')
-        if schema:
-            return f'"{schema}"."{table}"'
-        return f'"{table}"'
 
     def execute(self, context: NodeContext) -> NodeResult:
         import asyncio
@@ -207,6 +196,17 @@ class BaseDatabaseNode(BaseNode):
                 elapsed_time=int((time.time() - start_time) * 1000),
             )
 
+    async def _prepare_target(
+        self,
+        context: NodeContext,
+        target: DbTarget,
+    ):
+        if not context.db_session:
+            raise ValueError('数据库会话不可用，请确保工作流已配置数据库连接')
+        db_service = await self._create_db_service(context, target)
+        target = await prepare_db_target(db_service, target)
+        return db_service, target
+
     async def _create_db_service(self, context: NodeContext, target: DbTarget):
         from core.database_manager.service import AsyncDatabaseManagerService
 
@@ -273,32 +273,15 @@ class BaseDatabaseNode(BaseNode):
         if 'id' not in data:
             data['id'] = str(uuid.uuid4())
 
-        if target.is_external:
-            db_service = await self._create_db_service(context, target)
-            schema_name = await resolve_handler_schema_name(db_service, target)
-            payload = {k: prepare_value_for_db(v) for k, v in data.items()}
-            result = await db_service.insert_data(table, payload, schema_name)
-            if not result.get('success'):
-                raise ValueError(result.get('message', '插入失败'))
-            return {
-                'data': {'id': data['id'], **data},
-                'affected_rows': result.get('affected_rows', 1),
-            }
-
-        db = context.db_session
-        if not db:
-            raise ValueError('数据库会话不可用，请确保工作流已配置数据库连接')
-
-        full_table_name = self._build_full_table_name(table)
-        fields = list(data.keys())
-        params = {f: prepare_value_for_db(v) for f, v in data.items()}
-        placeholders = ', '.join([f':{f}' for f in fields])
-        field_names = ', '.join([f'"{f}"' for f in fields])
-        sql = f'INSERT INTO {full_table_name} ({field_names}) VALUES ({placeholders})'
-        await db.execute(text(sql), params)
+        db_service, target = await self._prepare_target(context, target)
+        exec_kwargs = build_manager_sql_exec_kwargs(db_service, target)
+        payload = {k: prepare_value_for_db(v) for k, v in data.items()}
+        result = await db_service.insert_data(table, payload, **exec_kwargs)
+        if not result.get('success'):
+            raise ValueError(result.get('message', '插入失败'))
         return {
             'data': {'id': data['id'], **data},
-            'affected_rows': 1,
+            'affected_rows': result.get('affected_rows', 1),
         }
 
     async def _execute_update(
@@ -315,37 +298,14 @@ class BaseDatabaseNode(BaseNode):
         if not conditions:
             raise ValueError('UPDATE 操作必须指定条件，防止误更新全表')
 
-        if target.is_external:
-            db_service = await self._create_db_service(context, target)
-            schema_name = await resolve_handler_schema_name(db_service, target)
-            where_raw = build_where_clause_raw(conditions, db_service.db_type)
-            payload = {k: prepare_value_for_db(v) for k, v in data.items()}
-            result = await db_service.update_data(table, payload, where_raw, schema_name)
-            if not result.get('success'):
-                raise ValueError(result.get('message', '更新失败'))
-            affected_rows = result.get('affected_rows', 0)
-            return {
-                'data': {'updated': True, 'affected_rows': affected_rows, **data},
-                'affected_rows': affected_rows,
-            }
-
-        db = context.db_session
-        if not db:
-            raise ValueError('数据库会话不可用')
-
-        set_clauses = []
-        params = {}
-        for field, value in data.items():
-            param_name = f's_{field}'
-            set_clauses.append(f'"{field}" = :{param_name}')
-            params[param_name] = prepare_value_for_db(value)
-
-        where_clause, where_params = build_where_clause_platform(conditions)
-        params.update(where_params)
-        full_table_name = self._build_full_table_name(table)
-        sql = f'UPDATE {full_table_name} SET {", ".join(set_clauses)} {where_clause}'
-        result = await db.execute(text(sql), params)
-        affected_rows = result.rowcount
+        db_service, target = await self._prepare_target(context, target)
+        exec_kwargs = build_manager_sql_exec_kwargs(db_service, target)
+        where_raw = build_where_clause_raw(conditions, db_service.db_type)
+        payload = {k: prepare_value_for_db(v) for k, v in data.items()}
+        result = await db_service.update_data(table, payload, where_raw, **exec_kwargs)
+        if not result.get('success'):
+            raise ValueError(result.get('message', '更新失败'))
+        affected_rows = result.get('affected_rows', 0)
         return {
             'data': {'updated': True, 'affected_rows': affected_rows, **data},
             'affected_rows': affected_rows,
@@ -363,29 +323,22 @@ class BaseDatabaseNode(BaseNode):
             raise ValueError('没有要操作的数据')
 
         if conditions:
-            if target.is_external:
-                db_service = await self._create_db_service(context, target)
-                schema_name = await resolve_handler_schema_name(db_service, target)
-                where_raw = build_where_clause_raw(conditions, db_service.db_type)
-                full_table = quote_table_for_target(table, target)
-                check_sql = f'SELECT 1 FROM {full_table}'
-                if where_raw:
-                    check_sql += f' WHERE {where_raw}'
-                check_sql += format_limit_clause(db_service.db_type, 1)
-                check_result = await db_service.execute_sql(check_sql, is_query=True)
-                rows = check_result.get('rows') or check_result.get('data') or []
-                if rows:
-                    return await self._execute_update(table, context, target)
-            else:
-                db = context.db_session
-                if not db:
-                    raise ValueError('数据库会话不可用')
-                full_table_name = self._build_full_table_name(table)
-                where_clause, where_params = build_where_clause_platform(conditions)
-                check_sql = f'SELECT id FROM {full_table_name} {where_clause} LIMIT 1'
-                result = await db.execute(text(check_sql), where_params)
-                if result.fetchone():
-                    return await self._execute_update(table, context, target)
+            db_service, target = await self._prepare_target(context, target)
+            where_raw = build_where_clause_raw(conditions, db_service.db_type)
+            full_table = quote_table_for_target(table, target)
+            check_sql = f'SELECT 1 FROM {full_table}'
+            if where_raw:
+                check_sql += f' WHERE {where_raw}'
+            check_sql += format_limit_clause(db_service.db_type, 1)
+            exec_kwargs = build_manager_sql_exec_kwargs(db_service, target)
+            check_result = await db_service.execute_sql(
+                check_sql,
+                is_query=True,
+                **exec_kwargs,
+            )
+            rows = check_result.get('rows') or check_result.get('data') or []
+            if rows:
+                return await self._execute_update(table, context, target)
 
         return await self._execute_insert(table, context, target)
 
@@ -400,55 +353,33 @@ class BaseDatabaseNode(BaseNode):
         limit = self.config.get('limit', 100)
         order_by = self.config.get('order_by', '')
 
-        if target.is_external:
-            db_service = await self._create_db_service(context, target)
-            sql = format_select_sql(
-                table,
-                target,
-                return_fields=return_fields,
-                conditions=conditions,
-                order_by=order_by,
-                limit=int(limit),
-            )
-            result_data = await db_service.execute_sql(sql, is_query=True)
-            if result_data.get('success') is False:
-                raise ValueError(result_data.get('message') or '查询失败')
-            rows = result_data.get('rows') or result_data.get('data') or []
-            result_data_list = []
-            for row in rows:
-                if isinstance(row, dict):
-                    result_data_list.append(serialize_row(row))
-                else:
-                    result_data_list.append(serialize_row(dict(row)))
-            return {
-                'data': result_data_list,
-                'affected_rows': len(result_data_list),
-            }
-
-        db = context.db_session
-        if not db:
-            raise ValueError('数据库会话不可用')
-
-        normalized_fields = normalize_return_fields(return_fields)
-        if normalized_fields == '*':
-            field_list = '*'
-        else:
-            field_list = ', '.join([f'"{f}"' for f in normalized_fields])
-
-        where_clause, params = build_where_clause_platform(conditions)
-        full_table_name = self._build_full_table_name(table)
-        sql = f'SELECT {field_list} FROM {full_table_name} {where_clause}'
-        if order_by:
-            sql += f' ORDER BY {order_by}'
-        sql += f' LIMIT {int(limit)}'
-
-        result = await db.execute(text(sql), params)
-        columns = result.keys()
-        rows = result.fetchall()
-        result_data = [serialize_row(dict(zip(columns, row))) for row in rows]
+        db_service, target = await self._prepare_target(context, target)
+        sql = format_select_sql(
+            table,
+            target,
+            return_fields=return_fields,
+            conditions=conditions,
+            order_by=order_by,
+            limit=int(limit),
+        )
+        exec_kwargs = build_manager_sql_exec_kwargs(db_service, target)
+        result_data = await db_service.execute_sql(
+            sql,
+            is_query=True,
+            **exec_kwargs,
+        )
+        if result_data.get('success') is False:
+            raise ValueError(result_data.get('message') or '查询失败')
+        rows = result_data.get('rows') or result_data.get('data') or []
+        result_data_list = []
+        for row in rows:
+            if isinstance(row, dict):
+                result_data_list.append(serialize_row(row))
+            else:
+                result_data_list.append(serialize_row(dict(row)))
         return {
-            'data': result_data,
-            'affected_rows': len(result_data),
+            'data': result_data_list,
+            'affected_rows': len(result_data_list),
         }
 
     async def _execute_delete(
@@ -461,28 +392,13 @@ class BaseDatabaseNode(BaseNode):
         if not conditions:
             raise ValueError('DELETE 操作必须指定条件，防止误删全表')
 
-        if target.is_external:
-            db_service = await self._create_db_service(context, target)
-            schema_name = await resolve_handler_schema_name(db_service, target)
-            where_raw = build_where_clause_raw(conditions, db_service.db_type)
-            result = await db_service.delete_data(table, where_raw, schema_name)
-            if not result.get('success'):
-                raise ValueError(result.get('message', '删除失败'))
-            affected_rows = result.get('affected_rows', 0)
-            return {
-                'data': {'deleted': True, 'affected_rows': affected_rows},
-                'affected_rows': affected_rows,
-            }
-
-        db = context.db_session
-        if not db:
-            raise ValueError('数据库会话不可用')
-
-        where_clause, params = build_where_clause_platform(conditions)
-        full_table_name = self._build_full_table_name(table)
-        sql = f'DELETE FROM {full_table_name} {where_clause}'
-        result = await db.execute(text(sql), params)
-        affected_rows = result.rowcount
+        db_service, target = await self._prepare_target(context, target)
+        exec_kwargs = build_manager_sql_exec_kwargs(db_service, target)
+        where_raw = build_where_clause_raw(conditions, db_service.db_type)
+        result = await db_service.delete_data(table, where_raw, **exec_kwargs)
+        if not result.get('success'):
+            raise ValueError(result.get('message', '删除失败'))
+        affected_rows = result.get('affected_rows', 0)
         return {
             'data': {'deleted': True, 'affected_rows': affected_rows},
             'affected_rows': affected_rows,
@@ -682,51 +598,32 @@ class DbSqlNode(BaseNode):
             operation = 'query' if is_query else 'execute'
             warnings = default_connection_write_warnings(operation, target)
 
-            if not target.is_external:
-                db = context.db_session
-                if not db:
-                    raise ValueError('数据库会话不可用')
-                result = await db.execute(text(resolved_sql), param_dict)
-                if is_query:
-                    rows = result.mappings().all()
-                    output_result = [serialize_row(dict(row)) for row in rows]
-                    row_count = len(output_result)
-                else:
-                    row_count = max(result.rowcount or 0, 0)
-                    output_result = row_count
+            if not context.db_session:
+                raise ValueError('数据库会话不可用')
+
+            from core.database_manager.sql_runtime import execute_named_sql
+
+            result_payload, _ = await execute_named_sql(
+                context.db_session,
+                target.db_name,
+                resolved_sql,
+                param_dict,
+                is_query=is_query,
+                db_database=target.database,
+                db_schema=target.schema,
+            )
+
+            if is_query:
+                output_result = []
+                for row in result_payload:
+                    if isinstance(row, dict):
+                        output_result.append(serialize_row(row))
+                    else:
+                        output_result.append(serialize_row(dict(row)))
+                row_count = len(output_result)
             else:
-                from core.database_manager.service import AsyncDatabaseManagerService
-                from utils.sql_param_compile import compile_sql_with_named_params
-
-                try:
-                    db_service = await AsyncDatabaseManagerService.create(
-                        target.db_name,
-                        context.db_session,
-                    )
-                except Exception as e:
-                    raise ValueError(f'无法连接数据库 {target.db_name}: {e}') from e
-
-                executable_sql = compile_sql_with_named_params(
-                    resolved_sql,
-                    param_dict,
-                    target.db_type,
-                )
-                result_data = await db_service.execute_sql(executable_sql, is_query=is_query)
-                if result_data.get('success') is False:
-                    raise Exception(result_data.get('message') or 'SQL 执行失败')
-
-                if is_query:
-                    rows = result_data.get('rows') or result_data.get('data') or []
-                    output_result = []
-                    for row in rows:
-                        if isinstance(row, dict):
-                            output_result.append(serialize_row(row))
-                        else:
-                            output_result.append(serialize_row(dict(row)))
-                    row_count = len(output_result)
-                else:
-                    output_result = result_data.get('affected_rows', 0)
-                    row_count = output_result
+                row_count = int(result_payload)
+                output_result = row_count
 
             elapsed_time = int((time.time() - start_time) * 1000)
             metadata = merge_result_metadata({}, warnings)

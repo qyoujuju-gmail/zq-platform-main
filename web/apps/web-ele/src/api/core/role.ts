@@ -238,6 +238,15 @@ export async function getRoleMenusApi(roleId: string, applicationId?: string) {
 }
 
 /**
+ * 获取角色可分配的全部权限列表
+ */
+export async function getRoleAllPermissionsApi(roleId: string) {
+  return requestClient.get<{
+    permissions: any[];
+  }>(`/api/core/role/${roleId}/all-permissions`);
+}
+
+/**
  * 获取菜单的权限列表
  */
 export async function getMenuPermissionsApi(roleId: string, menuId: string) {

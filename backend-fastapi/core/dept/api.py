@@ -154,7 +154,7 @@ async def check_dept_unique(
 @router.post("/batch/delete", response_model=DeptBatchDeleteOut, summary="批量删除部门")
 async def batch_delete_depts(
     data: DeptBatchDeleteIn,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """批量删除部门"""
@@ -236,7 +236,7 @@ async def update_dept(dept_id: str, data: DeptUpdate, db: AsyncSession = Depends
 @router.delete("/{dept_id}", response_model=ResponseModel, summary="删除部门")
 async def delete_dept(
     dept_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除部门"""

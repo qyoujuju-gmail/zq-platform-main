@@ -1,6 +1,9 @@
 <script lang="ts" setup>
 import { computed, ref } from 'vue';
 
+import { CircleCheck } from '@vben/icons';
+import { $t } from '@vben/locales';
+
 import {
   ElButton,
   ElCard,
@@ -11,13 +14,14 @@ import {
   ElSelect,
   ElSkeleton,
   ElSkeletonItem,
+  ElSwitch,
   ElTag,
 } from 'element-plus';
 
 interface RouteItem {
   path: string;
   method: string;
-  operation_id: string;
+  operation_id?: string;
   summary: string;
   name?: string;
   code?: string;
@@ -25,14 +29,17 @@ interface RouteItem {
   http_method?: number;
   is_active?: boolean;
   selected?: boolean;
+  alreadyAdded?: boolean;
 }
 
 interface Props {
   routes: RouteItem[];
+  existingCodes?: string[];
   loading?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  existingCodes: () => [],
   loading: false,
 });
 
@@ -42,10 +49,9 @@ const emit = defineEmits<{
   'update:routes': [routes: RouteItem[]];
 }>();
 
-// 路径分段选择 - 默认显示三个 select
 const segmentValues = ref<(null | string)[]>(['api', null, null]);
+const hideAlreadyAdded = ref(false);
 
-// 获取路径的所有分段
 function getPathSegments(routes: RouteItem[]): string[][] {
   const segments: string[][] = [];
 
@@ -64,49 +70,66 @@ function getPathSegments(routes: RouteItem[]): string[][] {
   return segments.map((seg) => seg.sort());
 }
 
-// 获取当前段的可选值
 function getSegmentOptions(segmentIndex: number): string[] {
   const allSegments = getPathSegments(props.routes);
   return allSegments[segmentIndex] || [];
 }
 
-// 过滤后的路由
-const filteredRoutes = computed(() => {
+const pathFilteredRoutes = computed(() => {
   const selectedPath = segmentValues.value.filter((v) => v !== null).join('/');
 
   if (!selectedPath) return props.routes;
 
   return props.routes.filter((route) => {
     const routePath = route.path.replace(/^\//, '');
-    return routePath.startsWith(selectedPath);
+    return (
+      routePath === selectedPath || routePath.startsWith(`${selectedPath}/`)
+    );
   });
 });
 
-// 已选择的路由数
-const selectedCount = computed(() => {
-  return props.routes.filter((r) => r.selected).length;
+const filteredRoutes = computed(() => {
+  if (!hideAlreadyAdded.value) {
+    return pathFilteredRoutes.value;
+  }
+  return pathFilteredRoutes.value.filter((route) => !route.alreadyAdded);
 });
 
-// 所有过滤后的路由是否都被选中
+const selectableFilteredRoutes = computed(() =>
+  filteredRoutes.value.filter((route) => !route.alreadyAdded),
+);
+
+const selectedCount = computed(
+  () =>
+    pathFilteredRoutes.value.filter((r) => r.selected && !r.alreadyAdded)
+      .length,
+);
+
+const alreadyAddedCount = computed(
+  () => pathFilteredRoutes.value.filter((r) => r.alreadyAdded).length,
+);
+
 const allFilteredSelected = computed(() => {
   return (
-    filteredRoutes.value.length > 0 &&
-    filteredRoutes.value.every((r) => r.selected)
+    selectableFilteredRoutes.value.length > 0 &&
+    selectableFilteredRoutes.value.every((r) => r.selected)
   );
 });
 
-// 检测重复的权限名称
 const duplicateNames = computed(() => {
-  const selectedRoutes = props.routes.filter((r) => r.selected);
+  const selectedRoutes = props.routes.filter(
+    (r) => r.selected && !r.alreadyAdded,
+  );
   const nameCount = new Map<string, number>();
   const duplicates = new Set<string>();
 
   selectedRoutes.forEach((route) => {
-    if (route.name) {
-      const count = nameCount.get(route.name) || 0;
-      nameCount.set(route.name, count + 1);
+    const name = route.name?.trim();
+    if (name) {
+      const count = nameCount.get(name) || 0;
+      nameCount.set(name, count + 1);
       if (count > 0) {
-        duplicates.add(route.name);
+        duplicates.add(name);
       }
     }
   });
@@ -114,18 +137,20 @@ const duplicateNames = computed(() => {
   return duplicates;
 });
 
-// 检测重复的权限编码
 const duplicateCodes = computed(() => {
-  const selectedRoutes = props.routes.filter((r) => r.selected);
+  const selectedRoutes = props.routes.filter(
+    (r) => r.selected && !r.alreadyAdded,
+  );
   const codeCount = new Map<string, number>();
   const duplicates = new Set<string>();
 
   selectedRoutes.forEach((route) => {
-    if (route.code) {
-      const count = codeCount.get(route.code) || 0;
-      codeCount.set(route.code, count + 1);
+    const code = route.code?.trim();
+    if (code) {
+      const count = codeCount.get(code) || 0;
+      codeCount.set(code, count + 1);
       if (count > 0) {
-        duplicates.add(route.code);
+        duplicates.add(code);
       }
     }
   });
@@ -133,56 +158,69 @@ const duplicateCodes = computed(() => {
   return duplicates;
 });
 
-// 判断某个路由的名称是否重复
+const existingCodeSet = computed(
+  () =>
+    new Set(
+      props.existingCodes.map((code) => code.trim()).filter(Boolean),
+    ),
+);
+
 function isNameDuplicate(route: RouteItem): boolean {
-  return route.name ? duplicateNames.value.has(route.name) : false;
+  const name = route.name?.trim();
+  return name ? duplicateNames.value.has(name) : false;
 }
 
-// 判断某个路由的编码是否重复
 function isCodeDuplicate(route: RouteItem): boolean {
-  return route.code ? duplicateCodes.value.has(route.code) : false;
+  const code = route.code?.trim();
+  return code ? duplicateCodes.value.has(code) : false;
 }
 
-// 生成扩展的权限编码（添加路径后续段）
-function generateExtendedCode(route: RouteItem): string {
-  // 不使用 filter，保留空字符串以保持索引一致
-  const parts = route.path.split('/');
-  // parts[0] = '', parts[1] = 'api', parts[2] = 'core', parts[3] = 'user', parts[4+] = 额外段
+function isCodeTaken(route: RouteItem): boolean {
+  const code = route.code?.trim();
+  return !!(code && existingCodeSet.value.has(code));
+}
 
-  if (parts.length <= 4) {
-    // 没有额外段，无法扩展
-    return route.code || '';
+function generateExtendedCode(route: RouteItem): string {
+  const extraParts = route.path
+    .split('/')
+    .slice(4)
+    .filter(Boolean)
+    .join('_')
+    .replaceAll(/[^\w]/g, '_')
+    .replaceAll(/_+/g, '_')
+    .replaceAll(/^_|_$/g, '');
+
+  const baseCode = (route.code || '').trim();
+  if (!extraParts) {
+    return baseCode;
   }
 
-  // 获取原始编码的方法部分（例如 'user:read' 的 'user:read'）
-  const baseCode = route.code || '';
-
-  // 添加第4段（索引4）及之后的所有段
-  const extraParts = parts.slice(4).filter(Boolean).join('_');
-
-  return extraParts ? `${baseCode}_${extraParts}` : baseCode;
+  const suffix = `_${extraParts}`;
+  if (baseCode.endsWith(suffix)) {
+    return baseCode;
+  }
+  return `${baseCode}${suffix}`.slice(0, 225);
 }
 
-// 自动修复重复的权限编码
 function fixDuplicateCodes() {
-  const selectedRoutes = props.routes.filter((r) => r.selected);
+  const selectedRoutes = props.routes.filter(
+    (r) => r.selected && !r.alreadyAdded,
+  );
   const codeMap = new Map<string, RouteItem[]>();
 
-  // 按编码分组
   selectedRoutes.forEach((route) => {
-    if (route.code) {
-      if (!codeMap.has(route.code)) {
-        codeMap.set(route.code, []);
+    const code = route.code?.trim();
+    if (code) {
+      if (!codeMap.has(code)) {
+        codeMap.set(code, []);
       }
-      codeMap.get(route.code)!.push(route);
+      codeMap.get(code)!.push(route);
     }
   });
 
-  // 找出重复的编码并修复
   let fixedCount = 0;
   codeMap.forEach((routes) => {
     if (routes.length > 1) {
-      // 有重复，需要修复
       routes.forEach((route) => {
         const extendedCode = generateExtendedCode(route);
         if (extendedCode !== route.code) {
@@ -193,6 +231,17 @@ function fixDuplicateCodes() {
     }
   });
 
+  selectedRoutes.forEach((route) => {
+    const code = route.code?.trim();
+    if (code && existingCodeSet.value.has(code)) {
+      const extendedCode = generateExtendedCode(route);
+      if (extendedCode !== route.code) {
+        route.code = extendedCode;
+        fixedCount++;
+      }
+    }
+  });
+
   if (fixedCount > 0) {
     emit('update:routes', [...props.routes]);
   }
@@ -200,40 +249,77 @@ function fixDuplicateCodes() {
   return fixedCount;
 }
 
-// 检查是否有重复（暴露给父组件）
 function checkDuplicates(): { hasError: boolean; message: string } {
-  const selectedRoutes = props.routes.filter((r) => r.selected);
+  const selectedRoutes = props.routes.filter(
+    (r) => r.selected && !r.alreadyAdded,
+  );
 
   if (selectedRoutes.length === 0) {
-    return { hasError: true, message: '请至少选择一个路由' };
+    return {
+      hasError: true,
+      message: $t('permission.selectUnaddedRoute'),
+    };
   }
 
-  // 检查是否还有重复（选中时已经自动修复过）
+  const emptyNames = selectedRoutes.filter((route) => !route.name?.trim());
+  const emptyCodes = selectedRoutes.filter((route) => !route.code?.trim());
+  if (emptyNames.length > 0 || emptyCodes.length > 0) {
+    const messages: string[] = [];
+    if (emptyNames.length > 0) {
+      messages.push($t('permission.validationErrors.nameRequired'));
+    }
+    if (emptyCodes.length > 0) {
+      messages.push($t('permission.validationErrors.codeRequired'));
+    }
+    return { hasError: true, message: messages.join('; ') };
+  }
+
   const duplicateNameList = [...duplicateNames.value];
   const duplicateCodeList = [...duplicateCodes.value];
+  const takenCodes = [
+    ...new Set(
+      selectedRoutes
+        .map((route) => route.code?.trim())
+        .filter(
+          (code): code is string => !!code && existingCodeSet.value.has(code),
+        ),
+    ),
+  ];
 
-  if (duplicateNameList.length > 0 || duplicateCodeList.length > 0) {
-    const messages: string[] = [];
-    if (duplicateNameList.length > 0) {
-      messages.push(`权限名称重复: ${duplicateNameList.join(', ')}`);
-    }
-    if (duplicateCodeList.length > 0) {
-      messages.push(
-        `权限编码重复: ${duplicateCodeList.join(', ')}（路径段不足，无法自动修复）`,
-      );
-    }
-    return { hasError: true, message: messages.join('；') };
+  const messages: string[] = [];
+  if (duplicateNameList.length > 0) {
+    messages.push(
+      $t('permission.duplicateNameInSelection', {
+        names: duplicateNameList.join(', '),
+      }),
+    );
+  }
+  if (duplicateCodeList.length > 0) {
+    messages.push(
+      $t('permission.duplicateCodeCannotFix', {
+        codes: duplicateCodeList.join(', '),
+      }),
+    );
+  }
+  if (takenCodes.length > 0) {
+    messages.push(
+      $t('permission.codeAlreadyExistsInMenu', {
+        codes: takenCodes.join(', '),
+      }),
+    );
+  }
+
+  if (messages.length > 0) {
+    return { hasError: true, message: messages.join('; ') };
   }
 
   return { hasError: false, message: '' };
 }
 
-// 暴露方法给父组件
 defineExpose({
   checkDuplicates,
 });
 
-// 获取方法 tag 类型
 function getMethodTagType(
   method: string,
 ): 'danger' | 'info' | 'success' | 'warning' {
@@ -244,14 +330,16 @@ function getMethodTagType(
     DELETE: 'danger',
     PATCH: 'warning',
   };
-  return typeMap[method] || 'info';
+  return typeMap[method.toUpperCase()] || 'info';
 }
 
-// 切换选择
 function toggleSelect(route: RouteItem) {
+  if (route.alreadyAdded) {
+    return;
+  }
+
   route.selected = !route.selected;
 
-  // 如果是选中操作，立即检查并修复重复编码
   if (route.selected) {
     fixDuplicateCodes();
   }
@@ -259,14 +347,12 @@ function toggleSelect(route: RouteItem) {
   emit('update:routes', [...props.routes]);
 }
 
-// 全选/取消全选
 function toggleSelectAll() {
   const shouldSelect = !allFilteredSelected.value;
-  filteredRoutes.value.forEach((route) => {
+  selectableFilteredRoutes.value.forEach((route) => {
     route.selected = shouldSelect;
   });
 
-  // 如果是全选操作，立即检查并修复重复编码
   if (shouldSelect) {
     fixDuplicateCodes();
   }
@@ -274,6 +360,7 @@ function toggleSelectAll() {
   emit('update:routes', [...props.routes]);
 }
 </script>
+
 
 <template>
   <div class="route-selector">
@@ -292,7 +379,7 @@ function toggleSelectAll() {
               >
                 <ElSelect
                   v-model="segmentValues[index]"
-                  placeholder="选择路径段"
+                  :placeholder="$t('permission.selectPathSegment')"
                   clearable
                   filterable
                   class="segment-select"
@@ -322,12 +409,35 @@ function toggleSelectAll() {
 
           <!-- 右侧：统计和全选 -->
           <div class="toolbar">
-            <span class="stats">
-              共 <strong>{{ filteredRoutes.length }}</strong> 个，已选
-              <strong>{{ selectedCount }}</strong> 个
+            <ElSwitch
+              v-model="hideAlreadyAdded"
+              :disabled="alreadyAddedCount === 0"
+              size="small"
+            />
+            <span class="hide-added-label">
+              {{ $t('permission.hideAlreadyAdded') }}
             </span>
-            <ElButton type="primary" link size="small" @click="toggleSelectAll">
-              {{ allFilteredSelected ? '取消全选' : '全选' }}
+            <span class="stats">
+              {{
+                $t('permission.routeListStats', {
+                  total: pathFilteredRoutes.length,
+                  added: alreadyAddedCount,
+                  selected: selectedCount,
+                })
+              }}
+            </span>
+            <ElButton
+              type="primary"
+              link
+              size="small"
+              :disabled="selectableFilteredRoutes.length === 0"
+              @click="toggleSelectAll"
+            >
+              {{
+                allFilteredSelected
+                  ? $t('permission.unselectAll')
+                  : $t('permission.selectAll')
+              }}
             </ElButton>
           </div>
         </div>
@@ -384,7 +494,7 @@ function toggleSelectAll() {
         </div>
 
         <div v-else-if="filteredRoutes.length === 0" class="empty-state">
-          <p>暂无路由数据</p>
+          <p>{{ $t('permission.noRoutes') }}</p>
         </div>
 
         <div v-else class="routes-container">
@@ -392,12 +502,16 @@ function toggleSelectAll() {
             v-for="route in filteredRoutes"
             :key="`${route.path}-${route.method}`"
             class="route-item"
-            :class="{ selected: route.selected }"
+            :class="{
+              selected: route.selected,
+              'already-added': route.alreadyAdded,
+            }"
           >
             <!-- 复选框 -->
             <div class="route-checkbox">
               <ElCheckbox
                 :model-value="route.selected"
+                :disabled="route.alreadyAdded"
                 @change="toggleSelect(route)"
               />
             </div>
@@ -423,40 +537,75 @@ function toggleSelectAll() {
               <!-- 编辑字段 -->
               <div class="route-fields">
                 <div class="field-group">
-                  <label>权限名称</label>
+                  <label>{{ $t('permission.permissionName') }}</label>
                   <ElInput
                     v-model="route.name"
-                    placeholder="权限名称"
+                    :placeholder="$t('permission.permissionName')"
                     size="small"
+                    :disabled="route.alreadyAdded"
                     :class="{
-                      'is-error': route.selected && isNameDuplicate(route),
+                      'is-error':
+                        route.selected &&
+                        !route.alreadyAdded &&
+                        isNameDuplicate(route),
                     }"
                   />
                   <span
-                    v-if="route.selected && isNameDuplicate(route)"
+                    v-if="
+                      route.selected &&
+                      !route.alreadyAdded &&
+                      isNameDuplicate(route)
+                    "
                     class="error-text"
                   >
-                    权限名称重复
+                    {{ $t('permission.nameDuplicate') }}
                   </span>
                 </div>
                 <div class="field-group">
-                  <label>权限编码</label>
+                  <label>{{ $t('permission.permissionCode') }}</label>
                   <ElInput
                     v-model="route.code"
-                    placeholder="权限编码"
+                    :placeholder="$t('permission.permissionCode')"
                     size="small"
+                    :disabled="route.alreadyAdded"
                     :class="{
-                      'is-error': route.selected && isCodeDuplicate(route),
+                      'is-error':
+                        route.selected &&
+                        !route.alreadyAdded &&
+                        (isCodeDuplicate(route) || isCodeTaken(route)),
                     }"
                   />
                   <span
-                    v-if="route.selected && isCodeDuplicate(route)"
+                    v-if="
+                      route.selected &&
+                      !route.alreadyAdded &&
+                      isCodeDuplicate(route)
+                    "
                     class="error-text"
                   >
-                    权限编码重复
+                    {{ $t('permission.codeDuplicate') }}
+                  </span>
+                  <span
+                    v-else-if="
+                      route.selected &&
+                      !route.alreadyAdded &&
+                      isCodeTaken(route)
+                    "
+                    class="error-text"
+                  >
+                    {{ $t('permission.codeExists') }}
                   </span>
                 </div>
               </div>
+            </div>
+
+            <div v-if="route.alreadyAdded" class="route-added-badge">
+              <ElTag type="success" effect="dark" class="added-tag">
+                <span class="added-tag-inner">
+                  <CircleCheck class="h-3.5 w-3.5" />
+                  {{ $t('permission.alreadyAdded') }}
+                </span>
+              </ElTag>
             </div>
           </div>
         </div>
@@ -492,6 +641,7 @@ function toggleSelectAll() {
 
     .card-header {
       display: flex;
+      flex-wrap: wrap;
       gap: 16px;
       align-items: center;
       justify-content: space-between;
@@ -539,11 +689,11 @@ function toggleSelectAll() {
 
         .stats {
           color: hsl(var(--foreground) / 65%);
+        }
 
-          strong {
-            font-weight: 600;
-            color: hsl(var(--primary));
-          }
+        .hide-added-label {
+          font-size: 13px;
+          color: hsl(var(--foreground) / 65%);
         }
       }
     }
@@ -621,7 +771,7 @@ function toggleSelectAll() {
 
   .route-item {
     display: grid;
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto 1fr auto;
     gap: 12px;
     align-items: start;
     padding: 12px;
@@ -641,6 +791,17 @@ function toggleSelectAll() {
       box-shadow: 0 0 0 2px hsl(var(--primary) / 10%);
     }
 
+    &.already-added {
+      cursor: default;
+      background-color: var(--el-color-success-light-9);
+      border-color: var(--el-color-success-light-5);
+
+      &:hover {
+        background-color: var(--el-color-success-light-9);
+        border-color: var(--el-color-success-light-5);
+      }
+    }
+
     .route-checkbox {
       display: flex;
       flex-shrink: 0;
@@ -650,6 +811,25 @@ function toggleSelectAll() {
 
       :deep(.el-checkbox) {
         margin-right: 0;
+      }
+    }
+
+    .route-added-badge {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      align-self: center;
+      padding-right: 4px;
+
+      .added-tag {
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+
+      .added-tag-inner {
+        display: inline-flex;
+        gap: 4px;
+        align-items: center;
       }
     }
 

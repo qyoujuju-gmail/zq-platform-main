@@ -5,6 +5,11 @@ from sqlalchemy import Column, String, DateTime, Boolean, Integer
 from sqlalchemy.sql import func
 
 from app.database import Base
+from app.db_dialect import is_dameng
+
+
+def _now() -> datetime:
+    return datetime.now()
 
 
 def generate_nanoid() -> str:
@@ -22,8 +27,25 @@ class BaseModel(Base):
     id = Column(String(21), primary_key=True, default=generate_nanoid, comment="主键ID(NanoId)")
     sort = Column(Integer, default=0, comment="排序")
     is_deleted = Column(Boolean, default=False, index=True, comment="是否删除")
-    sys_create_datetime = Column(DateTime, server_default=func.now(), index=True, comment="创建时间")
-    sys_update_datetime = Column(DateTime, server_default=func.now(), onupdate=func.now(), index=True, comment="更新时间")
+    # 达梦 dmAsync + RETURNING INTO 对 server_default 时间戳不兼容，改用客户端默认值
+    if is_dameng():
+        sys_create_datetime = Column(
+            DateTime, default=_now, index=True, comment="创建时间"
+        )
+        sys_update_datetime = Column(
+            DateTime, default=_now, onupdate=_now, index=True, comment="更新时间"
+        )
+    else:
+        sys_create_datetime = Column(
+            DateTime, server_default=func.now(), index=True, comment="创建时间"
+        )
+        sys_update_datetime = Column(
+            DateTime,
+            server_default=func.now(),
+            onupdate=func.now(),
+            index=True,
+            comment="更新时间",
+        )
     sys_creator_id = Column(String(21), nullable=True, index=True, comment="创建人ID（逻辑外键关联core_user）")
     sys_modifier_id = Column(String(21), nullable=True, comment="修改人ID（逻辑外键关联core_user）")
     sys_dept_id = Column(String(21), nullable=True, index=True, comment="部门ID（逻辑外键关联core_dept）")

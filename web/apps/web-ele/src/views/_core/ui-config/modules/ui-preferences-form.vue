@@ -6,6 +6,7 @@ import type {
   LayoutHeaderMenuAlignType,
   LayoutHeaderModeType,
   LayoutType,
+  LightBackgroundType,
   NavigationStyleType,
   PreferencesButtonPositionType,
   ThemeModeType,
@@ -13,7 +14,7 @@ import type {
 
 import type { PreferencesConfig } from '#/api/core/ui-config';
 
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 
 import {
   Animation,
@@ -24,6 +25,7 @@ import {
   Content,
   Header,
   Layout,
+  LightBackground,
   Navigation,
   Radius,
   Sidebar,
@@ -38,6 +40,7 @@ import {
   usePreferences,
 } from '@vben/preferences';
 
+import { useDebounceFn } from '@vueuse/core';
 import { ElMessage } from 'element-plus';
 
 import {
@@ -79,6 +82,35 @@ const themeMode = ref<ThemeModeType>('light');
 const themeRadius = ref('0.5');
 const themeSemiDarkSidebar = ref(false);
 const themeSemiDarkHeader = ref(false);
+const themeGlassLayout = ref(false);
+const themeGlassBlur = ref(16);
+const themeGlassOpacity = ref(55);
+const themeGlassSidebarOpacity = ref(38);
+const themeGlassCard = ref(false);
+const themeGlassCardBlur = ref(16);
+const themeGlassElBgOpacity = ref(72);
+const themeGlassElBgPageOpacity = ref(72);
+const themeGlassElFillBlankOpacity = ref(72);
+const themeGlassCardOpacity = ref(72);
+const themeGlassBgOpacity = ref(72);
+const themeGlassOverlay = ref(false);
+const themeGlassOverlayBlur = ref(16);
+const themeGlassOverlayOpacity = ref(100);
+const themeGlassPopperOpacity = ref(100);
+const themeGlassMessageOpacity = ref(100);
+const themeGlassNotificationOpacity = ref(100);
+const themeGlassLoadingOpacity = ref(100);
+const themeLayoutShadow = ref(false);
+const themeLayoutShadowIntensity = ref(24);
+const themeLayoutShadowBlur = ref(16);
+const themeLightBackgroundType = ref<LightBackgroundType>('soft-blue');
+const themeLightBackgroundFrom = ref('hsla(210, 42%, 96%, 0.72)');
+const themeLightBackgroundTo = ref('hsla(210, 32%, 91%, 0.56)');
+const themeLightBackgroundAngle = ref(135);
+const themeDarkBackgroundType = ref<LightBackgroundType>('default');
+const themeDarkBackgroundFrom = ref('hsla(210, 30%, 22%, 0.48)');
+const themeDarkBackgroundTo = ref('hsla(210, 25%, 16%, 0.4)');
+const themeDarkBackgroundAngle = ref(135);
 
 const sidebarEnable = ref(true);
 const sidebarWidth = ref(230);
@@ -176,6 +208,112 @@ function getDefaultConfig() {
         overrides.theme?.semiDarkHeader ??
         preferences.theme.semiDarkHeader ??
         false,
+      glassLayout:
+        overrides.theme?.glassLayout ?? preferences.theme.glassLayout ?? false,
+      glassBlur:
+        overrides.theme?.glassBlur ?? preferences.theme.glassBlur ?? 20,
+      glassOpacity:
+        overrides.theme?.glassOpacity ?? preferences.theme.glassOpacity ?? 55,
+      glassSidebarOpacity:
+        overrides.theme?.glassSidebarOpacity ??
+        preferences.theme.glassSidebarOpacity ??
+        38,
+      glassCard:
+        overrides.theme?.glassCard ?? preferences.theme.glassCard ?? false,
+      glassCardBlur:
+        overrides.theme?.glassCardBlur ?? preferences.theme.glassCardBlur ?? 20,
+      glassElBgOpacity:
+        overrides.theme?.glassElBgOpacity ??
+        preferences.theme.glassElBgOpacity ??
+        72,
+      glassElBgPageOpacity:
+        overrides.theme?.glassElBgPageOpacity ??
+        preferences.theme.glassElBgPageOpacity ??
+        72,
+      glassElFillBlankOpacity:
+        overrides.theme?.glassElFillBlankOpacity ??
+        preferences.theme.glassElFillBlankOpacity ??
+        72,
+      glassCardOpacity:
+        overrides.theme?.glassCardOpacity ??
+        preferences.theme.glassCardOpacity ??
+        72,
+      glassBgOpacity:
+        overrides.theme?.glassBgOpacity ??
+        preferences.theme.glassBgOpacity ??
+        72,
+      glassOverlay:
+        overrides.theme?.glassOverlay ??
+        preferences.theme.glassOverlay ??
+        false,
+      glassOverlayBlur:
+        overrides.theme?.glassOverlayBlur ??
+        preferences.theme.glassOverlayBlur ??
+        20,
+      glassOverlayOpacity:
+        overrides.theme?.glassOverlayOpacity ??
+        preferences.theme.glassOverlayOpacity ??
+        72,
+      glassPopperOpacity:
+        overrides.theme?.glassPopperOpacity ??
+        preferences.theme.glassPopperOpacity ??
+        80,
+      glassMessageOpacity:
+        overrides.theme?.glassMessageOpacity ??
+        preferences.theme.glassMessageOpacity ??
+        80,
+      glassNotificationOpacity:
+        overrides.theme?.glassNotificationOpacity ??
+        preferences.theme.glassNotificationOpacity ??
+        80,
+      glassLoadingOpacity:
+        overrides.theme?.glassLoadingOpacity ??
+        preferences.theme.glassLoadingOpacity ??
+        72,
+      layoutShadow:
+        overrides.theme?.layoutShadow ??
+        preferences.theme.layoutShadow ??
+        false,
+      layoutShadowIntensity:
+        overrides.theme?.layoutShadowIntensity ??
+        preferences.theme.layoutShadowIntensity ??
+        24,
+      layoutShadowBlur:
+        overrides.theme?.layoutShadowBlur ??
+        preferences.theme.layoutShadowBlur ??
+        16,
+      lightBackgroundType:
+        overrides.theme?.lightBackgroundType ||
+        preferences.theme.lightBackgroundType ||
+        'soft-blue',
+      lightBackgroundFrom:
+        overrides.theme?.lightBackgroundFrom ||
+        preferences.theme.lightBackgroundFrom ||
+        'hsla(210, 42%, 96%, 0.72)',
+      lightBackgroundTo:
+        overrides.theme?.lightBackgroundTo ||
+        preferences.theme.lightBackgroundTo ||
+        'hsla(210, 32%, 91%, 0.56)',
+      lightBackgroundAngle:
+        overrides.theme?.lightBackgroundAngle ??
+        preferences.theme.lightBackgroundAngle ??
+        135,
+      darkBackgroundType:
+        overrides.theme?.darkBackgroundType ||
+        preferences.theme.darkBackgroundType ||
+        'default',
+      darkBackgroundFrom:
+        overrides.theme?.darkBackgroundFrom ||
+        preferences.theme.darkBackgroundFrom ||
+        'hsla(210, 30%, 22%, 0.48)',
+      darkBackgroundTo:
+        overrides.theme?.darkBackgroundTo ||
+        preferences.theme.darkBackgroundTo ||
+        'hsla(210, 25%, 16%, 0.4)',
+      darkBackgroundAngle:
+        overrides.theme?.darkBackgroundAngle ??
+        preferences.theme.darkBackgroundAngle ??
+        135,
     },
     sidebar: {
       enable: overrides.sidebar?.enable ?? preferences.sidebar.enable ?? true,
@@ -329,6 +467,65 @@ async function loadConfig() {
       data?.theme?.semiDarkSidebar ?? defaults.theme.semiDarkSidebar;
     themeSemiDarkHeader.value =
       data?.theme?.semiDarkHeader ?? defaults.theme.semiDarkHeader;
+    themeGlassLayout.value =
+      data?.theme?.glassLayout ?? defaults.theme.glassLayout;
+    themeGlassBlur.value = data?.theme?.glassBlur ?? defaults.theme.glassBlur;
+    themeGlassOpacity.value =
+      data?.theme?.glassOpacity ?? defaults.theme.glassOpacity;
+    themeGlassSidebarOpacity.value =
+      data?.theme?.glassSidebarOpacity ?? defaults.theme.glassSidebarOpacity;
+    themeGlassCard.value = data?.theme?.glassCard ?? defaults.theme.glassCard;
+    themeGlassCardBlur.value =
+      data?.theme?.glassCardBlur ?? defaults.theme.glassCardBlur;
+    themeGlassElBgOpacity.value =
+      data?.theme?.glassElBgOpacity ?? defaults.theme.glassElBgOpacity;
+    themeGlassElBgPageOpacity.value =
+      data?.theme?.glassElBgPageOpacity ?? defaults.theme.glassElBgPageOpacity;
+    themeGlassElFillBlankOpacity.value =
+      data?.theme?.glassElFillBlankOpacity ??
+      defaults.theme.glassElFillBlankOpacity;
+    themeGlassCardOpacity.value =
+      data?.theme?.glassCardOpacity ?? defaults.theme.glassCardOpacity;
+    themeGlassBgOpacity.value =
+      data?.theme?.glassBgOpacity ?? defaults.theme.glassBgOpacity;
+    themeGlassOverlay.value =
+      data?.theme?.glassOverlay ?? defaults.theme.glassOverlay;
+    themeGlassOverlayBlur.value =
+      data?.theme?.glassOverlayBlur ?? defaults.theme.glassOverlayBlur;
+    themeGlassOverlayOpacity.value =
+      data?.theme?.glassOverlayOpacity ?? defaults.theme.glassOverlayOpacity;
+    themeGlassPopperOpacity.value =
+      data?.theme?.glassPopperOpacity ?? defaults.theme.glassPopperOpacity;
+    themeGlassMessageOpacity.value =
+      data?.theme?.glassMessageOpacity ?? defaults.theme.glassMessageOpacity;
+    themeGlassNotificationOpacity.value =
+      data?.theme?.glassNotificationOpacity ??
+      defaults.theme.glassNotificationOpacity;
+    themeGlassLoadingOpacity.value =
+      data?.theme?.glassLoadingOpacity ?? defaults.theme.glassLoadingOpacity;
+    themeLayoutShadow.value =
+      data?.theme?.layoutShadow ?? defaults.theme.layoutShadow;
+    themeLayoutShadowIntensity.value =
+      data?.theme?.layoutShadowIntensity ??
+      defaults.theme.layoutShadowIntensity;
+    themeLayoutShadowBlur.value =
+      data?.theme?.layoutShadowBlur ?? defaults.theme.layoutShadowBlur;
+    themeLightBackgroundType.value = (data?.theme?.lightBackgroundType ||
+      defaults.theme.lightBackgroundType) as LightBackgroundType;
+    themeLightBackgroundFrom.value =
+      data?.theme?.lightBackgroundFrom || defaults.theme.lightBackgroundFrom;
+    themeLightBackgroundTo.value =
+      data?.theme?.lightBackgroundTo || defaults.theme.lightBackgroundTo;
+    themeLightBackgroundAngle.value =
+      data?.theme?.lightBackgroundAngle ?? defaults.theme.lightBackgroundAngle;
+    themeDarkBackgroundType.value = (data?.theme?.darkBackgroundType ||
+      defaults.theme.darkBackgroundType) as LightBackgroundType;
+    themeDarkBackgroundFrom.value =
+      data?.theme?.darkBackgroundFrom || defaults.theme.darkBackgroundFrom;
+    themeDarkBackgroundTo.value =
+      data?.theme?.darkBackgroundTo || defaults.theme.darkBackgroundTo;
+    themeDarkBackgroundAngle.value =
+      data?.theme?.darkBackgroundAngle ?? defaults.theme.darkBackgroundAngle;
 
     sidebarEnable.value = data?.sidebar?.enable ?? defaults.sidebar.enable;
     sidebarWidth.value = data?.sidebar?.width || defaults.sidebar.width;
@@ -405,6 +602,7 @@ async function loadConfig() {
     appLayout.value = defaults.app.layout as LayoutType;
   } finally {
     loading.value = false;
+    applyPreferences();
   }
 }
 
@@ -430,6 +628,35 @@ function buildConfig(): PreferencesConfig {
       radius: themeRadius.value,
       semiDarkSidebar: themeSemiDarkSidebar.value,
       semiDarkHeader: themeSemiDarkHeader.value,
+      glassLayout: themeGlassLayout.value,
+      glassBlur: themeGlassBlur.value,
+      glassOpacity: themeGlassOpacity.value,
+      glassSidebarOpacity: themeGlassSidebarOpacity.value,
+      glassCard: themeGlassCard.value,
+      glassCardBlur: themeGlassCardBlur.value,
+      glassElBgOpacity: themeGlassElBgOpacity.value,
+      glassElBgPageOpacity: themeGlassElBgPageOpacity.value,
+      glassElFillBlankOpacity: themeGlassElFillBlankOpacity.value,
+      glassCardOpacity: themeGlassCardOpacity.value,
+      glassBgOpacity: themeGlassBgOpacity.value,
+      glassOverlay: themeGlassOverlay.value,
+      glassOverlayBlur: themeGlassOverlayBlur.value,
+      glassOverlayOpacity: themeGlassOverlayOpacity.value,
+      glassPopperOpacity: themeGlassPopperOpacity.value,
+      glassMessageOpacity: themeGlassMessageOpacity.value,
+      glassNotificationOpacity: themeGlassNotificationOpacity.value,
+      glassLoadingOpacity: themeGlassLoadingOpacity.value,
+      layoutShadow: themeLayoutShadow.value,
+      layoutShadowIntensity: themeLayoutShadowIntensity.value,
+      layoutShadowBlur: themeLayoutShadowBlur.value,
+      lightBackgroundType: themeLightBackgroundType.value,
+      lightBackgroundFrom: themeLightBackgroundFrom.value,
+      lightBackgroundTo: themeLightBackgroundTo.value,
+      lightBackgroundAngle: themeLightBackgroundAngle.value,
+      darkBackgroundType: themeDarkBackgroundType.value,
+      darkBackgroundFrom: themeDarkBackgroundFrom.value,
+      darkBackgroundTo: themeDarkBackgroundTo.value,
+      darkBackgroundAngle: themeDarkBackgroundAngle.value,
     },
     sidebar: {
       enable: sidebarEnable.value,
@@ -498,6 +725,21 @@ function applyPreferences() {
   });
 }
 
+/** 编辑时即时预览，滑块等连续操作做防抖 */
+const applyPreferencesDebounced = useDebounceFn(() => {
+  if (loading.value) return;
+  applyPreferences();
+}, 80);
+
+watch(
+  () => buildConfig(),
+  () => {
+    if (loading.value) return;
+    applyPreferencesDebounced();
+  },
+  { deep: true },
+);
+
 async function save() {
   if (loading.value) return;
   try {
@@ -531,6 +773,31 @@ onMounted(() => {
       <Block :title="$t('preferences.theme.title')">
         <Theme
           v-model="themeMode"
+          v-model:theme-glass-layout="themeGlassLayout"
+          v-model:theme-glass-blur="themeGlassBlur"
+          v-model:theme-glass-opacity="themeGlassOpacity"
+          v-model:theme-glass-sidebar-opacity="themeGlassSidebarOpacity"
+          v-model:theme-glass-card="themeGlassCard"
+          v-model:theme-glass-card-blur="themeGlassCardBlur"
+          v-model:theme-glass-el-bg-opacity="themeGlassElBgOpacity"
+          v-model:theme-glass-el-bg-page-opacity="themeGlassElBgPageOpacity"
+          v-model:theme-glass-el-fill-blank-opacity="
+            themeGlassElFillBlankOpacity
+          "
+          v-model:theme-glass-card-opacity="themeGlassCardOpacity"
+          v-model:theme-glass-bg-opacity="themeGlassBgOpacity"
+          v-model:theme-glass-overlay="themeGlassOverlay"
+          v-model:theme-glass-overlay-blur="themeGlassOverlayBlur"
+          v-model:theme-glass-overlay-opacity="themeGlassOverlayOpacity"
+          v-model:theme-glass-popper-opacity="themeGlassPopperOpacity"
+          v-model:theme-glass-message-opacity="themeGlassMessageOpacity"
+          v-model:theme-glass-notification-opacity="
+            themeGlassNotificationOpacity
+          "
+          v-model:theme-glass-loading-opacity="themeGlassLoadingOpacity"
+          v-model:theme-layout-shadow="themeLayoutShadow"
+          v-model:theme-layout-shadow-blur="themeLayoutShadowBlur"
+          v-model:theme-layout-shadow-intensity="themeLayoutShadowIntensity"
           v-model:theme-semi-dark-sidebar="themeSemiDarkSidebar"
           v-model:theme-semi-dark-header="themeSemiDarkHeader"
         />
@@ -541,6 +808,31 @@ onMounted(() => {
           v-model="themeBuiltinType"
           v-model:theme-color-primary="themeColorPrimary"
           :is-dark="isDark"
+        />
+      </Block>
+
+      <Block
+        v-if="!isDark"
+        :title="$t('preferences.theme.lightBackground.title')"
+      >
+        <LightBackground
+          v-model="themeLightBackgroundType"
+          v-model:background-angle="themeLightBackgroundAngle"
+          v-model:background-from="themeLightBackgroundFrom"
+          v-model:background-to="themeLightBackgroundTo"
+          mode="light"
+        />
+      </Block>
+      <Block
+        v-else
+        :title="$t('preferences.theme.darkBackground.title')"
+      >
+        <LightBackground
+          v-model="themeDarkBackgroundType"
+          v-model:background-angle="themeDarkBackgroundAngle"
+          v-model:background-from="themeDarkBackgroundFrom"
+          v-model:background-to="themeDarkBackgroundTo"
+          mode="dark"
         />
       </Block>
 

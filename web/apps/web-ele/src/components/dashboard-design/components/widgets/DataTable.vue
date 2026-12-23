@@ -6,13 +6,7 @@ import { useRouter } from 'vue-router';
 
 import { $t } from '@vben/locales';
 
-import {
-  ElButton,
-  ElEmpty,
-  ElPagination,
-  ElTable,
-  ElTableColumn,
-} from 'element-plus';
+import { ElButton, ElEmpty, ElPagination, ElTable, ElTableColumn } from 'element-plus';
 
 import { useAppContextStore } from '#/store/app-context';
 
@@ -26,7 +20,7 @@ const appContextStore = useAppContextStore();
 const columns = computed(() => {
   const cols = props.widget.props.columns;
   if (Array.isArray(cols) && cols.length > 0) return cols;
-  // 未配置列时，根据数据首行自动生成（字段名作为表头），避免空白表格
+  // 未配置列时，根据数据首行自动生成（字段名作为表头），避免空白表格（本地补丁：§12）
   const data = props.widget.props.data;
   if (Array.isArray(data) && data.length > 0) {
     return Object.keys(data[0]).map((key) => ({ prop: key, label: key }));
@@ -35,21 +29,25 @@ const columns = computed(() => {
 });
 const tableData = computed(() => props.widget.props.data || []);
 
-// 分页（可选）：列配置外的 widget.props.pagination 为 true 时启用；未配置的表格不生效。
-const paginationEnabled = computed(
-  () => props.widget.props.pagination === true,
-);
-const pageSize = computed(() => Number(props.widget.props.pageSize) || 50);
+// 分页：默认每页 100 行，避免一次性渲染上千行导致主线程长时间阻塞
 const currentPage = ref(1);
+const pageSize = computed(() => Number(props.widget.props.pageSize) || 100);
+const showPagination = computed(
+  () => props.widget.props.pagination !== false && tableData.value.length > 0,
+);
 const pagedData = computed(() => {
-  if (!paginationEnabled.value) return tableData.value;
+  if (!showPagination.value) return tableData.value;
   const start = (currentPage.value - 1) * pageSize.value;
   return tableData.value.slice(start, start + pageSize.value);
 });
-// 数据（筛选结果）变化后回到第一页
-watch(tableData, () => {
-  currentPage.value = 1;
-});
+
+// 数据变化（切换筛选）后回到第一页
+watch(
+  () => tableData.value.length,
+  () => {
+    if (currentPage.value > 1) currentPage.value = 1;
+  },
+);
 
 // 表格高度配置
 const tableHeight = computed(() => {
@@ -82,8 +80,6 @@ const summaryTypeLabels = computed(() => ({
 // 表尾统计方法
 const getSummaryMethod = (param: { columns: any[]; data: any[] }) => {
   const { columns: tableCols } = param;
-  // 汇总按「全部筛选结果」算：分页时 param.data 只有当前页，故取 tableData（不分页时二者相同）
-  const rows = tableData.value;
   const sums: string[] = [];
   const summaryColumns = props.widget.props.summaryColumns || [];
   const summaryType = props.widget.props.summaryType || 'sum';
@@ -109,8 +105,8 @@ const getSummaryMethod = (param: { columns: any[]; data: any[] }) => {
       return;
     }
 
-    // 获取该列的所有数值
-    const values = rows.map((item) => Number(item[column.property]));
+    // 获取该列的所有数值（按全量数据统计，不随分页变化）
+    const values = tableData.value.map((item) => Number(item[column.property]));
     const validValues = values.filter((value) => !Number.isNaN(value));
 
     if (validValues.length === 0) {
@@ -161,8 +157,8 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
 
   for (const rule of mergeRules) {
     if (rule.type === 'row' && rule.field === column.property) {
-      // 行合并：相同值的相邻行合并
-      const data = tableData.value;
+      // 行合并：相同值的相邻行合并（按当前页数据计算行号）
+      const data = pagedData.value;
       const currentValue = row[rule.field];
 
       // 检查是否是合并组的第一行
@@ -196,11 +192,10 @@ const getSpanMethod = ({ row, column, rowIndex, columnIndex }: any) => {
   }
 };
 
-// 操作列（可选）：列配置里带 action 时，该列渲染为按钮，点击按 action 打开目标页。
-// 未配置 action 的表格完全不进这里，行为与改动前一致。
+// 操作列（可选，本地补丁 §032）：列配置里带 action 时，该列渲染为按钮，点击按 action 打开目标页。
 // action 支持：{ label, type, path, fallbackPath, query, openInNewTab }
 //   - path：应用内路径，可含 {字段名} 占位符，用当前行值替换（也支持 http(s) 外链）
-//   - fallbackPath：path 里的占位符**解析为空**时改用它（如「当天已有单→编辑页，没有→新建页」）
+//   - fallbackPath：path 里的占位符解析为空时改用它（§035）
 //   - query：{ 参数名: 行字段名 }，按行值拼查询串（空值不带）
 const resolveActionUrl = (row: any, action: any): string => {
   let hasEmptyPlaceholder = false;
@@ -339,14 +334,21 @@ const handleAction = (row: any, action: any) => {
         </template>
       </ElTable>
     </div>
-    <div v-if="paginationEnabled" class="mt-2 flex flex-none justify-end">
+
+    <div
+      v-if="showPagination"
+      class="table-pagination flex shrink-0 items-center justify-end gap-3 pt-2"
+    >
+      <span class="text-muted-foreground text-xs">
+        共 {{ tableData.length }} 行 / {{ Math.ceil(tableData.length / pageSize) }} 页
+      </span>
       <ElPagination
         v-model:current-page="currentPage"
         :page-size="pageSize"
         :total="tableData.length"
         :pager-count="5"
+        layout="prev, pager, next"
         size="small"
-        layout="total, prev, pager, next, jumper"
         background
       />
     </div>

@@ -28,9 +28,17 @@ import { useVirtualizer } from '@tanstack/vue-virtual';
 import dayjs from 'dayjs';
 import { ElButton, ElImageViewer, ElMessage, ElMessageBox } from 'element-plus';
 
+import {
+  isWorkflowMessageLink,
+  notifyWorkflowUnavailable,
+} from '#/utils/community-edition';
+
+import { IMAGE_PREVIEW_Z_INDEX } from '#/components/zq-form/shared/imagePreviewZIndex';
+
 import { getFileTypeIcon } from '#/assets/file-icons';
 import UserAvatar from '#/components/user-avatar/index.vue';
 import { getFileUrl } from '#/composables/useFileUrl';
+import { openFileSmart } from '#/utils/file-preview';
 
 const props = defineProps<{
   hasMore?: boolean;
@@ -56,24 +64,19 @@ function isNotifyCard(msg: ChatMessage): boolean {
 function handleNotifyClick(msg: ChatMessage) {
   const extra = msg.extra as any;
   if (!extra?.link_type || !extra?.link_id) return;
+  if (isWorkflowMessageLink(extra.link_type)) {
+    notifyWorkflowUnavailable();
+    return;
+  }
   let path = '';
   switch (extra.link_type) {
     case 'announcement': {
       path = '/message/announcement-list';
       break;
     }
-    case 'workflow_instance': {
-      path = `/app/workflow_center/workflow/initiated?id=${extra.link_id}`;
-      break;
-    }
-    case 'workflow_task': {
-      path = `/app/workflow_center/workflow/pending?id=${extra.link_id}`;
-      break;
-    }
   }
   if (path) {
-    const url = router.resolve(path).href;
-    window.open(url, '_blank');
+    void router.push(path);
   }
 }
 
@@ -412,11 +415,7 @@ function formatFileSize(size?: number): string {
 
 function handleFilePreview(msg: ChatMessage) {
   if (!msg.file_id) return;
-  const query = new URLSearchParams({
-    name: msg.file_name || '',
-    ext: msg.file_ext || '',
-  });
-  window.open(`/file-preview/${msg.file_id}?${query.toString()}`, '_blank');
+  void openFileSmart(msg.file_id, msg.file_name, msg.file_ext);
 }
 
 async function handleImagePreview(msg: ChatMessage) {
@@ -923,12 +922,15 @@ defineExpose({ scrollToBottom, scrollToMessage });
   </Teleport>
 
   <!-- 图片预览 -->
-  <ElImageViewer
-    v-if="previewVisible"
-    :url-list="previewUrls"
-    :initial-index="previewIndex"
-    @close="previewVisible = false"
-  />
+  <Teleport to="body">
+    <ElImageViewer
+      v-if="previewVisible"
+      :url-list="previewUrls"
+      :initial-index="previewIndex"
+      :z-index="IMAGE_PREVIEW_Z_INDEX"
+      @close="previewVisible = false"
+    />
+  </Teleport>
 </template>
 
 <style scoped>

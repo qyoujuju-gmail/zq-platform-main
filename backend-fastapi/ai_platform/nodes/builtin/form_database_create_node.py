@@ -7,11 +7,7 @@ import logging
 from typing import Any, Dict, List
 
 from core.database_connection.resolver import ConnectionResolver
-from core.database_manager.ddl_builder import (
-    build_create_schema_sql,
-    build_create_table_ddl,
-    normalize_db_type,
-)
+from core.database_manager.ddl_builder import normalize_db_type
 
 from ..base import BaseNode, NodeContext, NodeResult
 from ..registry import NodeRegistry
@@ -145,6 +141,7 @@ class FormDatabaseCreateNode(BaseNode):
                 main_table = database_design.get('mainTable', {})
                 sub_tables = database_design.get('subTables', [])
                 all_tables = [main_table] + sub_tables
+                _ = all_tables
             else:
                 return NodeResult(
                     success=False,
@@ -163,119 +160,71 @@ class FormDatabaseCreateNode(BaseNode):
                 context,
             )
 
-            logger.info(
-                'FormDatabaseCreateNode - dbName=%s dbType=%s database=%s schema=%s',
-                db_name,
-                db_type,
-                database,
-                schema,
+            from online_dev.form_manager.table_create_service import FormTableCreateService
+
+            table_configs: List[Dict[str, Any]] = []
+            if design_type in ['main', 'sub']:
+                table_info = database_design.get('table', {})
+                if table_info:
+                    item = dict(table_info)
+                    item['type'] = design_type
+                    table_configs.append(item)
+            else:
+                main_copy = dict(main_table)
+                main_copy['type'] = 'main'
+                table_configs.append(main_copy)
+                for sub in database_design.get('subTables', []):
+                    sub_copy = dict(sub)
+                    sub_copy['type'] = 'sub'
+                    table_configs.append(sub_copy)
+
+            creation_result = await FormTableCreateService.create_tables_from_configs(
+                context.db_session,
+                table_configs=table_configs,
+                db_config=db_name,
+                database=database,
+                schema_name=schema,
+                if_exists=if_exists,
+                create_schema_if_not_exists=create_schema,
+                meta_db_type=meta.get('dbType', ''),
             )
 
-            created_tables: List[str] = []
-            skipped_tables: List[str] = []
-            errors: List[str] = []
-            sql_statements: List[str] = []
-            comment_statements: List[str] = []
+            if creation_result.get('errors'):
+                return NodeResult(
+                    success=False,
+                    error=f'创建表时发生错误: {"; ".join(creation_result["errors"])}',
+                    output=creation_result,
+                    output_variables={
+                        'creation_result': creation_result,
+                        'all_tables_ready': creation_result.get('all_tables_ready', False),
+                        'created_count': len(creation_result.get('created_tables', [])),
+                        'error_count': len(creation_result.get('errors', [])),
+                        'schema_name': schema,
+                        'table_name': (
+                            creation_result.get('created_tables', [None])[0]
+                            or creation_result.get('skipped_tables', [None])[0]
+                            or ''
+                        ),
+                        'db_name': db_name,
+                        'db_type': db_type,
+                    },
+                )
 
-            if create_schema and schema and db_type in ('postgresql', 'sqlserver'):
-                schema_sql = build_create_schema_sql(schema, db_type)
-                if schema_sql:
-                    sql_statements.append(schema_sql)
-
-            for table in all_tables:
-                table_name = table.get('tableName', '')
-                if not table_name:
-                    errors.append('表配置缺少 tableName')
-                    continue
-
-                try:
-                    ddl_result = build_create_table_ddl(
-                        table,
-                        db_type=db_type,
-                        if_exists=if_exists,
-                        effective_schema=schema,
-                    )
-                    if ddl_result.skipped:
-                        skipped_tables.append(table_name)
-                        continue
-                    if ddl_result.create_sql:
-                        sql_statements.append(ddl_result.create_sql)
-                        created_tables.append(table_name)
-                        comment_statements.extend(ddl_result.comment_sqls)
-                except Exception as exc:
-                    error_msg = f'生成表 {table_name} 的SQL失败: {str(exc)}'
-                    errors.append(error_msg)
-                    logger.error(error_msg)
-
-            if sql_statements:
-                try:
-                    from core.database_manager.service import AsyncDatabaseManagerService
-
-                    full_sql = '\n\n'.join(sql_statements)
-                    logger.info('FormDatabaseCreateNode - 执行 DDL，共 %d 段', len(sql_statements))
-
-                    db_service = await AsyncDatabaseManagerService.create(db_name)
-                    result = await db_service.execute_ddl(full_sql, database, schema)
-
-                    if not result.get('success', False):
-                        error_msg = result.get('message', '执行DDL失败')
-                        errors.append(
-                            f'[{db_name}/{db_type}] {error_msg}; SQL开头: {full_sql[:200]}...'
-                        )
-                        logger.error('DDL执行失败: %s', error_msg)
-                    elif comment_statements and if_exists != 'skip':
-                        try:
-                            comment_sql = '\n'.join(comment_statements)
-                            comment_result = await db_service.execute_ddl(
-                                comment_sql, database, schema,
-                            )
-                            if not comment_result.get('success', False):
-                                logger.warning(
-                                    '字段注释执行失败: %s',
-                                    comment_result.get('message', '未知错误'),
-                                )
-                        except Exception as comment_error:
-                            logger.warning('执行字段注释时发生异常: %s', comment_error)
-                except Exception as exc:
-                    error_msg = f'执行DDL时发生异常: {str(exc)}'
-                    errors.append(error_msg)
-                    logger.exception(error_msg)
-
-            all_tables_ready = len(errors) == 0 and (len(created_tables) > 0 or len(skipped_tables) > 0)
-
-            creation_result = {
-                'success': all_tables_ready,
-                'created_tables': created_tables,
-                'skipped_tables': skipped_tables,
-                'errors': errors,
-                'sql_statements': sql_statements,
-                'total_tables': len(all_tables),
-                'db_name': db_name,
-                'db_type': db_type,
-            }
-
-            first_table_name = created_tables[0] if created_tables else (
-                skipped_tables[0] if skipped_tables else ''
+            first_table_name = (
+                creation_result.get('created_tables', [None])[0]
+                or creation_result.get('skipped_tables', [None])[0]
+                or ''
             )
-
             output_vars = {
                 'creation_result': creation_result,
-                'all_tables_ready': all_tables_ready,
-                'created_count': len(created_tables),
-                'error_count': len(errors),
+                'all_tables_ready': creation_result.get('all_tables_ready', False),
+                'created_count': len(creation_result.get('created_tables', [])),
+                'error_count': len(creation_result.get('errors', [])),
                 'schema_name': schema,
                 'table_name': first_table_name,
                 'db_name': db_name,
                 'db_type': db_type,
             }
-
-            if errors:
-                return NodeResult(
-                    success=False,
-                    error=f'创建表时发生错误: {"; ".join(errors)}',
-                    output=creation_result,
-                    output_variables=output_vars,
-                )
 
             return NodeResult(
                 success=True,

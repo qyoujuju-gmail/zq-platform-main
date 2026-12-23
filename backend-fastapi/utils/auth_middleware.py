@@ -25,6 +25,7 @@ DEFAULT_WHITE_LIST = [
     "/api/core/refresh_token",
     "/api/core/auth/captcha",
     "/api/core/auth/login/captcha-required",
+    "/api/core/auth/login/public-key",
     "/api/core/auth/sms/send",
     "/api/core/auth/sms/login",
     # 文档相关
@@ -55,10 +56,15 @@ DEFAULT_WHITE_LIST_PATTERNS = [
     r"^/redoc.*",
     r"^/api/core/applications/code/.*",  # 根据编码获取应用（子应用初始化需要）
     r"^/api/core/file_manager/stream/.*",
+    r"^/api/core/file_manager/onlyoffice/download/.*",  # OnlyOffice DS 下载（专用 token）
+    r"^/api/core/file_manager/onlyoffice/callback$",    # OnlyOffice 保存回调
     r"^/api/core/file_manager/signature/info/.*",     # 签名令牌信息（移动端无需登录）
     r"^/api/core/file_manager/signature/upload/.*",   # 上传签名图片（移动端无需登录，需验证令牌）
     r"^/api/core/file_manager/signature/complete/.*", # 完成签名（移动端无需登录）
     r"^/api/core/contract/mobile/.*",                 # 合同移动端签署（无需登录）
+    r"^/api/online_dev/form-public/.*",               # 表单公开分享填写（无需登录）
+    r"^/api/core/file-public/.*",                     # 文件分享链接（无需登录）
+    r"^/api/core/fonts/?$",                           # 系统字体列表（PDF 导出，分享页可用）
     r"^/api/core/dingtalk-sync/callback$",             # 钉钉事件回调（钉钉服务器推送，无需登录）
     r"^/api/core/wecom-sync/callback$",                # 企业微信事件回调（企业微信服务器推送，无需登录）
     r"^/api/core/feishu-sync/callback$",               # 飞书事件回调（飞书服务器推送，无需登录）
@@ -71,7 +77,6 @@ DEFAULT_WHITE_LIST_PATTERNS = [
 QUERY_TOKEN_ALLOWED_PATTERNS = [
     r"^/api/core/file_manager/proxy/.*",       # 文件代理访问
     r"^/api/core/file_manager/file/download.*", # 文件下载
-    r"^/api/smart-table/export-tasks/.*/download/\d+$",  # 异步导出文件下载
 ]
 
 # 鉴权白名单（不需要权限检查，但需要认证）
@@ -79,12 +84,15 @@ DEFAULT_PERMISSION_WHITE_LIST = [
     "/api/core/userinfo",           # 获取当前用户信息
     "/api/core/logout",             # 登出
     "/api/core/user/change-password",    # 修改密码
+    "/api/core/auth/password-policy",    # 密码复杂度策略（登录用户改密提示）
+    "/api/ai/mcp",                  # MCP 协议入口：登录即可，细粒度鉴权在工具内
 ]
 
 # 鉴权白名单正则模式
 DEFAULT_PERMISSION_WHITE_LIST_PATTERNS = [
     r"^/api/core/dict/type/.*/data$",  # 字典数据查询（所有登录用户都可以访问）
-    r"^/api/smart-table/export-tasks/.*/download/\d+$",  # 异步导出文件下载（所有登录用户都可以访问）
+    r"^/api/core/fonts/?$",            # 系统字体列表（登录用户无需额外权限；认证白名单优先）
+    r"^/api/ai/mcp(/.*)?$",            # MCP Streamable HTTP 可能带剩余路径
 ]
 
 

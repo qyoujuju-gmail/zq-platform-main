@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqCollapsePanel, ZqTabs } from '@zq/ui';
 import type {
   DataSourceParamConfig,
   DataSourceType,
@@ -13,6 +14,7 @@ import type {
 } from '#/api/core/data-source';
 import type { Dict } from '#/api/core/dict';
 import type { PublishedFormSimple } from '#/api/online-dev/form-manager';
+import type { FormViewItem } from '#/views/online-dev/form-manager/views/types';
 import type { DocumentTemplateListItem } from '#/api/online-dev/document-generator';
 
 import {
@@ -22,21 +24,38 @@ import {
   hasReverseAutoFillEnabled,
 } from '#/utils/reverse-auto-fill';
 
+import type { ScriptDependencySelectorSection } from '../utils/collectFormScriptFields';
 import {
+  buildScriptDependencySelectorSections,
+  collectAllFormFieldsForCustomBlock,
   collectScriptDialogFormFields,
   collectSimpleFormScriptFields,
+  findParentSubTableItemForTarget,
+  findParentSubTableChildrenForTarget,
+  getScriptDepsForSection,
+  mergeScriptDepsForSection,
+  pruneScriptDeps,
 } from '../utils/collectFormScriptFields';
-
+import { buildAIFormTableConfigsFromDataSource } from '../utils/buildAIFormTableConfigs';
+import { createNestedChildTableConfig } from '../utils/nestedChildTables';
 import { isRiskyAutoFillColumn } from '../utils/subTableHelpers';
+import {
+  applyFieldMappingOptions,
+  buildDesignTimeDataSourceParams,
+  extractListRows,
+  inferFieldOptionsFromRows,
+  mergeTableSelectorFieldOptions,
+  resolveTableSelectorLabelField,
+  resolveTableSelectorValueField,
+  type TableSelectorFieldOption,
+} from '../utils/table-selector-field-probe';
 
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 import { CircleHelp } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
-  ArrowDown,
-  ArrowRight,
   Close,
   Delete,
   Edit,
@@ -83,21 +102,51 @@ import {
   getWorkflowListApi,
   type WorkflowListItem,
 } from '#/api/ai-platform/ai-platform';
-import { getPublishedFormsSimpleApi } from '#/api/online-dev/form-manager';
+import { getFormByCodeApi, getPublishedFormsSimpleApi } from '#/api/online-dev/form-manager';
+import {
+  formatFormSelectorListViewOptionLabel,
+  getListViews,
+  normalizeViewsConfig,
+  resolveDefaultFormSelectorViewId,
+} from '#/views/online-dev/form-manager/views/views-config';
 import { uploadFile } from '#/api/core/file';
 import { getTemplatesByFormCodeApi } from '#/api/online-dev/document-generator';
+import {
+  getPrintTemplateListApi,
+  type PrintTemplateListItem,
+} from '#/api/online-dev/print-manager';
+import PrintParamPresetForm from '#/components/print-runtime/PrintParamPresetForm.vue';
+import { usePrintButtonParamSchema } from '#/composables/usePrintButtonParamSchema';
+import {
+  syncPrintPresetMappings,
+} from '#/utils/print-param-schema';
 import { requestClient } from '#/api/request';
 import { useAppContextStore } from '#/store/app-context';
-import SchemaConfigDialog from '#/views/ai-platform/workflow/editor/components/SchemaConfigDialog.vue';
+import { SchemaConfigDialog } from '#/components/schema-config-dialog';
 
 import { CodeEditor } from '../../zq-form/code-editor';
+import { supportedLanguages } from '../../zq-form/code-editor/languages';
+import { JsonVisualEditor } from '../../zq-form/json-visual-editor';
 import { DeptSelector } from '../../zq-form/dept-selector';
 import { FormSelector } from '../../zq-form/form-selector';
 import { FILE_ACCEPT_PRESET_OPTIONS } from '../../zq-form/shared/fileAcceptPresets';
 import { normalizeAcceptList } from '../../zq-form/shared/normalizeAcceptList';
 import { TableSelector } from '../../zq-form/table-selector';
-import ZqTabs from '../../zq-tabs/index.vue';
+import { ZqIconPicker } from '#/components/zq-form/zq-icon-picker';
+
+
 import { useFormDesignStore } from '../store/formDesignStore';
+import {
+  useFormDesignActiveId,
+  useFormDesignConf,
+} from '../composables/formDesignContext';
+import CodeCompositionDialog from './CodeCompositionDialog.vue';
+import CodeReservedNumberDialog from './CodeReservedNumberDialog.vue';
+import { collectFormFieldsFromItems } from '../utils/codeCompositionHelpers';
+import {
+  DEFAULT_V2_SEGMENTS,
+  migrateLegacyToSegments,
+} from '#/components/zq-form/code-generator/types';
 import { createDefaultDropdownMenuItem } from '../composables/buttonActionDefaults';
 import {
   collectDeptSelectorFields,
@@ -105,11 +154,46 @@ import {
   type SelectionScopeType,
 } from '../utils/selectionScope';
 import ButtonScriptEditorDialog from './ButtonScriptEditorDialog.vue';
+import CustomBlockUnifiedScriptEditorDialog from './CustomBlockUnifiedScriptEditorDialog.vue';
+import CustomBlockFieldHelp from './CustomBlockFieldHelp.vue';
+import CustomBlockHelpDialog from './CustomBlockHelpDialog.vue';
 import CodeDisplaySettings from './CodeDisplaySettings.vue';
 import ConditionBuilder from './ConditionBuilder.vue';
+import FormDataSourceFilterEditor from './FormDataSourceFilterEditor.vue';
 import FormLifecycleHooksPanel from './FormLifecycleHooksPanel.vue';
 import OptionsEditor from './OptionsEditor.vue';
 import ScriptEditorDialog from './ScriptEditorDialog.vue';
+import {
+  ensureZqTabItem,
+  ensureZqTabsProps,
+} from '../utils/zqTabsHelpers';
+import { ensureZqCollapseProps } from '../utils/zqCollapseHelpers';
+import { ensureTransferItem } from '../utils/transferHelpers';
+import {
+  DEFAULT_LABEL_SEPARATOR,
+  formatFormDataRecordLabel,
+  getFormDataLabelFields,
+  getFormDataLabelSeparator,
+  getSelectorLabelFields,
+  getSelectorLabelSeparator,
+  hasFormDataLabelFields,
+  setFormDataLabelFields,
+  setSelectorLabelFields,
+} from '../utils/displayLabelFields';
+import {
+  getCustomBlockDefinition,
+  listCustomBlockOptions,
+} from '../custom-blocks/registry';
+import {
+  CUSTOM_BLOCK_REGISTERED_MODE_UI_ENABLED,
+  getDefaultCustomBlockRenderMode,
+} from '../custom-blocks/featureFlags';
+import {
+  composeCustomBlockScriptDocument,
+  type CustomBlockScriptParts,
+} from '../utils/customBlockScriptDocument';
+import { extractScriptModelDeps } from '../utils/renderBlockTemplate';
+import type { CustomBlockPropField } from '../custom-blocks/types';
 
 // 数据来源类型选项
 const DATA_SOURCE_OPTIONS: { label: string; value: DataSourceType }[] = [
@@ -129,8 +213,14 @@ const loadingDataSource = ref(false);
 
 // 已发布表单列表
 const publishedFormList = ref<PublishedFormSimple[]>([]);
+const formSelectorTargetListViews = ref<FormViewItem[]>([]);
+const loadingFormSelectorViews = ref(false);
 const loadingPublishedForms = ref(false);
 const appContextStore = useAppContextStore();
+const store = useFormDesignStore();
+const formConf = useFormDesignConf();
+const activeId = useFormDesignActiveId();
+const { dataSource } = storeToRefs(store);
 
 function isExternalPublishedForm(form: PublishedFormSimple): boolean {
   return (form.application_id ?? null) !== (appContextStore.currentApp?.id ?? null);
@@ -235,8 +325,7 @@ const PARAM_VALUE_SOURCE_OPTIONS = [
 
 // 获取当前表单所有字段（用于参数来源选择、生命周期钩子等）
 const allFormFields = computed(() => {
-  const store = useFormDesignStore();
-  const items = store.formConf?.items;
+  const items = formConf.value?.items;
   if (!items?.length) return [];
   return collectSimpleFormScriptFields(items);
 });
@@ -378,7 +467,7 @@ async function loadDefaultValueDataSourceOptions(config: any) {
 }
 
 async function loadDefaultValueFormDataOptions(config: any) {
-  if (!config.formCode || !config.formLabelField || !config.formValueField)
+  if (!config.formCode || !hasFormDataLabelFields(config) || !config.formValueField)
     return;
   try {
     loadingDefaultValueOptions.value = true;
@@ -395,7 +484,6 @@ async function loadDefaultValueFormDataOptions(config: any) {
     if (isTreeComponent() && config.formParentField) {
       const parentField = config.formParentField;
       const valueField = config.formValueField;
-      const labelField = config.formLabelField;
 
       function buildTree(flatItems: any[], parentId: any = null): any[] {
         return flatItems
@@ -409,7 +497,7 @@ async function loadDefaultValueFormDataOptions(config: any) {
           .map((item: any) => {
             const children = buildTree(flatItems, item[valueField]);
             const node: any = {
-              label: item[labelField] ?? '',
+              label: formatFormDataRecordLabel(item, config, ''),
               value: item[valueField] ?? '',
             };
             if (children.length > 0) {
@@ -429,7 +517,7 @@ async function loadDefaultValueFormDataOptions(config: any) {
       defaultValueTreeOptions.value = treeData;
       defaultValueDynamicOptions.value = items
         .map((item: any) => ({
-          label: item[config.formLabelField] ?? '',
+          label: formatFormDataRecordLabel(item, config, ''),
           value: item[config.formValueField] ?? '',
         }))
         .filter(
@@ -439,7 +527,7 @@ async function loadDefaultValueFormDataOptions(config: any) {
     } else {
       const flat = items
         .map((item: any) => ({
-          label: item[config.formLabelField] ?? '',
+          label: formatFormDataRecordLabel(item, config, ''),
           value: item[config.formValueField] ?? '',
         }))
         .filter(
@@ -463,7 +551,7 @@ async function dvCascaderLazyLoadFn(
   resolve: (data: any[]) => void,
 ) {
   const ds = activeItem.value?.dataSource;
-  if (!ds?.formCode || !ds.formLabelField || !ds.formValueField) {
+  if (!ds?.formCode || !hasFormDataLabelFields(ds) || !ds.formValueField) {
     resolve([]);
     return;
   }
@@ -480,7 +568,7 @@ async function dvCascaderLazyLoadFn(
     );
     const nodeList = (items || [])
       .map((item: any) => ({
-        label: item[ds.formLabelField!] ?? '',
+        label: formatFormDataRecordLabel(item, ds, ''),
         value: item[ds.formValueField!] ?? '',
         leaf: !item.has_children,
       }))
@@ -500,7 +588,7 @@ async function dvTreeSelectLoadFn(
   resolve: (data: any[]) => void,
 ) {
   const ds = activeItem.value?.dataSource;
-  if (!ds?.formCode || !ds.formLabelField || !ds.formValueField) {
+  if (!ds?.formCode || !hasFormDataLabelFields(ds) || !ds.formValueField) {
     resolve([]);
     return;
   }
@@ -517,7 +605,7 @@ async function dvTreeSelectLoadFn(
     );
     const nodeList = (items || [])
       .map((item: any) => ({
-        label: item[ds.formLabelField!] ?? '',
+        label: formatFormDataRecordLabel(item, ds, ''),
         value: item[ds.formValueField!] ?? '',
         isLeaf: !item.has_children,
       }))
@@ -587,35 +675,213 @@ const selectedFormFields = computed(() => {
   return form?.fields || [];
 });
 
+/** 表单数据源：显示字段多选 */
+const formDataLabelFieldsModel = computed({
+  get: () => {
+    const ds = activeItem.value?.dataSource;
+    if (!ds) return [];
+    // 优先返回已落盘数组引用，避免每次 get 新建数组导致 ElSelect 抖动
+    if (Array.isArray(ds.formLabelFields) && ds.formLabelFields.length > 0) {
+      return ds.formLabelFields;
+    }
+    return getFormDataLabelFields(ds);
+  },
+  set: (fields: string[]) => {
+    if (!activeItem.value?.dataSource) return;
+    setFormDataLabelFields(activeItem.value.dataSource, fields);
+  },
+});
+
+const formDataLabelSeparatorModel = computed({
+  get: () => getFormDataLabelSeparator(activeItem.value?.dataSource),
+  set: (val: string) => {
+    if (!activeItem.value?.dataSource) return;
+    activeItem.value.dataSource.formLabelSeparator =
+      val === undefined || val === null ? DEFAULT_LABEL_SEPARATOR : val;
+  },
+});
+
+/** 表单选择器：显示字段多选 */
+const formSelectorLabelFieldsModel = computed({
+  get: () => {
+    const cfg = activeItem.value?.formSelectorConfig;
+    if (!cfg) return [];
+    if (Array.isArray(cfg.labelFields) && cfg.labelFields.length > 0) {
+      return cfg.labelFields;
+    }
+    return getSelectorLabelFields(cfg);
+  },
+  set: (fields: string[]) => {
+    if (!activeItem.value?.formSelectorConfig) return;
+    setSelectorLabelFields(activeItem.value.formSelectorConfig, fields);
+  },
+});
+
+const formSelectorLabelSeparatorModel = computed({
+  get: () => getSelectorLabelSeparator(activeItem.value?.formSelectorConfig),
+  set: (val: string) => {
+    if (!activeItem.value?.formSelectorConfig) return;
+    activeItem.value.formSelectorConfig.labelSeparator =
+      val === undefined || val === null ? DEFAULT_LABEL_SEPARATOR : val;
+  },
+});
+
+// 表格选择器：探测到的数据源 / API 字段
+const tableSelectorProbedFields = ref<TableSelectorFieldOption[]>([]);
+const loadingTableSelectorFields = ref(false);
+let tableSelectorProbeSeq = 0;
+
+const needsProbeTableSelectorFields = computed(() => {
+  if (activeItem.value?.type !== 'table-selector') return false;
+  const type = activeItem.value?.dataSource?.type;
+  return type === 'dataSource' || type === 'api';
+});
+
+const canConfigureTableSelectorColumns = computed(() => {
+  if (activeItem.value?.type !== 'table-selector') return false;
+  const dataSource = activeItem.value?.dataSource;
+  if (!dataSource) return false;
+  if (dataSource.type === 'formData') {
+    return !!dataSource.formCode && selectedFormFields.value.length > 0;
+  }
+  if (dataSource.type === 'dict') return !!dataSource.dictCode;
+  if (dataSource.type === 'dataSource') return !!dataSource.dataSourceCode;
+  if (dataSource.type === 'api') return !!dataSource.apiUrl;
+  if (dataSource.type === 'static') return true;
+  return false;
+});
+
+async function probeTableSelectorFields() {
+  const probeSeq = ++tableSelectorProbeSeq;
+
+  if (activeItem.value?.type !== 'table-selector') {
+    tableSelectorProbedFields.value = [];
+    return;
+  }
+
+  const dataSource = activeItem.value.dataSource;
+  if (!dataSource) {
+    tableSelectorProbedFields.value = [];
+    return;
+  }
+
+  loadingTableSelectorFields.value = true;
+  try {
+    let probed: TableSelectorFieldOption[] = [];
+    if (dataSource.type === 'dataSource' && dataSource.dataSourceCode) {
+      const params = buildDesignTimeDataSourceParams(
+        dataSource.dataSourceParams,
+      );
+      const response = await executeDataSourceGetApi(
+        dataSource.dataSourceCode,
+        params,
+      );
+      const rows = extractListRows(response);
+      const fieldMapping =
+        currentDataSourceDetail.value?.code === dataSource.dataSourceCode
+          ? currentDataSourceDetail.value.field_mapping
+          : undefined;
+      probed = applyFieldMappingOptions(
+        inferFieldOptionsFromRows(rows, fieldMapping),
+        fieldMapping,
+      );
+    } else if (dataSource.type === 'api' && dataSource.apiUrl) {
+      const response =
+        dataSource.apiMethod === 'POST'
+          ? await requestClient.post(
+              dataSource.apiUrl,
+              dataSource.apiParams || {},
+            )
+          : await requestClient.get(dataSource.apiUrl, {
+              params: dataSource.apiParams || {},
+            });
+      probed = inferFieldOptionsFromRows(extractListRows(response));
+    } else if (
+      dataSource.type === 'static' &&
+      (activeItem.value.options?.length ?? 0) > 0
+    ) {
+      probed = inferFieldOptionsFromRows(
+        activeItem.value.options as Record<string, any>[],
+      );
+    }
+
+    if (probeSeq !== tableSelectorProbeSeq) return;
+    tableSelectorProbedFields.value = probed;
+  } catch (error) {
+    if (probeSeq !== tableSelectorProbeSeq) return;
+    console.error('Probe table selector fields failed:', error);
+    tableSelectorProbedFields.value = [];
+    ElMessage.warning($t('form-design.attribute.probeTableSelectorFieldsFailed'));
+  } finally {
+    if (probeSeq === tableSelectorProbeSeq) {
+      loadingTableSelectorFields.value = false;
+    }
+  }
+}
+
 // 表格选择器可用字段列表（根据数据源类型）
 const tableSelectorAvailableFields = computed(() => {
   if (activeItem.value?.type !== 'table-selector') return [];
   const dataSource = activeItem.value?.dataSource;
   if (!dataSource) return [];
 
+  const configuredColumns = (activeItem.value.tableSelectorConfig?.columns || [])
+    .filter((col) => col.field)
+    .map((col) => ({ field: col.field, label: col.label || col.field }));
+
   // 表单数据模式：使用 selectedFormFields
   if (dataSource.type === 'formData' && dataSource.formCode) {
-    return selectedFormFields.value;
+    return mergeTableSelectorFieldOptions(
+      selectedFormFields.value.map((f: any) => ({
+        field: f.field,
+        label: f.label || f.field,
+      })),
+      configuredColumns,
+    );
   }
 
   // 字典模式：固定字段
   if (dataSource.type === 'dict') {
-    return [
-      { field: 'label', label: '标签' },
-      { field: 'value', label: '值' },
-      { field: 'sort', label: '排序' },
-    ];
+    return mergeTableSelectorFieldOptions(
+      [
+        { field: 'label', label: '标签' },
+        { field: 'value', label: '值' },
+        { field: 'sort', label: '排序' },
+      ],
+      configuredColumns,
+    );
   }
 
-  // 数据源模式：使用配置的字段映射
-  if (dataSource.type === 'dataSource') {
-    return [
-      { field: dataSource.labelField || 'label', label: '标签' },
-      { field: dataSource.valueField || 'value', label: '值' },
-    ];
+  // 数据源 / API 模式：优先使用探测字段，并合并已配置列
+  if (dataSource.type === 'dataSource' || dataSource.type === 'api') {
+    const fallback: TableSelectorFieldOption[] = [];
+    if (dataSource.labelField) {
+      fallback.push({
+        field: dataSource.labelField,
+        label: $t('form-design.attribute.labelField'),
+      });
+    }
+    if (dataSource.valueField) {
+      fallback.push({
+        field: dataSource.valueField,
+        label: $t('form-design.attribute.formValueField'),
+      });
+    }
+    return mergeTableSelectorFieldOptions(
+      tableSelectorProbedFields.value,
+      fallback,
+      configuredColumns,
+    );
   }
 
-  return [];
+  if (dataSource.type === 'static') {
+    return mergeTableSelectorFieldOptions(
+      tableSelectorProbedFields.value,
+      configuredColumns,
+    );
+  }
+
+  return configuredColumns;
 });
 
 // 表单选择器可用字段列表
@@ -631,12 +897,13 @@ const formSelectorAvailableFields = computed(() => {
 // 列配置字段变更时自动填充标题
 function handleColumnFieldChange(col: any, field: string) {
   col.field = field;
-  // 自动填充标题
   const fieldInfo = tableSelectorAvailableFields.value.find(
-    (f: any) => f.field === field,
+    (f) => f.field === field,
   );
   if (fieldInfo && !col.label) {
     col.label = fieldInfo.label;
+  } else if (field && !col.label) {
+    col.label = field;
   }
 }
 
@@ -1006,6 +1273,49 @@ function removeAiOcrFieldMapping(index: number) {
   activeItem.value.aiOcrConfig.fieldMapping.splice(index, 1);
 }
 
+function ensureAiOcrConfig() {
+  if (!activeItem.value || activeItem.value.type !== 'ai-image-ocr') return;
+  if (!activeItem.value.aiOcrConfig) {
+    activeItem.value.aiOcrConfig = {
+      enabled: true,
+      templateType: 'custom',
+      acceptFileTypes: ['image'],
+      outputSchema: [],
+      fieldMapping: [],
+      confirmMode: 'auto',
+    };
+    return;
+  }
+  const cfg = activeItem.value.aiOcrConfig;
+  if (cfg.enabled === undefined) cfg.enabled = true;
+  if (!cfg.templateType) cfg.templateType = 'custom';
+  if (!cfg.acceptFileTypes?.length) cfg.acceptFileTypes = ['image'];
+  if (!cfg.outputSchema) cfg.outputSchema = [];
+  if (!cfg.fieldMapping) cfg.fieldMapping = [];
+  if (!cfg.confirmMode) cfg.confirmMode = 'auto';
+  syncAiOcrOutputSchemaFromFieldMapping();
+}
+
+function syncAiOcrOutputSchemaFromFieldMapping() {
+  const cfg = activeItem.value?.aiOcrConfig;
+  if (!cfg?.fieldMapping?.length || cfg.outputSchema?.length) return;
+
+  const seen = new Set<string>();
+  cfg.outputSchema = cfg.fieldMapping
+    .map((mapping) => mapping.source?.trim())
+    .filter((source): source is string => {
+      if (!source || seen.has(source)) return false;
+      seen.add(source);
+      return true;
+    })
+    .map((source) => ({
+      name: source,
+      type: 'string',
+      description: source,
+      required: false,
+    }));
+}
+
 // 表格选择器列配置操作
 function addTableSelectorColumn() {
   if (!activeItem.value?.tableSelectorConfig) return;
@@ -1048,7 +1358,6 @@ function moveCardField(index: number, dir: -1 | 1) {
   list[index] = list[target];
   list[target] = tmp;
 }
-
 // 栅格卡片"添加字段"的临时选择
 const cardFieldToAdd = ref('');
 function onAddCardField() {
@@ -1056,14 +1365,56 @@ function onAddCardField() {
   cardFieldToAdd.value = '';
 }
 
-// 表单选择器表单变更时加载字段
-async function handleFormSelectorFormChange(_formCode: string) {
-  // formCode 变更后，formSelectorAvailableFields 会自动重新计算
+// 表单选择器表单变更时加载 list 视图列表
+async function loadFormSelectorListViews(formCode: string) {
+  if (!formCode) {
+    formSelectorTargetListViews.value = [];
+    return;
+  }
+
+  loadingFormSelectorViews.value = true;
+  try {
+    const meta = await getFormByCodeApi(formCode);
+    const normalized = normalizeViewsConfig(meta.views_config, meta.list_config);
+    formSelectorTargetListViews.value = getListViews(normalized);
+
+    const config = activeItem.value?.formSelectorConfig;
+    if (!config) return;
+
+    const currentViewId = config.viewId;
+    const isValid =
+      !!currentViewId &&
+      formSelectorTargetListViews.value.some((view) => view.id === currentViewId);
+    if (!isValid) {
+      config.viewId = resolveDefaultFormSelectorViewId(
+        normalized,
+        meta.list_config,
+      );
+    }
+  } catch (error) {
+    console.error($t('common.loadError'), error);
+    formSelectorTargetListViews.value = [];
+  } finally {
+    loadingFormSelectorViews.value = false;
+  }
+}
+
+function getFormSelectorListViewLabel(view: FormViewItem): string {
+  return formatFormSelectorListViewOptionLabel(view, $t);
+}
+
+async function handleFormSelectorFormChange(formCode: string) {
+  if (activeItem.value?.formSelectorConfig) {
+    activeItem.value.formSelectorConfig.viewId = undefined;
+  }
+  await loadFormSelectorListViews(formCode);
 }
 
 const props = defineProps<{
   /** 当前表单编码，用于按钮「生成单据」绑定模板 */
   formCode?: string;
+  /** 当前表单名称 */
+  formName?: string;
   /** 表单物理库连接 code */
   formDbConfig?: string;
 }>();
@@ -1103,6 +1454,47 @@ watch(
   { immediate: true },
 );
 
+const printTemplates = ref<PrintTemplateListItem[]>([]);
+const printTemplatesLoading = ref(false);
+const {
+  schema: buttonPrintParamSchema,
+  loading: buttonPrintParamSchemaLoading,
+  loadFailed: buttonPrintParamSchemaLoadFailed,
+  load: loadButtonPrintParamSchema,
+} = usePrintButtonParamSchema();
+
+const buttonPrintParamsModel = computed({
+  get: () =>
+    (buttonActionProps.value?.actionPrintParams || {}) as Record<
+      string,
+      unknown
+    >,
+  set: (val: Record<string, unknown>) => {
+    const target = buttonActionProps.value;
+    if (!target) return;
+    target.actionPrintParams = val;
+  },
+});
+
+async function loadPrintTemplates() {
+  if (printTemplates.value.length > 0) return;
+  printTemplatesLoading.value = true;
+  try {
+    const appContextStore = useAppContextStore();
+    const res = await getPrintTemplateListApi({
+      page: 1,
+      pageSize: 200,
+      status: 'published',
+      applicationId: appContextStore.currentApp?.id,
+    });
+    printTemplates.value = res?.items || [];
+  } catch {
+    printTemplates.value = [];
+  } finally {
+    printTemplatesLoading.value = false;
+  }
+}
+
 function ensureButtonGenerateDocumentProps() {
   const target = buttonActionProps.value;
   if (!target) return;
@@ -1111,6 +1503,21 @@ function ensureButtonGenerateDocumentProps() {
   }
   if (target.actionAutoRefresh === undefined) {
     target.actionAutoRefresh = true;
+  }
+}
+
+function ensureButtonPrintTemplateProps() {
+  const target = buttonActionProps.value;
+  if (!target) return;
+  if (!Array.isArray(target.actionPrintTemplateIds)) {
+    target.actionPrintTemplateIds = [];
+  }
+  if (
+    !target.actionPrintParams ||
+    typeof target.actionPrintParams !== 'object' ||
+    Array.isArray(target.actionPrintParams)
+  ) {
+    target.actionPrintParams = {};
   }
 }
 
@@ -1128,6 +1535,9 @@ function ensureButtonWorkflowProps() {
 function onButtonActionTypeChange(actionType: string) {
   if (actionType === 'generateDocument') {
     ensureButtonGenerateDocumentProps();
+  } else if (actionType === 'printTemplate') {
+    ensureButtonPrintTemplateProps();
+    void loadPrintTemplates();
   } else if (actionType === 'workflow') {
     ensureButtonWorkflowProps();
   }
@@ -1244,77 +1654,77 @@ const tabItems = [
   { key: 'props', label: $t('form-design.attribute.componentProps') },
   { key: 'form', label: $t('form-design.attribute.formProps') },
 ];
-const store = useFormDesignStore();
-const { formConf, activeId, dataSource } = storeToRefs(store);
 
-// 查找包含当前组件的子表单（返回 children 数组）
-const findParentSubTable = (items: any[], targetId: string): any[] | null => {
-  for (const item of items) {
-    if (item.type === 'sub-table' && item.children) {
-      for (const child of item.children) {
-        if (child.id === targetId) {
-          return item.children;
-        }
-      }
-    }
-    if (item.columns) {
-      for (const col of item.columns) {
-        const result = findParentSubTable(col.children || [], targetId);
-        if (result) return result;
-      }
-    }
-    if (item.items) {
-      for (const subItem of item.items) {
-        const result = findParentSubTable(subItem.children || [], targetId);
-        if (result) return result;
-      }
-    }
-    if (item.children && item.type !== 'sub-table') {
-      const result = findParentSubTable(item.children, targetId);
-      if (result) return result;
-    }
-  }
-  return null;
-};
+const codeCompositionVisible = ref(false);
+const codeReservedVisible = ref(false);
 
-// 查找包含当前组件的子表单（返回子表单对象本身）
-const findParentSubTableItem = (items: any[], targetId: string): any | null => {
-  for (const item of items) {
-    if (item.type === 'sub-table' && item.children) {
-      for (const child of item.children) {
-        if (child.id === targetId) {
-          return item;
-        }
-      }
+const isCodeGeneratorV2 = computed(() => activeItem.value?.props?.ruleVersion === 2);
+
+const codeGeneratorAvailableFields = computed(() => {
+  if (!activeItem.value) return [];
+  return collectFormFieldsFromItems(
+    formConf.value?.items || [],
+    activeItem.value.field,
+  );
+});
+
+function ensureCodeGeneratorV2Props() {
+  if (!activeItem.value?.props) return;
+  if (activeItem.value.props.ruleVersion === 2) return;
+  activeItem.value.props.ruleVersion = 2;
+  activeItem.value.props.segments = migrateLegacyToSegments(activeItem.value.props);
+  activeItem.value.props.generateTrigger =
+    activeItem.value.props.generateTrigger || 'deps_ready';
+  activeItem.value.props.reservedEnabled =
+    activeItem.value.props.reservedEnabled !== false;
+}
+
+function switchCodeGeneratorMode(v2: boolean) {
+  if (!activeItem.value?.props) return;
+  if (v2) {
+    ensureCodeGeneratorV2Props();
+    if (!activeItem.value.props.segments?.length) {
+      activeItem.value.props.segments = JSON.parse(
+        JSON.stringify(DEFAULT_V2_SEGMENTS),
+      );
     }
-    if (item.columns) {
-      for (const col of item.columns) {
-        const result = findParentSubTableItem(col.children || [], targetId);
-        if (result) return result;
-      }
-    }
-    if (item.items) {
-      for (const subItem of item.items) {
-        const result = findParentSubTableItem(subItem.children || [], targetId);
-        if (result) return result;
-      }
-    }
-    if (item.children && item.type !== 'sub-table') {
-      const result = findParentSubTableItem(item.children, targetId);
-      if (result) return result;
-    }
+  } else {
+    activeItem.value.props.ruleVersion = 1;
   }
-  return null;
-};
+}
+
+function openCodeComposition() {
+  ensureCodeGeneratorV2Props();
+  if (!activeItem.value?.props.segments?.length) {
+    activeItem.value.props.segments = JSON.parse(
+      JSON.stringify(DEFAULT_V2_SEGMENTS),
+    );
+  }
+  codeCompositionVisible.value = true;
+}
+
+function handleCodeCompositionConfirm(segments: any[], separator: string) {
+  if (!activeItem.value?.props) return;
+  activeItem.value.props.segments = segments;
+  activeItem.value.props.separator = separator;
+  activeItem.value.props.ruleVersion = 2;
+}
+
+// 查找包含当前组件的子表单（返回 children 数组，支持布局容器内嵌套）
+const findParentSubTable = findParentSubTableChildrenForTarget;
+
+// 查找包含当前组件的子表单（返回子表单对象本身，支持布局容器内嵌套）
+const findParentSubTableItem = findParentSubTableItemForTarget;
+
+// 当前编辑字段所在的从表（与 scriptDeps 分区逻辑保持一致）
+const scriptParentSubTable = computed(() => {
+  if (!activeId.value) return null;
+  return findParentSubTableItem(formConf.value?.items || [], activeId.value);
+});
 
 // 当前列的父子表是否开启了合计
 const parentSubTableHasSummary = computed(() => {
-  if (!isInsideSubTable.value || !activeId.value) return false;
-  const parent = findParentSubTableItem(
-    formConf.value?.items || [],
-    activeId.value,
-  );
-  return parent?.props?.summary === true;
+  return scriptParentSubTable.value?.props?.summary === true;
 });
 
 // 支持公式计算的组件类型（除 formula-input 专用组件外）
@@ -1331,76 +1741,41 @@ const supportsFormula = computed(() => {
   return FORMULA_CAPABLE_TYPES.has(activeItem.value.type);
 });
 
-// 不支持 JS 代码的组件类型（布局 + 子表）
-const NO_CUSTOM_SCRIPT_TYPES = new Set([
+/** 布局类组件：无字段绑定，不展示通用表单项属性 */
+const LAYOUT_TYPES = new Set([
+  'alert',
+  'barcode-generator',
   'button',
   'button-dropdown',
   'collapse',
+  'custom-block',
   'divider',
   'grid',
+  'html',
+  'qrcode-generator',
   'spacer',
   'steps',
-  'sub-table',
   'tabs',
+  'text',
+  'timeline',
   'title',
+  'zq-collapse',
+  'zq-tabs',
 ]);
 
-// 判断当前组件是否支持 JS 代码配置
-const supportsCustomScript = computed(() => {
-  if (!activeItem.value) return false;
-  return !NO_CUSTOM_SCRIPT_TYPES.has(activeItem.value.type);
-});
+// 不支持 JS 代码的组件类型（布局 + 子表）
+const NO_CUSTOM_SCRIPT_TYPES = new Set([...LAYOUT_TYPES, 'sub-table']);
 
-// JS 代码可用依赖字段列表（当前表单所有字段，排除自身和布局）
-const scriptAvailableFields = computed(() => {
-  if (!activeItem.value) return [];
-  const fields: Array<{ field: string; label: string }> = [];
-  const currentField = activeItem.value.field;
-
-  const collectFields = (items: any[]) => {
-    for (const item of items) {
-      if (NO_CUSTOM_SCRIPT_TYPES.has(item.type)) {
-        if (item.type === 'grid' && item.columns) {
-          for (const col of item.columns) {
-            if (col.children) collectFields(col.children);
-          }
-        } else if (item.items) {
-          for (const tab of item.items) {
-            if (tab.children) collectFields(tab.children);
-          }
-        }
-        continue;
-      }
-      if (item.field && item.field !== currentField) {
-        fields.push({ field: item.field, label: item.label || item.field });
-      }
-      if (item.children) {
-        collectFields(item.children);
-      }
-    }
-  };
-
-  collectFields(formConf.value?.items || []);
-  return fields;
-});
-
-// JS 代码编辑器弹窗中的字段列表（根据组件所在位置区分主表/子表视角）
-const scriptDialogFields = computed(() => {
-  if (!activeItem.value) return [];
-
+const customBlockScriptFields = computed(() => {
   const items = formConf.value?.items || [];
-  return collectScriptDialogFormFields(items, {
-    activeField: activeItem.value.field,
-    isInsideSubTable: isInsideSubTable.value,
-    parentSubTable:
-      isInsideSubTable.value && activeId.value
-        ? findParentSubTableItem(items, activeId.value)
-        : null,
+  return collectAllFormFieldsForCustomBlock(items, {
     mainFormGroupLabel: $t('form-design.attribute.mainForm'),
-    currentRowGroupSuffix: $t('form-design.scriptEditor.currentRow'),
-    rootGroupSuffix: $t('form-design.attribute.mainForm'),
   });
 });
+
+const customBlockTableConfigs = computed(() =>
+  buildAIFormTableConfigsFromDataSource(dataSource.value),
+);
 
 const scriptEditorDialogRef = ref<InstanceType<typeof ScriptEditorDialog>>();
 const buttonScriptEditorRef =
@@ -1511,11 +1886,12 @@ const formulaAvailableFields = computed(() => {
         }
         continue;
       }
-      if (
-        numericTypes.has(item.type) &&
-        item.field &&
-        item.field !== currentField
-      ) {
+      // 仅排除同一张表内的当前字段自身；主表与子表可能存在同名字段
+      // （如主表 qty 与子表 record_item.qty），跨表同名必须保留，
+      // 否则主表“数量”无法引用子表“数量”做 SUM 聚合。
+      const isSelfField =
+        item.field === currentField && subTableField === currentSubTableField;
+      if (numericTypes.has(item.type) && item.field && !isSelfField) {
         // 判断是否跨表引用
         const isCrossTable = subTableField
           ? currentSubTableField !== subTableField // 子表单字段，但不在当前子表单
@@ -1987,63 +2363,6 @@ function findItemByField(field: string): any {
 
 const showOptionsEditor = ref(false);
 
-const activeSections = ref([
-  'basic',
-  'text',
-  'select',
-  'option-style',
-  'date',
-  'time',
-  'number',
-  'switch',
-  'rate',
-  'color',
-  'cascader',
-  'tree',
-  'selector',
-  'cron',
-  'image',
-  'imageCompress',
-  'file',
-  'alert',
-  'timeline',
-  'subtable',
-  'table-column',
-  'grid',
-  'collapse',
-  'tabs',
-  'title',
-  'operation',
-  'default-value',
-  'advanced',
-  'validation',
-  'options',
-  'formula',
-  'linkedField',
-  'virtualField',
-  'valueLink',
-  'current-user',
-  'current-datetime',
-  'codeGenerator',
-  'money-input',
-  'formula-input',
-  'customScript',
-  // 表单属性折叠面板
-  'form-basic',
-  'form-spacing',
-  'form-size',
-  'form-style',
-]);
-
-const toggleSection = (section: string) => {
-  const index = activeSections.value.indexOf(section);
-  if (index === -1) {
-    activeSections.value.push(section);
-  } else {
-    activeSections.value.splice(index, 1);
-  }
-};
-
 const handleOptionsConfirm = (data: any[]) => {
   if (activeItem.value) {
     activeItem.value.options = data;
@@ -2062,6 +2381,7 @@ const COMPONENT_TYPES = [
   { label: $t('form-design.material.components.select'), value: 'select' },
   { label: $t('form-design.material.components.radio'), value: 'radio' },
   { label: $t('form-design.material.components.checkbox'), value: 'checkbox' },
+  { label: $t('form-design.material.components.transfer'), value: 'transfer' },
   { label: $t('form-design.material.components.date'), value: 'date' },
   { label: $t('form-design.material.components.time'), value: 'time' },
   { label: $t('form-design.material.components.switch'), value: 'switch' },
@@ -2131,6 +2451,18 @@ const COMPONENT_TYPES = [
     label: $t('form-design.material.components.scanInput'),
     value: 'scan-input',
   },
+  {
+    label: $t('form-design.material.components.codeEditor'),
+    value: 'code-editor',
+  },
+  {
+    label: $t('form-design.material.components.jsonVisualEditor'),
+    value: 'json-visual-editor',
+  },
+  {
+    label: $t('form-design.material.components.zqMark'),
+    value: 'zq-mark',
+  },
 ];
 
 // 切换组件类型
@@ -2185,6 +2517,7 @@ const handleTypeChange = (type: string) => {
         showWordLimit: true,
         showPassword: false,
         readonly: false,
+        trimSpace: 'none',
       });
       break;
     }
@@ -2214,6 +2547,57 @@ const handleTypeChange = (type: string) => {
             video: false,
           },
         },
+      });
+      break;
+    }
+    case 'code-editor': {
+      Object.assign(newProps, {
+        language: 'javascript',
+        theme: 'auto',
+        height: 240,
+        minHeight: 120,
+        tabSize: 2,
+        lineNumbers: true,
+        lineWrapping: false,
+        foldGutter: true,
+        highlightActiveLine: true,
+        bracketMatching: true,
+        autocompletion: true,
+        readonly: false,
+        disabled: false,
+      });
+      // CodeEditor 自身 CSS 已是 100% 宽，避免无效 width 属性残留
+      delete newProps.width;
+      break;
+    }
+    case 'json-visual-editor': {
+      Object.assign(newProps, {
+        height: 240,
+        minHeight: 120,
+        defaultMode: 'visual',
+        displayMode: 'dialog',
+        rootAsObject: true,
+        visualMaxHeight: '360px',
+        placeholder: '{}',
+        readonly: false,
+        disabled: false,
+      });
+      delete newProps.width;
+      break;
+    }
+    case 'zq-mark': {
+      Object.assign(newProps, {
+        minHeight: 360,
+        readonly: false,
+        disabled: false,
+        documentTitle: '',
+        showChromeBar: true,
+        showToolbar: true,
+        showExport: true,
+        showSourceToggle: true,
+        showOutline: true,
+        outlineDefaultVisible: false,
+        outlineDefaultPosition: 'right',
       });
       break;
     }
@@ -2267,11 +2651,27 @@ const handleTypeChange = (type: string) => {
       });
       break;
     }
+    case 'transfer': {
+      Object.assign(newProps, {
+        filterable: true,
+        filterPlaceholder: '',
+        titles: [
+          $t('form-design.attribute.transferTitlesLeftDefault'),
+          $t('form-design.attribute.transferTitlesRightDefault'),
+        ],
+        buttonTexts: [],
+        targetOrder: 'original',
+        panelHeight: 300,
+        propAliases: { key: 'value', label: 'label', disabled: 'disabled' },
+      });
+      activeItem.value.transferConfig = activeItem.value.transferConfig || {};
+      break;
+    }
   }
 
   // 如果切换到选择类组件，初始化 options
   if (
-    ['cascader', 'checkbox', 'radio', 'select', 'tree-select'].includes(type)
+    ['cascader', 'checkbox', 'radio', 'select', 'tree-select', 'transfer'].includes(type)
   ) {
     if (!activeItem.value.options && !activeItem.value.dataSource) {
       activeItem.value.options = [
@@ -2285,10 +2685,13 @@ const handleTypeChange = (type: string) => {
   } else
     switch (type) {
       case 'code-generator': {
-        // 编码生成：设置默认属性
         Object.assign(newProps, {
+          ruleVersion: 2,
+          segments: JSON.parse(JSON.stringify(DEFAULT_V2_SEGMENTS)),
+          separator: '',
+          generateTrigger: 'deps_ready',
+          reservedEnabled: true,
           prefix: '',
-          separator: '-',
           generateMode: 'date_seq',
           dateFormat: 'YYYYMMDD',
           seqLength: 4,
@@ -2311,8 +2714,11 @@ const handleTypeChange = (type: string) => {
         if (!activeItem.value.formSelectorConfig) {
           activeItem.value.formSelectorConfig = {
             formCode: '',
+            viewId: undefined,
             valueField: 'id',
             labelField: '',
+            labelFields: [],
+            labelSeparator: DEFAULT_LABEL_SEPARATOR,
           };
         }
         Object.assign(newProps, {
@@ -2381,6 +2787,8 @@ const handleTypeChange = (type: string) => {
             type: 'static',
             formCode: '',
             formLabelField: '',
+            formLabelFields: [],
+            formLabelSeparator: DEFAULT_LABEL_SEPARATOR,
             formValueField: '',
           };
         }
@@ -2431,7 +2839,12 @@ const handleTypeChange = (type: string) => {
 
   // 根据新类型和当前标签自动更新占位提示
   if (activeItem.value.label) {
-    newProps.placeholder = generatePlaceholder(type, activeItem.value.label);
+    if (type === 'json-visual-editor') {
+      // JSON 编辑器占位用示例 JSON，不走「请输入」文案
+      newProps.placeholder = newProps.placeholder || '{}';
+    } else {
+      newProps.placeholder = generatePlaceholder(type, activeItem.value.label);
+    }
   }
 
   // 切换类型时清理默认值（旧默认值可能与新类型不兼容）
@@ -2442,12 +2855,38 @@ const handleTypeChange = (type: string) => {
   activeItem.value.type = type;
   activeItem.value.props = newProps;
 
+  // 部分类型需要类型切换后的默认值（必须在清理之后设置）
+  if (type === 'json-visual-editor') {
+    activeItem.value.defaultValue = {};
+  }
+
   ElMessage.success(
     $t('form-design.message.switchTypeSuccess', {
       type: COMPONENT_TYPES.find((t) => t.value === type)?.label,
     }),
   );
 };
+
+/** JSON 可视化：切换「根节点固定为对象」时同步默认值形态 */
+function handleJsonRootAsObjectChange(enabled: string | number | boolean) {
+  if (!activeItem.value || activeItem.value.type !== 'json-visual-editor') {
+    return;
+  }
+  const locked = Boolean(enabled);
+  activeItem.value.props.rootAsObject = locked;
+  const dv = activeItem.value.defaultValue;
+  if (locked) {
+    if (
+      dv !== null &&
+      dv !== undefined &&
+      !(typeof dv === 'object' && !Array.isArray(dv))
+    ) {
+      activeItem.value.defaultValue = {};
+    } else if (dv === null || dv === undefined) {
+      activeItem.value.defaultValue = {};
+    }
+  }
+}
 
 // 日期显示类型切换时，自动更新显示格式和值格式
 const handleDateTypeChange = (dateType: string) => {
@@ -2524,6 +2963,328 @@ const activeItem = computed(() => {
 
   return findItem(formConf.value?.items || []);
 });
+
+// 旧配置仅有单字段时，进入属性面板即迁移为多字段数组，保证回显稳定
+// 必须放在 activeItem 声明之后：immediate watch 会立刻读 getter，否则 TDZ
+watch(
+  () =>
+    [
+      activeItem.value?.id,
+      activeItem.value?.dataSource?.type,
+      activeItem.value?.dataSource?.formLabelField,
+      activeItem.value?.formSelectorConfig?.labelField,
+    ] as const,
+  () => {
+    const item = activeItem.value;
+    if (!item) return;
+    if (item.dataSource?.type === 'formData') {
+      const ds = item.dataSource;
+      if (
+        ds.formLabelField &&
+        (!Array.isArray(ds.formLabelFields) || ds.formLabelFields.length === 0)
+      ) {
+        setFormDataLabelFields(ds, [ds.formLabelField]);
+      }
+      if (ds.formLabelSeparator === undefined || ds.formLabelSeparator === null) {
+        ds.formLabelSeparator = DEFAULT_LABEL_SEPARATOR;
+      }
+    }
+    if (item.type === 'form-selector' && item.formSelectorConfig) {
+      const cfg = item.formSelectorConfig;
+      if (
+        cfg.labelField &&
+        (!Array.isArray(cfg.labelFields) || cfg.labelFields.length === 0)
+      ) {
+        setSelectorLabelFields(cfg, [cfg.labelField]);
+      }
+      if (cfg.labelSeparator === undefined || cfg.labelSeparator === null) {
+        cfg.labelSeparator = DEFAULT_LABEL_SEPARATOR;
+      }
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => [activeItem.value?.id, activeItem.value?.type] as const,
+  () => {
+    ensureAiOcrConfig();
+  },
+  { immediate: true },
+);
+
+// 判断当前组件是否支持 JS 代码配置
+const supportsCustomScript = computed(() => {
+  if (!activeItem.value) return false;
+  return !NO_CUSTOM_SCRIPT_TYPES.has(activeItem.value.type);
+});
+
+// JS 代码依赖字段：主表一个下拉，每个从表各一个下拉
+const scriptDependencySelectorSections = computed(() => {
+  if (!activeItem.value) return [];
+
+  const items = formConf.value?.items || [];
+  return buildScriptDependencySelectorSections(items, {
+    activeField: activeItem.value.field,
+    isInsideSubTable: !!scriptParentSubTable.value,
+    parentSubTable: scriptParentSubTable.value,
+    mainFormGroupLabel: $t('form-design.attribute.mainForm'),
+    subTableSectionLabelPrefix: $t('form-design.attribute.subTableLabel'),
+    subTableWholeSuffix: $t('form-design.attribute.scriptDepSubTableWhole'),
+    subTableAllRowsSuffix: $t('form-design.attribute.scriptDepSubTableAllRows'),
+  });
+});
+
+watch(
+  () =>
+    [
+      activeItem.value?.id,
+      activeItem.value?.props?.enableCustomScript,
+      scriptDependencySelectorSections.value,
+    ] as const,
+  ([, enabled, sections]) => {
+    if (!enabled || !activeItem.value?.props) return;
+    const currentDeps = activeItem.value.props.scriptDeps || [];
+    const pruned = pruneScriptDeps(currentDeps, sections ?? []);
+    if (pruned.length !== currentDeps.length) {
+      activeItem.value.props.scriptDeps = pruned;
+    }
+  },
+  { deep: true, immediate: true },
+);
+
+function getScriptSectionDeps(section: ScriptDependencySelectorSection) {
+  return getScriptDepsForSection(
+    section,
+    activeItem.value?.props?.scriptDeps || [],
+  );
+}
+
+function updateScriptSectionDeps(
+  section: ScriptDependencySelectorSection,
+  selected: string[],
+) {
+  if (!activeItem.value) return;
+  if (!activeItem.value.props) {
+    activeItem.value.props = {};
+  }
+  if (!Array.isArray(activeItem.value.props.scriptDeps)) {
+    activeItem.value.props.scriptDeps = [];
+  }
+  activeItem.value.props.scriptDeps = mergeScriptDepsForSection(
+    section,
+    selected,
+    activeItem.value.props.scriptDeps,
+  );
+}
+
+// JS 代码编辑器弹窗中的字段列表（根据组件所在位置区分主表/子表视角）
+const scriptDialogFields = computed(() => {
+  if (!activeItem.value) return [];
+
+  const items = formConf.value?.items || [];
+  return collectScriptDialogFormFields(items, {
+    activeField: activeItem.value.field,
+    isInsideSubTable: !!scriptParentSubTable.value,
+    parentSubTable: scriptParentSubTable.value,
+    mainFormGroupLabel: $t('form-design.attribute.mainForm'),
+    currentRowGroupSuffix: $t('form-design.scriptEditor.currentRow'),
+    rootGroupSuffix: $t('form-design.attribute.mainForm'),
+  });
+});
+
+const customBlockUnifiedEditorRef =
+  ref<InstanceType<typeof CustomBlockUnifiedScriptEditorDialog>>();
+const customBlockComponentPropsJson = ref('{}');
+const customBlockHelpVisible = ref(false);
+
+const customBlockOptions = computed(() => listCustomBlockOptions());
+
+const customBlockDefinition = computed(() => {
+  if (activeItem.value?.type !== 'custom-block') return undefined;
+  return getCustomBlockDefinition(activeItem.value.props?.componentKey);
+});
+
+const customBlockPropsSchema = computed<CustomBlockPropField[]>(() => {
+  return customBlockDefinition.value?.propsSchema || [];
+});
+
+function ensureCustomBlockComponentProps() {
+  if (!activeItem.value || activeItem.value.type !== 'custom-block') return;
+  if (!activeItem.value.props.componentProps) {
+    activeItem.value.props.componentProps = {};
+  }
+}
+
+function onCustomBlockComponentKeyChange(key: string) {
+  if (!activeItem.value || activeItem.value.type !== 'custom-block') return;
+  ensureCustomBlockComponentProps();
+  const def = getCustomBlockDefinition(key);
+  if (!def) return;
+  activeItem.value.props.componentProps = {
+    ...(def.defaultProps || {}),
+    ...(activeItem.value.props.componentProps || {}),
+  };
+  for (const field of def.propsSchema || []) {
+    if (
+      activeItem.value.props.componentProps[field.key] === undefined &&
+      field.defaultValue !== undefined
+    ) {
+      activeItem.value.props.componentProps[field.key] = field.defaultValue;
+    }
+  }
+}
+
+function openCustomBlockUnifiedEditor() {
+  if (!activeItem.value || activeItem.value.type !== 'custom-block') return;
+  const props = activeItem.value.props;
+  nextTick(() => {
+    customBlockUnifiedEditorRef.value?.open(
+      composeCustomBlockScriptDocument({
+        templateHtml: props.templateHtml,
+        styleCss: props.styleCss,
+        mountedScript: props.mountedScript,
+        updatedScript: props.updatedScript,
+        unmountedScript: props.unmountedScript,
+      }),
+    );
+  });
+}
+
+function applyCustomBlockUnifiedScript(parts: CustomBlockScriptParts) {
+  if (!activeItem.value || activeItem.value.type !== 'custom-block') return;
+  activeItem.value.props.templateHtml = parts.templateHtml;
+  activeItem.value.props.styleCss = parts.styleCss;
+  activeItem.value.props.mountedScript = parts.mountedScript;
+  activeItem.value.props.updatedScript = parts.updatedScript;
+  activeItem.value.props.unmountedScript = parts.unmountedScript;
+  const autoDeps = extractScriptModelDeps(parts.updatedScript || '');
+  if (autoDeps.length) {
+    const current = Array.isArray(activeItem.value.props.scriptDeps)
+      ? activeItem.value.props.scriptDeps
+      : [];
+    activeItem.value.props.scriptDeps = [...new Set([...current, ...autoDeps])];
+  }
+}
+
+const customBlockScriptPreview = computed(() => {
+  if (!activeItem.value || activeItem.value.type !== 'custom-block') return '';
+  const props = activeItem.value.props;
+  return composeCustomBlockScriptDocument({
+    templateHtml: props.templateHtml,
+    styleCss: props.styleCss,
+    mountedScript: props.mountedScript,
+    updatedScript: props.updatedScript,
+    unmountedScript: props.unmountedScript,
+  });
+});
+
+const showCustomBlockRegisteredPanel = computed(() => {
+  if (activeItem.value?.type !== 'custom-block') return false;
+  return (
+    CUSTOM_BLOCK_REGISTERED_MODE_UI_ENABLED &&
+    activeItem.value.props.renderMode === 'registered'
+  );
+});
+
+const showCustomBlockScriptPanel = computed(() => {
+  if (activeItem.value?.type !== 'custom-block') return false;
+  if (CUSTOM_BLOCK_REGISTERED_MODE_UI_ENABLED) {
+    return activeItem.value.props.renderMode === 'script';
+  }
+  return activeItem.value.props.renderMode !== 'registered';
+});
+
+watch(
+  () =>
+    activeItem.value?.type === 'custom-block'
+      ? activeItem.value.props?.componentProps
+      : undefined,
+  (propsVal) => {
+    if (activeItem.value?.type !== 'custom-block') return;
+    if (customBlockPropsSchema.value.length) return;
+    try {
+      customBlockComponentPropsJson.value = JSON.stringify(propsVal || {}, null, 2);
+    } catch {
+      customBlockComponentPropsJson.value = '{}';
+    }
+  },
+  { immediate: true, deep: true },
+);
+
+function applyCustomBlockComponentPropsJson() {
+  if (!activeItem.value || activeItem.value.type !== 'custom-block') return;
+  try {
+    activeItem.value.props.componentProps = JSON.parse(
+      customBlockComponentPropsJson.value || '{}',
+    );
+  } catch {
+    ElMessage.error($t('form-design.customBlock.invalidComponentPropsJson'));
+  }
+}
+
+watch(
+  () =>
+    activeItem.value?.type === 'custom-block' ? activeItem.value.id : null,
+  () => {
+    if (activeItem.value?.type !== 'custom-block') return;
+    if (!activeItem.value.props.renderMode) {
+      activeItem.value.props.renderMode = getDefaultCustomBlockRenderMode();
+    }
+    if (!activeItem.value.props.scriptDeps) {
+      activeItem.value.props.scriptDeps = [];
+    }
+    ensureCustomBlockComponentProps();
+    const key = activeItem.value.props.componentKey;
+    if (key) {
+      onCustomBlockComponentKeyChange(key);
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () =>
+    [
+      activeItem.value?.id,
+      supportsCustomScript.value && activeItem.value?.props?.enableCustomScript,
+    ] as const,
+  ([, enabled]) => {
+    if (!enabled || !activeItem.value) return;
+    if (!activeItem.value.props) {
+      activeItem.value.props = {};
+    }
+    if (!activeItem.value.props.scriptTrigger) {
+      activeItem.value.props.scriptTrigger = 'deps';
+    }
+    if (!Array.isArray(activeItem.value.props.scriptDeps)) {
+      activeItem.value.props.scriptDeps = [];
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => (activeItem.value?.type === 'zq-tabs' ? activeItem.value : null),
+  (item) => {
+    if (!item) return;
+    item.props = ensureZqTabsProps(item.props);
+    (item.items || []).forEach((tab: any) => ensureZqTabItem(tab));
+  },
+  { immediate: true, deep: true },
+);
+
+watch(
+  () => (activeItem.value?.type === 'zq-collapse' ? activeItem.value : null),
+  (item) => {
+    if (!item) return;
+    item.props = ensureZqCollapseProps(item.props);
+    if (!Array.isArray(item.children)) {
+      item.children = [];
+    }
+  },
+  { immediate: true },
+);
 
 const deptSelectorFormFields = computed(() => {
   return collectDeptSelectorFields(
@@ -2672,6 +3433,65 @@ const buttonActionProps = computed(() => {
 });
 
 watch(
+  () => {
+    const props = buttonActionProps.value;
+    if (!props) return null;
+    return {
+      actionType: props.actionType as string | undefined,
+      targetId:
+        (props as any).id ||
+        activeItem.value?.field ||
+        activeItem.value?.id,
+      templateIdsKey: Array.isArray(props.actionPrintTemplateIds)
+        ? [...props.actionPrintTemplateIds].filter(Boolean).sort().join('|')
+        : '',
+    };
+  },
+  async (next) => {
+    if (!next) return;
+    if (next.actionType === 'printTemplate') {
+      ensureButtonPrintTemplateProps();
+      void loadPrintTemplates();
+      const templateIds = next.templateIdsKey
+        ? next.templateIdsKey.split('|').filter(Boolean)
+        : [];
+      const loaded = await loadButtonPrintParamSchema(templateIds);
+      // 请求过期或已切换到其他按钮/模板时，禁止回写
+      const current = buttonActionProps.value;
+      const currentKey = Array.isArray(current?.actionPrintTemplateIds)
+        ? [...current.actionPrintTemplateIds].filter(Boolean).sort().join('|')
+        : '';
+      const currentTargetId =
+        (current as any)?.id ||
+        activeItem.value?.field ||
+        activeItem.value?.id;
+      if (
+        loaded === null ||
+        !current ||
+        current.actionType !== 'printTemplate' ||
+        currentTargetId !== next.targetId ||
+        currentKey !== next.templateIdsKey
+      ) {
+        return;
+      }
+      current.actionPrintParams = syncPrintPresetMappings(
+        loaded.schema,
+        (current.actionPrintParams || {}) as Record<string, unknown>,
+        { retainUnlisted: loaded.failedIds.length > 0 },
+      );
+    } else if (next.actionType === 'generateDocument') {
+      ensureButtonGenerateDocumentProps();
+    } else if (next.actionType === 'workflow') {
+      ensureButtonWorkflowProps();
+      void loadWorkflowList();
+    } else if (next.actionType === 'dataSource') {
+      void loadDataSourceList();
+    }
+  },
+  { immediate: true },
+);
+
+watch(
   activeItem,
   (item) => {
     if (item?.type === 'button-dropdown' && item.items?.length) {
@@ -2740,7 +3560,7 @@ function refreshDefaultValueOptions() {
   } else if (
     ds.type === 'formData' &&
     ds.formCode &&
-    ds.formLabelField &&
+    hasFormDataLabelFields(ds) &&
     ds.formValueField
   ) {
     loadDefaultValueFormDataOptions(ds);
@@ -2760,13 +3580,13 @@ const defaultValueOptionsForSelect = computed(() => {
 
 const isSelectLikeDefaultValueComponent = computed(() => {
   const type = activeItem.value?.type;
-  return type === 'select' || type === 'radio' || type === 'checkbox';
+  return type === 'select' || type === 'radio' || type === 'checkbox' || type === 'transfer';
 });
 
 const isMultipleOptionDefaultValue = computed(() => {
   const item = activeItem.value;
   if (!item) return false;
-  if (item.type === 'checkbox') return true;
+  if (item.type === 'checkbox' || item.type === 'transfer') return true;
   return item.type === 'select' && !!item.props?.multiple;
 });
 
@@ -2801,7 +3621,18 @@ const COMPONENTS_WITH_OPTIONS = [
   'cascader',
   'tree-select',
   'table-selector',
+  'transfer',
 ];
+
+watch(
+  () => activeItem.value?.id,
+  () => {
+    if (activeItem.value?.type === 'transfer') {
+      ensureTransferItem(activeItem.value);
+    }
+  },
+  { immediate: true },
+);
 
 watch(
   () => {
@@ -2809,7 +3640,7 @@ watch(
     if (!item) return null;
     const ds = item.dataSource;
     const dsKey = ds
-      ? `${ds.type}|${ds.dictCode || ''}|${ds.dataSourceCode || ''}|${ds.formCode || ''}|${ds.formLabelField || ''}|${ds.formValueField || ''}|${ds.formParentField || ''}`
+      ? `${ds.type}|${ds.dictCode || ''}|${ds.dataSourceCode || ''}|${ds.formCode || ''}|${getFormDataLabelFields(ds).join(',')}|${ds.formLabelSeparator || ''}|${ds.formValueField || ''}|${ds.formParentField || ''}`
       : 'static';
     return `${item.id}|${item.type}|${dsKey}`;
   },
@@ -2891,12 +3722,67 @@ watch(
   },
 );
 
-// 监听 activeItem 变化，当组件类型为 form-selector 时自动加载表单列表
+// 监听 activeItem：二次进入时自动预加载依赖的远程选项列表
+// （否则仅 @focus 加载时，已选中的下拉会显示为空 / 仅显示 code）
 watch(
-  () => activeItem.value?.type,
-  (type) => {
-    if (type === 'form-selector') {
-      loadPublishedFormList();
+  () =>
+    [
+      activeItem.value?.id,
+      activeItem.value?.type,
+      activeItem.value?.dataSource?.type,
+      activeItem.value?.dataSource?.dictCode,
+      activeItem.value?.dataSource?.dataSourceCode,
+      activeItem.value?.dataSource?.formCode,
+      activeItem.value?.formSelectorConfig?.formCode,
+      buttonActionProps.value?.actionType,
+      buttonActionProps.value?.actionDataSourceCode,
+      buttonActionProps.value?.actionWorkflowId,
+    ] as const,
+  ([
+    ,
+    type,
+    dsType,
+    dictCode,
+    dataSourceCode,
+    dsFormCode,
+    selectorFormCode,
+    buttonActionType,
+    buttonDsCode,
+    buttonWorkflowId,
+  ]) => {
+    if (
+      type === 'form-selector' ||
+      dsType === 'formData' ||
+      !!dsFormCode ||
+      !!selectorFormCode
+    ) {
+      void loadPublishedFormList();
+    }
+    if (dsType === 'dict' || !!dictCode) {
+      void loadDictList();
+    }
+    if (
+      dsType === 'dataSource' ||
+      !!dataSourceCode ||
+      buttonActionType === 'dataSource' ||
+      !!buttonDsCode
+    ) {
+      void loadDataSourceList();
+    }
+    if (buttonActionType === 'workflow' || !!buttonWorkflowId) {
+      void loadWorkflowList();
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => activeItem.value?.formSelectorConfig?.formCode,
+  (formCode) => {
+    if (activeItem.value?.type === 'form-selector' && formCode) {
+      void loadFormSelectorListViews(formCode);
+    } else {
+      formSelectorTargetListViews.value = [];
     }
   },
   { immediate: true },
@@ -2911,6 +3797,49 @@ watch(
     } else {
       currentDataSourceDetail.value = null;
     }
+  },
+  { immediate: true },
+);
+
+// 表格选择器：数据源 / API 变更时自动探测可选列字段
+watch(
+  () => {
+    if (activeItem.value?.type !== 'table-selector') return '';
+    const ds = activeItem.value.dataSource;
+    if (!ds) return '';
+    const itemId = activeItem.value.id;
+    if (ds.type === 'dataSource') {
+      return [
+        itemId,
+        ds.dataSourceCode,
+        JSON.stringify(ds.dataSourceParams || []),
+        currentDataSourceDetail.value?.code,
+        JSON.stringify(currentDataSourceDetail.value?.field_mapping || {}),
+      ].join('|');
+    }
+    if (ds.type === 'api') {
+      return [
+        itemId,
+        ds.apiUrl,
+        ds.apiMethod,
+        JSON.stringify(ds.apiParams || {}),
+      ].join('|');
+    }
+    if (ds.type === 'static') {
+      return [
+        itemId,
+        'static',
+        JSON.stringify(activeItem.value.options || []),
+      ].join('|');
+    }
+    return '';
+  },
+  (signature) => {
+    if (!signature) {
+      tableSelectorProbedFields.value = [];
+      return;
+    }
+    void probeTableSelectorFields();
   },
   { immediate: true },
 );
@@ -3074,8 +4003,7 @@ const generatePlaceholder = (type: string, label: string): string => {
     return $t('form-design.attribute.systemAutoGenerate');
   }
   // 图片压缩上传：`placeholder` 在组件里渲染成「投放区标题」（不是输入框里的人灰提示），
-  // 自动生成的「请输入 + 字段名」（例：请输入点口照片）是错文案 —— 不生成，
-  // 返回空串即由组件回落到自带文案。见 `本地修改记录.md` §069。
+  // 自动生成的「请输入 + 字段名」是错文案 —— 不生成，返回空串由组件回落到自带文案（本地补丁 §069）
   const noPlaceholderTypes = ['image-compress-upload'];
   if (noPlaceholderTypes.includes(type)) {
     return '';
@@ -3179,6 +4107,22 @@ const onSubTableLinkChange = (tableName: string) => {
   }
 };
 
+const subTableAutoRowColumnCandidates = computed(() => {
+  if (activeItem.value?.type !== 'sub-table') return [];
+  return (activeItem.value.children || [])
+    .filter(
+      (col: any) =>
+        col.field &&
+        ['checkbox', 'radio', 'select'].includes(col.type) &&
+        ((col.dataSource?.type && col.dataSource.type !== 'static') ||
+          (Array.isArray(col.options) && col.options.length > 0)),
+    )
+    .map((col: any) => ({
+      field: col.field,
+      label: col.label || col.field,
+    }));
+});
+
 /** 主表（根层级，不进入任何子表内部）的字段名集合 */
 const mainFormFields = computed<Set<string>>(() => {
   const set = new Set<string>();
@@ -3198,9 +4142,8 @@ const mainFormFields = computed<Set<string>>(() => {
 });
 
 /**
- * 「同步主表字段」的候选：子表列里与主表同名的字段。
- * risky = 系统列 / 值关联列 / 子表脚本列 / 按选项生成行的源列——
- * 这些列的值是算出来的，被同步覆盖会丢计算结果，因此在下拉里置灰不可选。
+ * 「同步主表字段」的候选：子表列里与主表同名的字段。（本地补丁 §023）
+ * risky = 系统列 / 值关联列 / 子表脚本列 / 按选项生成行的源列
  */
 const autoFillFieldCandidates = computed(() => {
   if (activeItem.value?.type !== 'sub-table') return [];
@@ -3222,8 +4165,7 @@ const autoFillRows = computed<string[]>({
     if (Array.isArray(item.props?.autoFillFields)) {
       return item.props.autoFillFields;
     }
-    // 旧配置（inheritMainFields: true，无新 key）→ 展开成同名列，让用户看得见、能逐行删
-    // 与运行时一致：风险列不参与自动继承，所以也不展开成行
+    // 旧配置（inheritMainFields: true，无新 key）→ 展开成同名列
     if (item.props?.inheritMainFields) {
       const main = mainFormFields.value;
       return (item.children || [])
@@ -3310,21 +4252,106 @@ const autoFillRiskyFields = computed(() => {
   return autoFillRows.value.filter((f) => f && risky.has(f));
 });
 
-const subTableAutoRowColumnCandidates = computed(() => {
+/** 可作为嵌套孙表的其它从表（排除自身） */
+const nestedChildTableCandidates = computed(() => {
   if (activeItem.value?.type !== 'sub-table') return [];
-  return (activeItem.value.children || [])
-    .filter(
-      (col: any) =>
-        col.field &&
-        ['checkbox', 'radio', 'select'].includes(col.type) &&
-        ((col.dataSource?.type && col.dataSource.type !== 'static') ||
-          (Array.isArray(col.options) && col.options.length > 0)),
-    )
-    .map((col: any) => ({
-      field: col.field,
-      label: col.label || col.field,
-    }));
+  const self = activeItem.value.field;
+  return (dataSource.value.subTables || []).filter(
+    (t) => t.tableName && t.tableName !== self,
+  );
 });
+
+function getNestedChildFkFieldCandidates(childTable: string) {
+  const table = dataSource.value.subTables.find(
+    (t) => t.tableName === childTable,
+  );
+  return table?.fields || [];
+}
+
+function ensureNestedChildDialogDefaults(row: Record<string, any>) {
+  if (!row) return;
+  if (row.dialogWidth === undefined || row.dialogWidth === null || row.dialogWidth === '') {
+    row.dialogWidth = '860px';
+  }
+  if (
+    row.dialogContentHeight === undefined ||
+    row.dialogContentHeight === null ||
+    row.dialogContentHeight === ''
+  ) {
+    row.dialogContentHeight = '480px';
+  }
+  if (typeof row.dialogFullscreen !== 'boolean') {
+    row.dialogFullscreen = false;
+  }
+  if (typeof row.dialogDraggable !== 'boolean') {
+    row.dialogDraggable = true;
+  }
+  if (typeof row.dialogCloseOnClickModal !== 'boolean') {
+    row.dialogCloseOnClickModal = false;
+  }
+  if (typeof row.dialogCloseOnPressEscape !== 'boolean') {
+    row.dialogCloseOnPressEscape = true;
+  }
+}
+
+function ensureNestedChildTablesArray() {
+  if (!activeItem.value || activeItem.value.type !== 'sub-table') return;
+  if (!activeItem.value.props) activeItem.value.props = {};
+  if (!Array.isArray(activeItem.value.props.nestedChildTables)) {
+    activeItem.value.props.nestedChildTables = [];
+  }
+  for (const row of activeItem.value.props.nestedChildTables) {
+    ensureNestedChildDialogDefaults(row);
+  }
+}
+
+watch(
+  () =>
+    activeItem.value?.type === 'sub-table'
+      ? activeItem.value.props?.nestedChildTables
+      : null,
+  () => {
+    if (activeItem.value?.type === 'sub-table') {
+      ensureNestedChildTablesArray();
+    }
+  },
+  { immediate: true },
+);
+
+function addNestedChildTable() {
+  ensureNestedChildTablesArray();
+  activeItem.value!.props.nestedChildTables.push(
+    createNestedChildTableConfig({
+      buttonText: $t('form-design.attribute.subTable.nestedButtonTextPlaceholder'),
+    }),
+  );
+}
+
+function removeNestedChildTable(index: number) {
+  ensureNestedChildTablesArray();
+  activeItem.value!.props.nestedChildTables.splice(index, 1);
+}
+
+function onNestedChildTableChange(index: number, tableName: string) {
+  ensureNestedChildTablesArray();
+  const row = activeItem.value!.props.nestedChildTables[index];
+  if (!row) return;
+  row.childTable = tableName || '';
+  const fields = getNestedChildFkFieldCandidates(tableName);
+  if (
+    row.parentFkField &&
+    !fields.some((f) => f.name === row.parentFkField)
+  ) {
+    row.parentFkField = '';
+  }
+  // 默认尝试 `${父表}_id`
+  if (!row.parentFkField && activeItem.value?.field) {
+    const guess = `${activeItem.value.field}_id`;
+    if (fields.some((f) => f.name === guess)) {
+      row.parentFkField = guess;
+    }
+  }
+}
 
 // 自动填充子表单字段
 const autoFillSubTableFields = () => {
@@ -3390,20 +4417,26 @@ const hasProp = (propName: string) => {
   );
 };
 
-// 选项管理
-const addOption = () => {
-  if (activeItem.value && activeItem.value.options) {
-    activeItem.value.options.push({
-      label: `${$t('form-design.attribute.addOption')} ${activeItem.value.options.length + 1}`,
-      value: activeItem.value.options.length + 1,
-    });
+// 选项管理（options 缺失时兜底为空数组，保证「添加选项」可用）
+const ensureStaticOptions = () => {
+  if (!activeItem.value) return;
+  if (!Array.isArray(activeItem.value.options)) {
+    activeItem.value.options = [];
   }
 };
 
+const addOption = () => {
+  if (!activeItem.value) return;
+  ensureStaticOptions();
+  activeItem.value.options.push({
+    label: `${$t('form-design.attribute.addOption')} ${activeItem.value.options.length + 1}`,
+    value: activeItem.value.options.length + 1,
+  });
+};
+
 const removeOption = (index: number) => {
-  if (activeItem.value && activeItem.value.options) {
-    activeItem.value.options.splice(index, 1);
-  }
+  if (!activeItem.value || !Array.isArray(activeItem.value.options)) return;
+  activeItem.value.options.splice(index, 1);
 };
 
 // 栅格列管理
@@ -3491,22 +4524,19 @@ const REG_PATTERNS = [
   },
 ];
 
-const LAYOUT_TYPES = new Set([
-  'button',
-  'button-dropdown',
-  'collapse',
-  'divider',
-  'grid',
-  'spacer',
-  'steps',
-  'tabs',
-  'title',
-]);
-
 const isLayoutComponent = computed(() => {
   if (!activeItem.value) return false;
   return LAYOUT_TYPES.has(activeItem.value.type);
 });
+
+/** 布局类组件不展示字段绑定、标签等通用表单项属性 */
+const showCommonFieldProps = computed(() => {
+  if (!activeItem.value) return false;
+  return !LAYOUT_TYPES.has(activeItem.value.type);
+});
+
+/** 显隐相关属性（隐藏开关、显示/隐藏条件），布局组件同样需要 */
+const showVisibilityProps = computed(() => !!activeItem.value);
 
 /** 是否展示「操作属性」分组（子表单等无此项配置的类型不展示） */
 const showOperationPropsSection = computed(() => {
@@ -3529,6 +4559,7 @@ const NO_DEFAULT_VALUE_TYPES = new Set([
   'image-selector',
   'linked-field',
   'rich-text',
+  'zq-mark',
   'signature-pad',
   'sub-table',
   ...LAYOUT_TYPES,
@@ -3556,6 +4587,31 @@ const addRegRule = () => {
   }
   activeItem.value.regList.push({ pattern: '', message: '' });
 };
+
+function updateZqMarkShowToolbar(value: boolean) {
+  if (!activeItem.value || activeItem.value.type !== 'zq-mark') return;
+  activeItem.value.props.showToolbar = value;
+  activeItem.value.props.showChromeBar = value;
+}
+
+type ZqMarkOutlineMode = 'left' | 'right' | 'hidden';
+
+function getZqMarkOutlineMode(
+  props: Record<string, unknown> | undefined | null,
+): ZqMarkOutlineMode {
+  if (!props?.outlineDefaultVisible) return 'hidden';
+  return props.outlineDefaultPosition === 'right' ? 'right' : 'left';
+}
+
+function updateZqMarkOutlineMode(mode: ZqMarkOutlineMode) {
+  if (!activeItem.value || activeItem.value.type !== 'zq-mark') return;
+  if (mode === 'hidden') {
+    activeItem.value.props.outlineDefaultVisible = false;
+    return;
+  }
+  activeItem.value.props.outlineDefaultVisible = true;
+  activeItem.value.props.outlineDefaultPosition = mode;
+}
 
 const handlePatternChange = (val: string, rule: any) => {
   if (val === 'custom') {
@@ -3727,11 +4783,12 @@ const handleDataSourceTypeChange = (
 
   if (type === 'static') {
     activeItem.value.dataSource = undefined;
+    // 保留已配置的静态 options；仅缺失时兜底为空数组
+    ensureStaticOptions();
     defaultValueDynamicOptions.value = [];
     defaultValueTreeOptions.value = [];
   } else {
-    // 非静态数据源不使用表单内 options（避免列表 Tag 配置残留「添加选项1/2」）
-    delete activeItem.value.options;
+    // 保留 options：切回静态后仍可恢复；运行时非静态走 dataSource，不会用到 options
     // 初始化 dataSource 配置
     activeItem.value.dataSource = {
       type,
@@ -3757,19 +4814,6 @@ const handleDataSourceTypeChange = (
   }
 };
 
-// 过滤条件的取值是否来自固定值
-const isFixedValueFilter = (filter?: FormDataFilter) =>
-  filter?.valueSource === 'fixed';
-
-// 过滤条件是否需要值（为空 / 不为空 不需要）
-const filterNeedsValue = (filter?: FormDataFilter) =>
-  filter?.filterType !== 'null' && filter?.filterType !== 'not_null';
-
-// 切换过滤条件的取值来源
-const setFilterValueSource = (filter: FormDataFilter, val: any) => {
-  filter.valueSource = val === 'fixed' ? 'fixed' : 'field';
-};
-
 // 添加表单数据过滤条件
 const addFormDataFilter = () => {
   if (!activeItem.value?.dataSource) return;
@@ -3780,7 +4824,6 @@ const addFormDataFilter = () => {
     targetField: '',
     sourceField: '',
     filterType: 'eq',
-    valueSource: 'field',
   } as FormDataFilter);
 };
 
@@ -3840,10 +4883,38 @@ const handleReverseAutoFillToggle = (enabled: boolean) => {
     if (!activeItem.value!.props?.multiple) {
       if (!activeItem.value!.props) activeItem.value!.props = {};
       activeItem.value!.props.multiple = true;
+      syncDefaultValueForMultipleChange(true);
       ElMessage.info($t('form-design.message.reverseAutoFillMultipleEnabled'));
     }
   }
 };
+
+/** 切换 select 等多选开关时，同步 defaultValue 标量/数组形态 */
+function syncDefaultValueForMultipleChange(enabled: boolean) {
+  if (!activeItem.value) return;
+  const dv = activeItem.value.defaultValue;
+  if (enabled) {
+    if (dv !== undefined && dv !== null && dv !== '' && !Array.isArray(dv)) {
+      activeItem.value.defaultValue = [dv];
+    }
+  } else {
+    if (Array.isArray(dv)) {
+      activeItem.value.defaultValue =
+        dv.length > 0 ? dv[0] : undefined;
+    }
+    if (activeItem.value.props) {
+      activeItem.value.props.collapseTags = false;
+    }
+  }
+}
+
+function handleSelectMultipleChange(enabled: boolean | number | string) {
+  if (!activeItem.value) return;
+  if (!activeItem.value.props) activeItem.value.props = {};
+  const next = enabled === true || enabled === 1 || enabled === 'true';
+  activeItem.value.props.multiple = next;
+  syncDefaultValueForMultipleChange(next);
+}
 
 const addFormSelectorFilter = () => {
   if (!activeItem.value?.formSelectorConfig) return;
@@ -3854,7 +4925,6 @@ const addFormSelectorFilter = () => {
     targetField: '',
     sourceField: '',
     filterType: 'eq',
-    valueSource: 'field',
   } as FormDataFilter);
 };
 
@@ -3875,6 +4945,7 @@ const syncReverseAutoFillToFilters = () => {
     if (!activeItem.value.formSelectorConfig?.formFilters) {
       activeItem.value.formSelectorConfig!.formFilters = [];
     }
+    activeItem.value.formSelectorConfig!.formFilterMode = 'fieldMapping';
     filters = activeItem.value.formSelectorConfig!.formFilters!;
   } else if (
     activeItem.value?.type === 'select' &&
@@ -3883,6 +4954,7 @@ const syncReverseAutoFillToFilters = () => {
     if (!activeItem.value.dataSource.formFilters) {
       activeItem.value.dataSource.formFilters = [];
     }
+    activeItem.value.dataSource.formFilterMode = 'fieldMapping';
     filters = activeItem.value.dataSource.formFilters;
   }
 
@@ -3914,8 +4986,9 @@ const dependableFields = computed(() => {
   function collectFields(items: any[]) {
     if (!items || !Array.isArray(items)) return;
     for (const item of items) {
-      // 排除自身和布局组件
+      // 排除自身、布局组件，以及未绑定字段名的组件
       if (
+        item.field &&
         item.id !== currentId &&
         ![
           'alert',
@@ -3924,6 +4997,8 @@ const dependableFields = computed(() => {
           'grid',
           'sub-table',
           'tabs',
+          'zq-collapse',
+          'zq-tabs',
           'timeline',
         ].includes(item.type)
       ) {
@@ -3957,7 +5032,7 @@ const dependableFields = computed(() => {
 
 <template>
   <div
-    class="attribute-panel flex h-full w-[306px] flex-col rounded border-[var(--el-border-color)] bg-[var(--el-bg-color)]"
+    class="attribute-panel flex h-full w-full flex-col rounded border-[var(--el-border-color)] bg-[var(--el-bg-color)]"
   >
     <div class="p-2">
       <ZqTabs v-model="activeTab" :items="tabItems" />
@@ -3967,20 +5042,11 @@ const dependableFields = computed(() => {
         <ElScrollbar v-if="activeItem" class="h-full">
           <div class="px-4 pb-4">
             <ElForm label-position="top" size="small">
-              <!-- 基础属性 -->
-              <div
-                class="group-title mb-2 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                @click="toggleSection('basic')"
+              <ZqCollapsePanel
+                class="mb-2"
+                :title="$t('form-design.attribute.basicSettings')"
+                :default-expanded="true"
               >
-                <span class="font-bold">{{
-                  $t('form-design.attribute.basicSettings')
-                }}</span>
-                <ElIcon class="h-4 w-4">
-                  <ArrowDown v-if="activeSections.includes('basic')" />
-                  <ArrowRight v-else />
-                </ElIcon>
-              </div>
-              <div v-show="activeSections.includes('basic')">
                 <ElFormItem :label="$t('form-design.attribute.type')">
                   <ElSelect
                     :model-value="activeItem.type"
@@ -3999,11 +5065,7 @@ const dependableFields = computed(() => {
                 </ElFormItem>
 
                 <ElFormItem
-                  v-if="
-                    activeItem.type !== 'button' &&
-                    activeItem.type !== 'button-dropdown' &&
-                    activeItem.type !== 'steps'
-                  "
+                  v-if="showCommonFieldProps"
                   :label="$t('form-design.attribute.field')"
                 >
                   <div class="flex w-full items-center gap-1">
@@ -4035,37 +5097,21 @@ const dependableFields = computed(() => {
                 </ElFormItem>
 
                 <ElFormItem
-                  v-if="activeItem.type !== 'button' && activeItem.type !== 'button-dropdown'"
+                  v-if="showCommonFieldProps"
                   :label="$t('form-design.attribute.label')"
                 >
                   <ElInput v-model="activeItem.label" />
                 </ElFormItem>
 
                 <ElFormItem
-                  v-if="
-                    activeItem.type !== 'button' &&
-                    activeItem.type !== 'button-dropdown' &&
-                    activeItem.type !== 'sub-table'
-                  "
+                  v-if="showCommonFieldProps"
                   :label="$t('form-design.attribute.hideLabel')"
                 >
                   <ElSwitch v-model="activeItem.hideLabel" />
                 </ElFormItem>
 
                 <ElFormItem
-                  v-if="
-                    ![
-                      'button',
-                      'button-dropdown',
-                      'grid',
-                      'tabs',
-                      'collapse',
-                      'sub-table',
-                      'divider',
-                      'alert',
-                      'steps',
-                    ].includes(activeItem.type)
-                  "
+                  v-if="showCommonFieldProps"
                   :label="$t('form-design.attribute.labelPosition')"
                 >
                   <ElRadioGroup v-model="activeItem.labelPosition" size="small">
@@ -4084,14 +5130,17 @@ const dependableFields = computed(() => {
                   </ElRadioGroup>
                 </ElFormItem>
 
-                <ElFormItem :label="$t('form-design.attribute.isHidden')">
+                <ElFormItem
+                  v-if="showVisibilityProps"
+                  :label="$t('form-design.attribute.isHidden')"
+                >
                   <ElSwitch v-model="activeItem.isHidden" />
                 </ElFormItem>
 
                 <!-- 通用属性 -->
                 <ElFormItem
                   :label="$t('form-design.attribute.width')"
-                  v-if="hasProp('width') && activeItem.type !== 'switch'"
+                  v-if="hasProp('width') && activeItem.type !== 'switch' && activeItem.type !== 'code-editor' && activeItem.type !== 'json-visual-editor'"
                 >
                   <ElInput v-model="activeItem.props.width" />
                 </ElFormItem>
@@ -4138,23 +5187,15 @@ const dependableFields = computed(() => {
                     />
                   </ElFormItem>
                 </template>
-              </div>
+              </ZqCollapsePanel>
 
               <!-- Input / Textarea 特有属性 -->
               <template v-if="['input', 'textarea'].includes(activeItem.type)">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('text')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.textProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.textProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('text')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('text')">
                   <ElFormItem :label="$t('form-design.attribute.maxlength')">
                     <ElInputNumber
                       v-model="activeItem.props.maxlength"
@@ -4216,6 +5257,33 @@ const dependableFields = computed(() => {
                   </ElFormItem>
                   <ElFormItem
                     v-if="activeItem.type === 'input'"
+                    :label="$t('form-design.attribute.trimSpace')"
+                  >
+                    <ElSelect
+                      v-model="activeItem.props.trimSpace"
+                      class="w-full"
+                      :placeholder="$t('form-design.attribute.trimSpaceNone')"
+                    >
+                      <ElOption
+                        :label="$t('form-design.attribute.trimSpaceNone')"
+                        value="none"
+                      />
+                      <ElOption
+                        :label="$t('form-design.attribute.trimSpaceLeading')"
+                        value="leading"
+                      />
+                      <ElOption
+                        :label="$t('form-design.attribute.trimSpaceTrailing')"
+                        value="trailing"
+                      />
+                      <ElOption
+                        :label="$t('form-design.attribute.trimSpaceBoth')"
+                        value="both"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.type === 'input'"
                     :label="$t('form-design.attribute.showAddon')"
                   >
                     <ElSwitch v-model="activeItem.props.showAddon" />
@@ -4246,26 +5314,16 @@ const dependableFields = computed(() => {
                       />
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 虚拟字段（独立于值关联） -->
               <template v-if="supportsVirtualField">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('virtualField')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.virtualFieldProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.virtualFieldProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('virtualField')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('virtualField')">
                   <ElFormItem
                     :label="$t('form-design.attribute.isVirtualField')"
                   >
@@ -4277,24 +5335,16 @@ const dependableFields = computed(() => {
                   >
                     {{ $t('form-design.attribute.virtualFieldTip') }}
                   </div>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 值关联设置（适用于输入类组件） -->
               <template v-if="supportsValueLink">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('valueLink')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.valueLinkProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.valueLinkProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('valueLink')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('valueLink')">
                   <ElFormItem
                     :label="$t('form-design.attribute.enableValueLink')"
                   >
@@ -4349,24 +5399,16 @@ const dependableFields = computed(() => {
                       {{ $t('form-design.attribute.valueLinkTip') }}
                     </div>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 公式计算设置（适用于数字类组件） -->
               <template v-if="supportsFormula">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('formulaCalc')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.formulaCalcProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.formulaCalcProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('formulaCalc')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('formulaCalc')">
                   <ElFormItem
                     :label="$t('form-design.attribute.enableFormula')"
                   >
@@ -4508,24 +5550,16 @@ const dependableFields = computed(() => {
                       />
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 富文本特有属性 -->
               <template v-if="activeItem.type === 'rich-text'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('richText')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.richTextProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.richTextProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('richText')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('richText')">
                   <ElFormItem :label="$t('form-design.attribute.minHeight')">
                     <ElInputNumber
                       v-model="activeItem.props.minHeight"
@@ -4588,29 +5622,24 @@ const dependableFields = computed(() => {
                       </ElFormItem>
                     </div>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- Select 特有属性 -->
               <template v-if="activeItem.type === 'select'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('select')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.selectProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.selectProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('select')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('select')">
                   <ElFormItem :label="$t('form-design.attribute.filterable')">
                     <ElSwitch v-model="activeItem.props.filterable" />
                   </ElFormItem>
                   <ElFormItem :label="$t('form-design.attribute.multiple')">
-                    <ElSwitch v-model="activeItem.props.multiple" />
+                    <ElSwitch
+                      :model-value="activeItem.props.multiple"
+                      @update:model-value="handleSelectMultipleChange"
+                    />
                   </ElFormItem>
                   <ElFormItem
                     :label="$t('form-design.attribute.collapseTags')"
@@ -4618,9 +5647,88 @@ const dependableFields = computed(() => {
                   >
                     <ElSwitch v-model="activeItem.props.collapseTags" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
-              <!-- 选项配置 (针对 Select/Radio/Checkbox/Cascader/TreeSelect/TableSelector) -->
+
+              <!-- Transfer 特有属性 -->
+              <template v-if="activeItem.type === 'transfer'">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.transferProps')"
+                  :default-expanded="true"
+                >
+                  <ElFormItem :label="$t('form-design.attribute.filterable')">
+                    <ElSwitch v-model="activeItem.props.filterable" />
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="$t('form-design.attribute.filterPlaceholder')"
+                  >
+                    <ElInput v-model="activeItem.props.filterPlaceholder" />
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="$t('form-design.attribute.transferTitlesLeft')"
+                  >
+                    <ElInput v-model="activeItem.props.titles[0]" />
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="$t('form-design.attribute.transferTitlesRight')"
+                  >
+                    <ElInput v-model="activeItem.props.titles[1]" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.targetOrder')">
+                    <ElRadioGroup v-model="activeItem.props.targetOrder">
+                      <ElRadioButton value="original">
+                        {{ $t('form-design.attribute.targetOrderOriginal') }}
+                      </ElRadioButton>
+                      <ElRadioButton value="push">
+                        {{ $t('form-design.attribute.targetOrderPush') }}
+                      </ElRadioButton>
+                      <ElRadioButton value="unshift">
+                        {{ $t('form-design.attribute.targetOrderUnshift') }}
+                      </ElRadioButton>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.panelHeight')">
+                    <ElInputNumber
+                      v-model="activeItem.props.panelHeight"
+                      :min="200"
+                      :max="600"
+                      :step="10"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.minSelected')">
+                    <ElInputNumber
+                      v-model="activeItem.transferConfig.minSelected"
+                      :min="0"
+                      :step="1"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.maxSelected')">
+                    <ElInputNumber
+                      v-model="activeItem.transferConfig.maxSelected"
+                      :min="1"
+                      :step="1"
+                    />
+                  </ElFormItem>
+                  <ZqCollapsePanel
+                    class="mb-2 mt-2"
+                    :title="$t('form-design.attribute.propAliases')"
+                    :default-expanded="true"
+                    :bordered="false"
+                  >
+                    <ElFormItem :label="$t('form-design.attribute.propAliasKey')">
+                      <ElInput v-model="activeItem.props.propAliases.key" />
+                    </ElFormItem>
+                    <ElFormItem :label="$t('form-design.attribute.propAliasLabel')">
+                      <ElInput v-model="activeItem.props.propAliases.label" />
+                    </ElFormItem>
+                    <ElFormItem :label="$t('form-design.attribute.propAliasDisabled')">
+                      <ElInput v-model="activeItem.props.propAliases.disabled" />
+                    </ElFormItem>
+                  </ZqCollapsePanel>
+                </ZqCollapsePanel>
+              </template>
+              <!-- 选项配置 (针对 Select/Radio/Checkbox/Cascader/TreeSelect/TableSelector/Transfer) -->
               <div
                 v-if="
                   [
@@ -4630,24 +5738,16 @@ const dependableFields = computed(() => {
                     'cascader',
                     'tree-select',
                     'table-selector',
+                    'transfer',
                   ].includes(activeItem.type)
                 "
                 class="mt-4"
               >
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('options')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.dataConfig')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.dataConfig')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('options')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-
-                <div v-show="activeSections.includes('options')">
                   <!-- 数据来源类型选择 - 单选按钮 -->
                   <ElFormItem label="">
                     <ElRadioGroup
@@ -4682,6 +5782,7 @@ const dependableFields = computed(() => {
                             'radio',
                             'checkbox',
                             'table-selector',
+                            'transfer',
                           ].includes(activeItem.type)
                         "
                       >
@@ -4697,6 +5798,7 @@ const dependableFields = computed(() => {
                           'radio',
                           'checkbox',
                           'table-selector',
+                          'transfer',
                         ].includes(activeItem.type)
                       "
                       v-model="activeItem.options"
@@ -4761,7 +5863,7 @@ const dependableFields = computed(() => {
                         filterable
                         :loading="loadingDict"
                         class="w-full"
-                        @focus="loadDictList"
+                        @focus="() => loadDictList()"
                       >
                         <ElOption
                           v-for="dict in dictList"
@@ -4789,7 +5891,7 @@ const dependableFields = computed(() => {
                         filterable
                         :loading="loadingDataSource"
                         class="w-full"
-                        @focus="loadDataSourceList"
+                        @focus="() => loadDataSourceList()"
                       >
                         <ElOption
                           v-for="ds in dataSourceList"
@@ -5073,7 +6175,7 @@ const dependableFields = computed(() => {
                         filterable
                         :loading="loadingPublishedForms"
                         class="w-full"
-                        @focus="loadPublishedFormList"
+                        @focus="() => loadPublishedFormList()"
                       >
                         <ElOption
                           v-for="form in publishedFormList"
@@ -5112,11 +6214,19 @@ const dependableFields = computed(() => {
                         :label="$t('form-design.attribute.formLabelField')"
                       >
                         <ElSelect
-                          v-model="activeItem.dataSource!.formLabelField"
+                          v-model="formDataLabelFieldsModel"
                           :placeholder="
-                            $t('form-design.attribute.selectLabelField')
+                            $t('form-design.attribute.selectLabelFields')
                           "
                           filterable
+                          multiple
+                          collapse-tags
+                          collapse-tags-tooltip
+                          :loading="loadingPublishedForms"
+                          :disabled="
+                            loadingPublishedForms &&
+                            selectedFormFields.length === 0
+                          "
                           class="w-full"
                         >
                           <ElOption
@@ -5126,6 +6236,27 @@ const dependableFields = computed(() => {
                             :value="field.field"
                           />
                         </ElSelect>
+                        <div
+                          class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
+                        >
+                          {{ $t('form-design.attribute.labelFieldsTip') }}
+                        </div>
+                      </ElFormItem>
+                      <ElFormItem
+                        v-if="formDataLabelFieldsModel.length > 1"
+                        :label="$t('form-design.attribute.labelSeparator')"
+                      >
+                        <ElInput
+                          v-model="formDataLabelSeparatorModel"
+                          :placeholder="DEFAULT_LABEL_SEPARATOR"
+                          maxlength="10"
+                          class="w-full"
+                        />
+                        <div
+                          class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
+                        >
+                          {{ $t('form-design.attribute.labelSeparatorTip') }}
+                        </div>
                       </ElFormItem>
                       <ElFormItem
                         :label="$t('form-design.attribute.formValueField')"
@@ -5136,6 +6267,11 @@ const dependableFields = computed(() => {
                             $t('form-design.attribute.selectValueField')
                           "
                           filterable
+                          :loading="loadingPublishedForms"
+                          :disabled="
+                            loadingPublishedForms &&
+                            selectedFormFields.length === 0
+                          "
                           class="w-full"
                         >
                           <ElOption
@@ -5157,6 +6293,7 @@ const dependableFields = computed(() => {
                           "
                           filterable
                           clearable
+                          :loading="loadingPublishedForms"
                           class="w-full"
                         >
                           <ElOption
@@ -5256,237 +6393,21 @@ const dependableFields = computed(() => {
                       >
                         {{ $t('form-design.attribute.formSearchTip') }}
                       </div>
-                      <!-- 过滤条件配置 -->
-                      <div
-                        class="mb-2 mt-3 pt-2 text-xs font-bold text-[var(--el-text-color-primary)]"
-                      >
-                        {{ $t('form-design.attribute.formDataFilters') }}
-                      </div>
-                      <div class="mb-2 flex items-center justify-between">
-                        <span
-                          class="text-xs text-[var(--el-text-color-secondary)]"
-                        >
-                          {{ $t('form-design.attribute.formDataFiltersTip') }}
-                        </span>
-                        <ElButton
-                          type="primary"
-                          link
-                          size="small"
-                          @click="addFormDataFilter"
-                        >
-                          {{ $t('form-design.attribute.addFilter') }}
-                        </ElButton>
-                      </div>
-                      <div
-                        v-for="(filter, filterIndex) in (activeItem.dataSource
-                          ?.formFilters || []) as FormDataFilter[]"
-                        :key="filterIndex"
-                        class="mb-2 rounded border border-[var(--el-border-color)] p-2"
-                      >
-                        <div class="mb-2 flex items-center justify-between">
-                          <span
-                            class="text-xs text-[var(--el-text-color-secondary)]"
-                          >
-                            {{ $t('form-design.attribute.filterCondition') }}
-                            {{ Number(filterIndex) + 1 }}
-                          </span>
-                          <ElButton
-                            type="danger"
-                            link
-                            size="small"
-                            :icon="Delete"
-                            @click="removeFormDataFilter(Number(filterIndex))"
-                          />
-                        </div>
-                        <ElFormItem
-                          v-if="filterNeedsValue(filter)"
-                          :label="$t('form-design.attribute.filterValueSource')"
-                          class="mb-2"
-                        >
-                          <ElSelect
-                            :model-value="filter.valueSource || 'field'"
-                            class="w-full"
-                            size="small"
-                            @change="setFilterValueSource(filter, $event)"
-                          >
-                            <ElOption
-                              :label="
-                                $t('form-design.attribute.filterValueSourceField')
-                              "
-                              value="field"
-                            />
-                            <ElOption
-                              :label="
-                                $t('form-design.attribute.filterValueSourceFixed')
-                              "
-                              value="fixed"
-                            />
-                          </ElSelect>
-                        </ElFormItem>
-                        <ElFormItem
-                          v-if="
-                            filterNeedsValue(filter) && !isFixedValueFilter(filter)
-                          "
-                          :label="$t('form-design.attribute.filterSourceField')"
-                          class="mb-2"
-                        >
-                          <ElSelect
-                            v-model="filter.sourceField"
-                            :placeholder="
-                              $t('form-design.attribute.selectSourceField')
-                            "
-                            filterable
-                            class="w-full"
-                            size="small"
-                          >
-                            <ElOption
-                              v-for="field in dependableFields"
-                              :key="field.value"
-                              :label="field.label"
-                              :value="field.value"
-                            />
-                          </ElSelect>
-                        </ElFormItem>
-                        <ElFormItem
-                          v-if="
-                            filterNeedsValue(filter) && isFixedValueFilter(filter)
-                          "
-                          :label="$t('form-design.attribute.filterFixedValue')"
-                          class="mb-2"
-                        >
-                          <ElInput
-                            v-model="filter.fixedValue"
-                            :placeholder="
-                              $t('form-design.attribute.filterFixedValuePlaceholder')
-                            "
-                            clearable
-                            class="w-full"
-                            size="small"
-                          />
-                        </ElFormItem>
-                        <ElFormItem
-                          :label="$t('form-design.attribute.filterTargetField')"
-                          class="mb-2"
-                        >
-                          <ElSelect
-                            v-model="filter.targetField"
-                            :placeholder="
-                              $t('form-design.attribute.selectTargetField')
-                            "
-                            filterable
-                            class="w-full"
-                            size="small"
-                          >
-                            <ElOption
-                              v-for="field in selectedFormFields"
-                              :key="field.field"
-                              :label="`${field.label} (${field.field})`"
-                              :value="field.field"
-                            />
-                          </ElSelect>
-                        </ElFormItem>
-                        <ElFormItem
-                          :label="$t('form-design.attribute.filterType')"
-                        >
-                          <ElSelect
-                            v-model="filter.filterType"
-                            class="w-full"
-                            size="small"
-                          >
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.equals',
-                                )
-                              "
-                              value="eq"
-                            />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.notEquals',
-                                )
-                              "
-                              value="ne"
-                            />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.greaterThan',
-                                )
-                              "
-                              value="gt"
-                            />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.greaterThanOrEqual',
-                                )
-                              "
-                              value="gte"
-                            />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.lessThan',
-                                )
-                              "
-                              value="lt"
-                            />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.lessThanOrEqual',
-                                )
-                              "
-                              value="lte"
-                            />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.contains',
-                                )
-                              "
-                              value="like"
-                            />
-                            <ElOption label="IN" value="in" />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.isEmpty',
-                                )
-                              "
-                              value="null"
-                            />
-                            <ElOption
-                              :label="
-                                $t(
-                                  'form-design.attribute.conditionBuilder.operators.isNotEmpty',
-                                )
-                              "
-                              value="not_null"
-                            />
-                          </ElSelect>
-                        </ElFormItem>
-                      </div>
+                      <FormDataSourceFilterEditor
+                        v-if="activeItem.dataSource"
+                        :settings="activeItem.dataSource"
+                        :target-fields="selectedFormFields"
+                        :form-fields="dependableFields"
+                        :title="$t('form-design.attribute.formDataFilters')"
+                        :tip="$t('form-design.attribute.formDataFiltersTip')"
+                      />
                       <!-- select + 表单数据源：关联自动填充 -->
                       <template v-if="showReverseAutoFillForSelect">
-                        <div
-                          class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                          @click="toggleSection('reverseAutoFillSelect')"
-                        >
-                          <span class="font-bold">{{
-                            $t('form-design.attribute.reverseAutoFillProps')
-                          }}</span>
-                          <ElIcon class="h-4 w-4">
-                            <ArrowDown
-                              v-if="activeSections.includes('reverseAutoFillSelect')"
-                            />
-                            <ArrowRight v-else />
-                          </ElIcon>
-                        </div>
-                        <div
-                          v-show="activeSections.includes('reverseAutoFillSelect')"
+                        <ZqCollapsePanel
+                          class="mb-2 mt-4"
+                          :title="$t('form-design.attribute.reverseAutoFillProps')"
+                          :default-expanded="true"
+                          :bordered="false"
                         >
                           <ElFormItem
                             :label="$t('form-design.attribute.enableReverseAutoFill')"
@@ -5595,7 +6516,7 @@ const dependableFields = computed(() => {
                               }}
                             </ElButton>
                           </template>
-                        </div>
+                        </ZqCollapsePanel>
                       </template>
                       <div
                         class="rounded bg-[var(--el-fill-color-light)] p-2 text-xs text-[var(--el-text-color-secondary)]"
@@ -5734,23 +6655,15 @@ const dependableFields = computed(() => {
                       <p>{{ $t('form-design.attribute.dependTip2') }}</p>
                     </div>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </div>
               <!-- Radio / Checkbox 特有属性 -->
               <template v-if="['radio', 'checkbox'].includes(activeItem.type)">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('option-style')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.optionStyle')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.optionStyle')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('option-style')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('option-style')">
                   <ElFormItem
                     v-if="activeItem.type === 'radio'"
                     :label="$t('form-design.attribute.buttonStyle')"
@@ -5763,24 +6676,16 @@ const dependableFields = computed(() => {
                   >
                     <ElSwitch v-model="activeItem.props.border" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- Date 特有属性 -->
               <template v-if="activeItem.type === 'date'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('date')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.dateProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.dateProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('date')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('date')">
                   <ElFormItem :label="$t('form-design.attribute.displayType')">
                     <ElSelect
                       v-model="activeItem.props.type"
@@ -5905,24 +6810,16 @@ const dependableFields = computed(() => {
                       </ElSelect>
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- Time 特有属性 -->
               <template v-if="activeItem.type === 'time'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('time')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.timeProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.timeProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('time')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('time')">
                   <ElFormItem
                     :label="$t('form-design.attribute.displayFormat')"
                   >
@@ -5951,26 +6848,18 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.disabled')">
                     <ElSwitch v-model="activeItem.props.disabled" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 数字/滑块相关属性 -->
               <template
                 v-if="['input-number', 'slider'].includes(activeItem.type)"
               >
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-gray-500 hover:text-blue-500"
-                  @click="toggleSection('number')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.textProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.textProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('number')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('number')">
                   <div class="mb-2 flex gap-2">
                     <ElFormItem
                       :label="$t('form-design.attribute.min')"
@@ -6068,24 +6957,16 @@ const dependableFields = computed(() => {
                       <ElSwitch v-model="activeItem.props.range" />
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 开关相关属性 -->
               <template v-if="activeItem.type === 'switch'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('switch')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.switchProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.switchProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('switch')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('switch')">
                   <ElFormItem :label="$t('form-design.attribute.width')">
                     <ElInputNumber
                       v-model="activeItem.props.width"
@@ -6101,26 +6982,81 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.inactiveText')">
                     <ElInput v-model="activeItem.props.inactiveText" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 编码生成属性 -->
               <template v-if="activeItem.type === 'code-generator'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('codeGenerator')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.codeGenerator.props')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.codeGenerator.props')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('codeGenerator')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('codeGenerator')">
+                  <ElFormItem :label="$t('form-design.codeComposition.ruleMode')">
+                    <ElRadioGroup
+                      :model-value="activeItem.props.ruleVersion === 2"
+                      @update:model-value="switchCodeGeneratorMode"
+                    >
+                      <ElRadioButton :value="true">
+                        {{ $t('form-design.codeComposition.advancedMode') }}
+                      </ElRadioButton>
+                      <ElRadioButton :value="false">
+                        {{ $t('form-design.codeComposition.simpleMode') }}
+                      </ElRadioButton>
+                    </ElRadioGroup>
+                  </ElFormItem>
+
+                  <template v-if="isCodeGeneratorV2">
+                    <ElFormItem :label="$t('form-design.codeComposition.title')">
+                      <ElButton type="primary" plain class="w-full" @click="openCodeComposition">
+                        {{ $t('form-design.codeComposition.configure') }}
+                      </ElButton>
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-design.codeGenerator.trigger.label')"
+                    >
+                      <ElSelect
+                        v-model="activeItem.props.generateTrigger"
+                        class="w-full"
+                      >
+                        <ElOption
+                          value="deps_ready"
+                          :label="$t('form-design.codeGenerator.trigger.depsReady')"
+                        />
+                        <ElOption
+                          value="on_mount"
+                          :label="$t('form-design.codeGenerator.trigger.onMount')"
+                        />
+                        <ElOption
+                          value="on_submit"
+                          :label="$t('form-design.codeGenerator.trigger.onSubmit')"
+                        />
+                        <ElOption
+                          value="manual"
+                          :label="$t('form-design.codeGenerator.trigger.manual')"
+                        />
+                      </ElSelect>
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-design.codeReserved.manage')"
+                    >
+                      <ElButton
+                        plain
+                        class="w-full"
+                        :disabled="!formCode || !activeItem.field"
+                        @click="codeReservedVisible = true"
+                      >
+                        {{ $t('form-design.codeReserved.manage') }}
+                      </ElButton>
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-design.codeReserved.enabled')"
+                    >
+                      <ElSwitch v-model="activeItem.props.reservedEnabled" />
+                    </ElFormItem>
+                  </template>
+
+                  <template v-else>
                   <ElFormItem
                     :label="$t('form-design.attribute.codeGenerator.prefix')"
                   >
@@ -6343,24 +7279,34 @@ const dependableFields = computed(() => {
                       }}
                     </span>
                   </ElFormItem>
-                </div>
+                  </template>
+                </ZqCollapsePanel>
+
+                <CodeCompositionDialog
+                  v-model:visible="codeCompositionVisible"
+                  :segments="activeItem.props.segments || []"
+                  :separator="activeItem.props.separator || ''"
+                  :form-items="formConf?.items || []"
+                  :available-fields="codeGeneratorAvailableFields"
+                  @confirm="handleCodeCompositionConfirm"
+                />
+                <CodeReservedNumberDialog
+                  v-model:visible="codeReservedVisible"
+                  :form-code="formCode"
+                  :field-code="activeItem.field"
+                  :segments="activeItem.props.segments || []"
+                  :separator="activeItem.props.separator || ''"
+                  :form-items="formConf?.items || []"
+                />
               </template>
 
               <!-- 公式计算属性 -->
               <template v-if="activeItem.type === 'formula-input'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('formula')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.formulaProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.formulaProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('formula')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('formula')">
                   <ElFormItem :label="$t('form-design.attribute.formula')">
                     <ElInput
                       v-model="activeItem.props.formula"
@@ -6496,24 +7442,16 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.showFormula')">
                     <ElSwitch v-model="activeItem.props.showFormula" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 关联字段属性 -->
               <template v-if="activeItem.type === 'linked-field'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('linkedField')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.linkedFieldProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.linkedFieldProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('linkedField')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('linkedField')">
                   <ElFormItem
                     :label="$t('form-design.attribute.linkedSourceField')"
                   >
@@ -6561,24 +7499,16 @@ const dependableFields = computed(() => {
                   >
                     {{ $t('form-design.attribute.linkedFieldTip') }}
                   </div>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 评分相关属性 -->
               <template v-if="activeItem.type === 'rate'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('rate')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.rateProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.rateProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('rate')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('rate')">
                   <ElFormItem :label="$t('form-design.attribute.maxScore')">
                     <ElInputNumber
                       v-model="activeItem.props.max"
@@ -6592,45 +7522,29 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.showScore')">
                     <ElSwitch v-model="activeItem.props.showScore" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 颜色相关属性 -->
               <template v-if="activeItem.type === 'color'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('color')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.colorProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.colorProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('color')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('color')">
                   <ElFormItem :label="$t('form-design.attribute.showAlpha')">
                     <ElSwitch v-model="activeItem.props.showAlpha" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 级联选择属性 -->
               <template v-if="activeItem.type === 'cascader'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('cascader')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.cascaderProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.cascaderProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('cascader')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('cascader')">
                   <!-- <ElFormItem :label="$t('form-design.attribute.emitPath')">
                     <ElSwitch v-model="activeItem.props.emitPath" />
                   </ElFormItem> -->
@@ -6650,24 +7564,16 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.filterable')">
                     <ElSwitch v-model="activeItem.props.filterable" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 树形选择属性 -->
               <template v-if="activeItem.type === 'tree-select'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('tree')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.treeProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.treeProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('tree')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('tree')">
                   <ElFormItem :label="$t('form-design.attribute.multiple')">
                     <ElSwitch v-model="activeItem.props.multiple" />
                   </ElFormItem>
@@ -6687,7 +7593,7 @@ const dependableFields = computed(() => {
                   >
                     <ElSwitch v-model="activeItem.props.checkOnClickNode" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 部门/用户/角色/岗位选择通用属性 -->
@@ -6701,19 +7607,11 @@ const dependableFields = computed(() => {
                   ].includes(activeItem.type)
                 "
               >
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('selector')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.selectorProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.selectorProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('selector')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('selector')">
                   <ElFormItem :label="$t('form-design.attribute.multiple')">
                     <ElSwitch v-model="activeItem.props.multiple" />
                   </ElFormItem>
@@ -6879,48 +7777,32 @@ const dependableFields = computed(() => {
                       <ElSwitch v-model="activeItem.props.autoCurrentDept" />
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- Cron表达式属性 -->
               <template v-if="activeItem.type === 'cron-selector'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('cron')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.cron')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.cron')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('cron')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('cron')">
                   <ElFormItem :label="$t('form-design.attribute.hideSecond')">
                     <ElSwitch v-model="activeItem.props.hideSecond" />
                   </ElFormItem>
                   <ElFormItem :label="$t('form-design.attribute.hideYear')">
                     <ElSwitch v-model="activeItem.props.hideYear" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 图片选择属性 -->
               <template v-if="activeItem.type === 'image-selector'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('image')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.imageProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.imageProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('image')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('image')">
                   <ElFormItem :label="$t('form-design.attribute.multiple')">
                     <ElSwitch v-model="activeItem.props.multiple" />
                   </ElFormItem>
@@ -7051,26 +7933,16 @@ const dependableFields = computed(() => {
                       </ElRadioGroup>
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
-              <!-- 图片压缩上传属性 -->
+              <!-- 图片压缩上传属性（本地补丁 §064） -->
               <template v-if="activeItem.type === 'image-compress-upload'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('imageCompress')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.imageCompressProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.imageCompressProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('imageCompress')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('imageCompress')">
                   <ElFormItem :label="$t('form-design.attribute.compress')">
                     <ElSwitch v-model="activeItem.props.compress" />
                   </ElFormItem>
@@ -7176,24 +8048,16 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.disabled')">
                     <ElSwitch v-model="activeItem.props.disabled" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 手写签名属性 -->
               <template v-if="activeItem.type === 'signature-pad'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('signature')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.signaturePad.penColor')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.signaturePad.penColor')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('signature')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('signature')">
                   <ElFormItem :label="$t('form-design.signaturePad.penColor')">
                     <ElColorPicker v-model="activeItem.props.penColor" />
                   </ElFormItem>
@@ -7226,24 +8090,16 @@ const dependableFields = computed(() => {
                       <template #suffix>px</template>
                     </ElInputNumber>
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 二维码属性 -->
               <template v-if="activeItem.type === 'qrcode-generator'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('qrcode')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.qrcode.settings')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.qrcode.settings')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('qrcode')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('qrcode')">
                   <CodeDisplaySettings
                     :active-item="activeItem"
                     :available-fields="availableFields"
@@ -7348,24 +8204,16 @@ const dependableFields = computed(() => {
                       :placeholder="$t('form-design.qrcode.logoUrlPlaceholder')"
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 条形码属性 -->
               <template v-if="activeItem.type === 'barcode-generator'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('barcode')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.barcode.settings')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.barcode.settings')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('barcode')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('barcode')">
                   <CodeDisplaySettings
                     :active-item="activeItem"
                     :available-fields="availableFields"
@@ -7412,24 +8260,16 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.barcode.backgroundColor')">
                     <ElColorPicker v-model="activeItem.props.backgroundColor" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 扫码录入属性 -->
               <template v-if="activeItem.type === 'scan-input'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('scanInput')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.scanInput.settings')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.scanInput.settings')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('scanInput')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('scanInput')">
                   <ElFormItem :label="$t('form-design.scanInput.scanMode')">
                     <ElSelect v-model="activeItem.props.scanMode">
                       <ElOption value="all" :label="$t('form-design.scanInput.scanModeAll')" />
@@ -7469,24 +8309,269 @@ const dependableFields = computed(() => {
                       controls-position="right"
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
+              </template>
+
+              <!-- ZqMark 编辑器属性 -->
+              <template v-if="activeItem.type === 'zq-mark'">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.zqMarkProps')"
+                  :default-expanded="true"
+                >
+                  <ElFormItem :label="$t('form-design.attribute.minHeight')">
+                    <ElInputNumber
+                      v-model="activeItem.props.minHeight"
+                      :min="240"
+                      :max="1200"
+                      :step="20"
+                      controls-position="right"
+                      class="w-full"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.zqMarkDocumentTitle')">
+                    <ElInput
+                      v-model="activeItem.props.documentTitle"
+                      :placeholder="$t('form-design.attribute.zqMarkDocumentTitlePlaceholder')"
+                      clearable
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.zqMarkShowToolbar')">
+                    <ElSwitch
+                      :model-value="activeItem.props.showToolbar ?? true"
+                      @update:model-value="updateZqMarkShowToolbar"
+                    />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props.showToolbar ?? true"
+                    :label="$t('form-design.attribute.zqMarkShowExport')"
+                  >
+                    <ElSwitch v-model="activeItem.props.showExport" />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props.showToolbar ?? true"
+                    :label="$t('form-design.attribute.zqMarkShowSourceToggle')"
+                  >
+                    <ElSwitch v-model="activeItem.props.showSourceToggle" />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props.showToolbar ?? true"
+                    :label="$t('form-design.attribute.zqMarkShowOutline')"
+                  >
+                    <ElSwitch v-model="activeItem.props.showOutline" />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="
+                      (activeItem.props.showToolbar ?? true) &&
+                      (activeItem.props.showOutline ?? true)
+                    "
+                    :label="$t('form-design.attribute.zqMarkOutlineLayout')"
+                  >
+                    <ElRadioGroup
+                      :model-value="getZqMarkOutlineMode(activeItem.props)"
+                      class="w-full"
+                      @update:model-value="updateZqMarkOutlineMode"
+                    >
+                      <ElRadioButton value="left">
+                        {{ $t('form-design.attribute.zqMarkOutlineLeft') }}
+                      </ElRadioButton>
+                      <ElRadioButton value="right">
+                        {{ $t('form-design.attribute.zqMarkOutlineRight') }}
+                      </ElRadioButton>
+                      <ElRadioButton value="hidden">
+                        {{ $t('form-design.attribute.zqMarkOutlineHidden') }}
+                      </ElRadioButton>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                </ZqCollapsePanel>
+              </template>
+
+              <!-- 代码编辑属性 -->
+              <template v-if="activeItem.type === 'code-editor'">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.codeEditor.settings')"
+                  :default-expanded="true"
+                >
+                  <ElFormItem :label="$t('form-design.codeEditor.language')">
+                    <ElSelect v-model="activeItem.props.language">
+                      <ElOption
+                        v-for="lang in supportedLanguages"
+                        :key="lang"
+                        :value="lang"
+                        :label="lang"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.theme')">
+                    <ElSelect v-model="activeItem.props.theme">
+                      <ElOption
+                        value="auto"
+                        :label="$t('form-design.codeEditor.themeAuto')"
+                      />
+                      <ElOption
+                        value="light"
+                        :label="$t('form-design.codeEditor.themeLight')"
+                      />
+                      <ElOption
+                        value="dark"
+                        :label="$t('form-design.codeEditor.themeDark')"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.height')">
+                    <ElInputNumber
+                      v-model="activeItem.props.height"
+                      :min="80"
+                      :max="800"
+                      :step="20"
+                      controls-position="right"
+                      class="w-full"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.minHeight')">
+                    <ElInputNumber
+                      v-model="activeItem.props.minHeight"
+                      :min="60"
+                      :max="600"
+                      :step="20"
+                      controls-position="right"
+                      class="w-full"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.tabSize')">
+                    <ElInputNumber
+                      v-model="activeItem.props.tabSize"
+                      :min="1"
+                      :max="8"
+                      :step="1"
+                      controls-position="right"
+                      class="w-full"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.lineNumbers')">
+                    <ElSwitch v-model="activeItem.props.lineNumbers" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.lineWrapping')">
+                    <ElSwitch v-model="activeItem.props.lineWrapping" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.foldGutter')">
+                    <ElSwitch v-model="activeItem.props.foldGutter" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.highlightActiveLine')">
+                    <ElSwitch v-model="activeItem.props.highlightActiveLine" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.bracketMatching')">
+                    <ElSwitch v-model="activeItem.props.bracketMatching" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.codeEditor.autocompletion')">
+                    <ElSwitch v-model="activeItem.props.autocompletion" />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.readonly')">
+                    <ElSwitch v-model="activeItem.props.readonly" />
+                  </ElFormItem>
+                </ZqCollapsePanel>
+              </template>
+
+              <!-- JSON 可视化编辑属性 -->
+              <template v-if="activeItem.type === 'json-visual-editor'">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.jsonVisualEditor.settings')"
+                  :default-expanded="true"
+                >
+                  <ElFormItem :label="$t('form-design.jsonVisualEditor.displayMode')">
+                    <ElSelect v-model="activeItem.props.displayMode">
+                      <ElOption
+                        value="dialog"
+                        :label="$t('form-design.jsonVisualEditor.displayDialog')"
+                      />
+                      <ElOption
+                        value="inline"
+                        :label="$t('form-design.jsonVisualEditor.displayInline')"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.jsonVisualEditor.defaultMode')">
+                    <ElSelect v-model="activeItem.props.defaultMode">
+                      <ElOption
+                        value="visual"
+                        :label="$t('form-design.jsonVisualEditor.modeVisual')"
+                      />
+                      <ElOption
+                        value="json"
+                        :label="$t('form-design.jsonVisualEditor.modeJson')"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <template v-if="activeItem.props.displayMode === 'dialog'">
+                    <ElFormItem :label="$t('form-design.jsonVisualEditor.dialogTitle')">
+                      <ElInput
+                        v-model="activeItem.props.dialogTitle"
+                        clearable
+                        :placeholder="$t('common.jsonVisualEditor.dialogTitle')"
+                      />
+                    </ElFormItem>
+                    <ElFormItem :label="$t('form-design.jsonVisualEditor.dialogWidth')">
+                      <ElInput
+                        v-model="activeItem.props.dialogWidth"
+                        clearable
+                        placeholder="900px"
+                      />
+                    </ElFormItem>
+                  </template>
+                  <ElFormItem :label="$t('form-design.jsonVisualEditor.height')">
+                    <ElInputNumber
+                      v-model="activeItem.props.height"
+                      :min="80"
+                      :max="800"
+                      :step="20"
+                      controls-position="right"
+                      class="w-full"
+                    />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props.displayMode !== 'dialog'"
+                    :label="$t('form-design.jsonVisualEditor.minHeight')"
+                  >
+                    <ElInputNumber
+                      v-model="activeItem.props.minHeight"
+                      :min="80"
+                      :max="600"
+                      :step="20"
+                      controls-position="right"
+                      class="w-full"
+                    />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props.displayMode !== 'dialog'"
+                    :label="$t('form-design.jsonVisualEditor.visualMaxHeight')"
+                  >
+                    <ElInput
+                      v-model="activeItem.props.visualMaxHeight"
+                      placeholder="360px"
+                      clearable
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.jsonVisualEditor.rootAsObject')">
+                    <ElSwitch
+                      v-model="activeItem.props.rootAsObject"
+                      @change="handleJsonRootAsObjectChange"
+                    />
+                  </ElFormItem>
+                  <ElFormItem :label="$t('form-design.attribute.readonly')">
+                    <ElSwitch v-model="activeItem.props.readonly" />
+                  </ElFormItem>
+                </ZqCollapsePanel>
               </template>
 
               <!-- AI图片识别属性 -->
               <template v-if="activeItem.type === 'ai-image-ocr'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('aiOcr')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.aiOcrProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.aiOcrProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('aiOcr')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('aiOcr')">
                   <ElFormItem
                     :label="$t('form-design.attribute.aiOcrAcceptFileTypes')"
                   >
@@ -7539,6 +8624,24 @@ const dependableFields = computed(() => {
                         :key="key"
                         :label="template.name"
                         :value="key"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+
+                  <ElFormItem
+                    :label="$t('form-design.attribute.aiOcrConfirmMode')"
+                  >
+                    <ElSelect
+                      v-model="activeItem.aiOcrConfig.confirmMode"
+                      class="w-full"
+                    >
+                      <ElOption
+                        :label="$t('form-design.attribute.aiOcrAutoFill')"
+                        value="auto"
+                      />
+                      <ElOption
+                        :label="$t('form-design.attribute.aiOcrManualConfirm')"
+                        value="manual"
                       />
                     </ElSelect>
                   </ElFormItem>
@@ -7657,7 +8760,7 @@ const dependableFields = computed(() => {
                       "
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
 
                 <!-- Schema 配置 Dialog -->
                 <SchemaConfigDialog
@@ -7669,21 +8772,11 @@ const dependableFields = computed(() => {
 
               <!-- 表格选择器属性 -->
               <template v-if="activeItem.type === 'table-selector'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('tableSelector')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.tableSelectorProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.tableSelectorProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('tableSelector')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('tableSelector')">
                   <ElFormItem :label="$t('form-design.attribute.multiple')">
                     <ElSwitch v-model="activeItem.props.multiple" />
                   </ElFormItem>
@@ -7714,25 +8807,46 @@ const dependableFields = computed(() => {
                   >
                     {{ $t('form-design.attribute.tableColumns') }}
                   </div>
-                  <div class="mb-2 flex items-center justify-between">
-                    <span class="text-xs text-[var(--el-text-color-secondary)]">
-                      {{ $t('form-design.attribute.tableColumns') }}
-                    </span>
-                    <ElButton
-                      type="primary"
-                      link
-                      size="small"
-                      @click="addTableSelectorColumn"
-                      :disabled="tableSelectorAvailableFields.length === 0"
-                    >
-                      {{ $t('form-design.attribute.addColumn') }}
-                    </ElButton>
+                  <div class="mb-2 flex items-center justify-end gap-1">
+                      <ElButton
+                        v-if="needsProbeTableSelectorFields"
+                        type="primary"
+                        link
+                        size="small"
+                        :loading="loadingTableSelectorFields"
+                        @click="probeTableSelectorFields"
+                      >
+                        {{
+                          loadingTableSelectorFields
+                            ? $t('form-design.attribute.probingTableSelectorFields')
+                            : $t('form-design.attribute.probeTableSelectorFields')
+                        }}
+                      </ElButton>
+                      <ElButton
+                        type="primary"
+                        link
+                        size="small"
+                        @click="addTableSelectorColumn"
+                        :disabled="!canConfigureTableSelectorColumns"
+                      >
+                        {{ $t('form-design.attribute.addColumn') }}
+                      </ElButton>
                   </div>
                   <div
-                    v-if="tableSelectorAvailableFields.length === 0"
+                    v-if="!canConfigureTableSelectorColumns"
                     class="mb-2 rounded bg-[var(--el-fill-color-light)] p-2 text-xs text-[var(--el-text-color-secondary)]"
                   >
                     {{ $t('form-design.attribute.selectDataSourceFirst') }}
+                  </div>
+                  <div
+                    v-else-if="
+                      needsProbeTableSelectorFields &&
+                      !loadingTableSelectorFields &&
+                      tableSelectorProbedFields.length === 0
+                    "
+                    class="mb-2 rounded bg-[var(--el-fill-color-light)] p-2 text-xs text-[var(--el-text-color-secondary)]"
+                  >
+                    {{ $t('form-design.attribute.probeTableSelectorFieldsHint') }}
                   </div>
                   <div
                     v-for="(col, index) in activeItem.tableSelectorConfig
@@ -7741,14 +8855,15 @@ const dependableFields = computed(() => {
                     class="mb-2 flex items-center gap-2"
                   >
                     <ElSelect
-                      :model-value="col.field"
+                      v-model="col.field"
                       :placeholder="$t('form-design.attribute.columnField')"
                       size="small"
                       class="flex-1"
                       filterable
-                      @change="
-                        (val: string) => handleColumnFieldChange(col, val)
-                      "
+                      allow-create
+                      default-first-option
+                      clearable
+                      @change="(val: string) => handleColumnFieldChange(col, val)"
                     >
                       <ElOption
                         v-for="field in tableSelectorAvailableFields"
@@ -7757,6 +8872,12 @@ const dependableFields = computed(() => {
                         :value="field.field"
                       />
                     </ElSelect>
+                    <ElInput
+                      v-model="col.label"
+                      :placeholder="$t('form-design.attribute.columnLabel')"
+                      size="small"
+                      class="w-28"
+                    />
                     <ElInputNumber
                       v-model="col.width"
                       :placeholder="$t('form-design.attribute.columnWidth')"
@@ -7789,11 +8910,13 @@ const dependableFields = computed(() => {
                       "
                       multiple
                       filterable
+                      allow-create
+                      default-first-option
                       clearable
                       collapse-tags
                       collapse-tags-tooltip
                       class="w-full"
-                      :disabled="tableSelectorAvailableFields.length === 0"
+                      :disabled="!canConfigureTableSelectorColumns"
                     >
                       <ElOption
                         v-for="field in tableSelectorAvailableFields"
@@ -7803,24 +8926,16 @@ const dependableFields = computed(() => {
                       />
                     </ElSelect>
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 表单选择器属性 -->
               <template v-if="activeItem.type === 'form-selector'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('formSelector')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.formSelectorProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.formSelectorProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('formSelector')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('formSelector')">
                   <ElFormItem :label="$t('form-design.attribute.formCode')">
                     <ElSelect
                       v-model="activeItem.formSelectorConfig!.formCode"
@@ -7829,7 +8944,7 @@ const dependableFields = computed(() => {
                       clearable
                       :loading="loadingPublishedForms"
                       class="w-full"
-                      @focus="loadPublishedFormList"
+                      @focus="() => loadPublishedFormList()"
                       @change="handleFormSelectorFormChange"
                     >
                       <ElOption
@@ -7856,6 +8971,36 @@ const dependableFields = computed(() => {
                       </ElOption>
                     </ElSelect>
                   </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.formSelectorConfig!.formCode"
+                    :label="$t('form-design.attribute.formSelectorListView')"
+                  >
+                    <ElSelect
+                      v-model="activeItem.formSelectorConfig!.viewId"
+                      :placeholder="$t('form-design.attribute.selectListView')"
+                      filterable
+                      clearable
+                      :loading="loadingFormSelectorViews"
+                      class="w-full"
+                      :disabled="formSelectorTargetListViews.length === 0"
+                    >
+                      <ElOption
+                        v-for="view in formSelectorTargetListViews"
+                        :key="view.id"
+                        :label="getFormSelectorListViewLabel(view)"
+                        :value="view.id"
+                      />
+                    </ElSelect>
+                    <div
+                      v-if="
+                        !loadingFormSelectorViews &&
+                        formSelectorTargetListViews.length === 0
+                      "
+                      class="text-muted-foreground mt-1 text-xs"
+                    >
+                      {{ $t('form-design.attribute.noListViewAvailable') }}
+                    </div>
+                  </ElFormItem>
                   <ElFormItem :label="$t('form-design.attribute.valueField')">
                     <ElSelect
                       v-model="activeItem.formSelectorConfig!.valueField"
@@ -7864,7 +9009,11 @@ const dependableFields = computed(() => {
                       "
                       filterable
                       class="w-full"
-                      :disabled="formSelectorAvailableFields.length === 0"
+                      :loading="loadingPublishedForms"
+                      :disabled="
+                        !loadingPublishedForms &&
+                        formSelectorAvailableFields.length === 0
+                      "
                     >
                       <ElOption
                         v-for="field in formSelectorAvailableFields"
@@ -7876,13 +9025,20 @@ const dependableFields = computed(() => {
                   </ElFormItem>
                   <ElFormItem :label="$t('form-design.attribute.labelField')">
                     <ElSelect
-                      v-model="activeItem.formSelectorConfig!.labelField"
+                      v-model="formSelectorLabelFieldsModel"
                       :placeholder="
-                        $t('form-design.attribute.selectLabelField')
+                        $t('form-design.attribute.selectLabelFields')
                       "
                       filterable
+                      multiple
+                      collapse-tags
+                      collapse-tags-tooltip
                       class="w-full"
-                      :disabled="formSelectorAvailableFields.length === 0"
+                      :loading="loadingPublishedForms"
+                      :disabled="
+                        !loadingPublishedForms &&
+                        formSelectorAvailableFields.length === 0
+                      "
                     >
                       <ElOption
                         v-for="field in formSelectorAvailableFields"
@@ -7891,6 +9047,27 @@ const dependableFields = computed(() => {
                         :value="field.field"
                       />
                     </ElSelect>
+                    <div
+                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
+                    >
+                      {{ $t('form-design.attribute.labelFieldsTip') }}
+                    </div>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="formSelectorLabelFieldsModel.length > 1"
+                    :label="$t('form-design.attribute.labelSeparator')"
+                  >
+                    <ElInput
+                      v-model="formSelectorLabelSeparatorModel"
+                      :placeholder="DEFAULT_LABEL_SEPARATOR"
+                      maxlength="10"
+                      class="w-full"
+                    />
+                    <div
+                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
+                    >
+                      {{ $t('form-design.attribute.labelSeparatorTip') }}
+                    </div>
                   </ElFormItem>
                   <ElFormItem :label="$t('form-design.attribute.multiple')">
                     <ElSwitch v-model="activeItem.props.multiple" />
@@ -7948,22 +9125,162 @@ const dependableFields = computed(() => {
                     />
                   </ElFormItem>
 
-                  <!-- 关联自动填充 -->
-                  <div
-                    class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                    @click="toggleSection('reverseAutoFill')"
+                  <!-- 表单选择器：栅格模式配置 -->
+                  <ElFormItem label="显示模式">
+                    <ElRadioGroup v-model="activeItem.props.displayMode" size="small">
+                      <ElRadioButton label="table">表格</ElRadioButton>
+                      <ElRadioButton label="grid">栅格卡片</ElRadioButton>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props?.displayMode === 'grid'"
+                    label="栅格列数"
                   >
-                    <span class="font-bold">{{
-                      $t('form-design.attribute.reverseAutoFillProps')
-                    }}</span>
-                    <ElIcon class="h-4 w-4">
-                      <ArrowDown
-                        v-if="activeSections.includes('reverseAutoFill')"
+                    <ElSlider
+                      v-model="activeItem.props.gridColumns"
+                      :min="2"
+                      :max="6"
+                      :step="1"
+                      show-input
+                      size="small"
+                    />
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props?.displayMode === 'grid'"
+                    label="外观方案"
+                  >
+                    <ElRadioGroup v-model="activeItem.props.appearanceScheme" size="small">
+                      <ElRadioButton label="card">卡片</ElRadioButton>
+                      <ElRadioButton label="bordered">边框</ElRadioButton>
+                      <ElRadioButton label="compact">紧凑</ElRadioButton>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props?.displayMode === 'grid'"
+                    label="标题字段(突出)"
+                  >
+                    <ElSelect
+                      v-model="activeItem.props.cardTitleField"
+                      clearable
+                      filterable
+                      size="small"
+                      class="w-full"
+                      placeholder="默认同值字段"
+                    >
+                      <ElOption
+                        v-for="f in formSelectorAvailableFields"
+                        :key="f.field"
+                        :label="(f.label || f.field) + ' (' + f.field + ')'"
+                        :value="f.field"
                       />
-                      <ArrowRight v-else />
-                    </ElIcon>
-                  </div>
-                  <div v-show="activeSections.includes('reverseAutoFill')">
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props?.displayMode === 'grid'"
+                    label="卡片展示字段"
+                  >
+                    <div class="space-y-2">
+                      <div
+                        v-for="(cf, idx) in (activeItem.props?.cardFields || [])"
+                        :key="idx"
+                        class="flex items-center gap-2"
+                      >
+                        <ElSelect
+                          v-model="activeItem.props.cardFields[idx]"
+                          filterable
+                          size="small"
+                          class="flex-1"
+                        >
+                          <ElOption
+                            v-for="f in formSelectorAvailableFields"
+                            :key="f.field"
+                            :label="(f.label || f.field) + ' (' + f.field + ')'"
+                            :value="f.field"
+                          />
+                        </ElSelect>
+                        <ElButton
+                          size="small"
+                          text
+                          :disabled="idx === 0"
+                          @click="moveCardField(idx, -1)"
+                        >
+                          ↑
+                        </ElButton>
+                        <ElButton
+                          size="small"
+                          text
+                          :disabled="idx === activeItem.props.cardFields.length - 1"
+                          @click="moveCardField(idx, 1)"
+                        >
+                          ↓
+                        </ElButton>
+                        <ElButton
+                          size="small"
+                          text
+                          type="danger"
+                          @click="removeCardField(idx)"
+                        >
+                          ×
+                        </ElButton>
+                      </div>
+                      <ElSelect
+                        v-model="cardFieldToAdd"
+                        filterable
+                        clearable
+                        size="small"
+                        class="w-full"
+                        placeholder="添加展示字段"
+                        @change="onAddCardField"
+                      >
+                        <ElOption
+                          v-for="f in formSelectorAvailableFields"
+                          :key="f.field"
+                          :label="(f.label || f.field) + ' (' + f.field + ')'"
+                          :value="f.field"
+                        />
+                      </ElSelect>
+                    </div>
+                  </ElFormItem>
+                  <ElFormItem label="可勾选判定字段">
+                    <ElSelect
+                      v-model="activeItem.props.selectableField"
+                      clearable
+                      filterable
+                      size="small"
+                      class="w-full"
+                      placeholder="不选则全部可选"
+                    >
+                      <ElOption
+                        v-for="f in formSelectorAvailableFields"
+                        :key="f.field"
+                        :label="(f.label || f.field) + ' (' + f.field + ')'"
+                        :value="f.field"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem label="白名单可选值">
+                    <ElSelect
+                      v-model="activeItem.props.selectableValues"
+                      multiple
+                      filterable
+                      allow-create
+                      default-first-option
+                      size="small"
+                      class="w-full"
+                      placeholder="如 RR"
+                    />
+                  </ElFormItem>
+                  <ElFormItem label="空值可选">
+                    <ElSwitch v-model="activeItem.props.emptySelectable" />
+                  </ElFormItem>
+
+                  <!-- 关联自动填充 -->
+                  <ZqCollapsePanel
+                    class="mb-2 mt-4"
+                    :title="$t('form-design.attribute.reverseAutoFillProps')"
+                    :default-expanded="true"
+                    :bordered="false"
+                  >
                     <ElFormItem
                       :label="$t('form-design.attribute.enableReverseAutoFill')"
                     >
@@ -8064,196 +9381,26 @@ const dependableFields = computed(() => {
                         {{ $t('form-design.attribute.reverseAutoFillSyncFilters') }}
                       </ElButton>
                     </template>
-                  </div>
+                  </ZqCollapsePanel>
 
-                  <!-- 弹窗过滤条件 -->
-                  <div
-                    class="mb-2 mt-3 pt-2 text-xs font-bold text-[var(--el-text-color-primary)]"
-                  >
-                    {{ $t('form-design.attribute.formSelectorDialogFilters') }}
-                  </div>
-                  <div class="mb-2 flex items-center justify-between">
-                    <span
-                      class="text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      {{ $t('form-design.attribute.formSelectorDialogFiltersTip') }}
-                    </span>
-                    <ElButton
-                      type="primary"
-                      link
-                      size="small"
-                      @click="addFormSelectorFilter"
-                    >
-                      {{ $t('form-design.attribute.addFilter') }}
-                    </ElButton>
-                  </div>
-                  <div
-                    v-for="(filter, filterIndex) in (activeItem
-                      .formSelectorConfig?.formFilters || []) as FormDataFilter[]"
-                    :key="filterIndex"
-                    class="mb-2 rounded border border-[var(--el-border-color)] p-2"
-                  >
-                    <div class="mb-2 flex items-center justify-between">
-                      <span
-                        class="text-xs text-[var(--el-text-color-secondary)]"
-                      >
-                        {{ $t('form-design.attribute.filterCondition') }}
-                        {{ Number(filterIndex) + 1 }}
-                      </span>
-                      <ElButton
-                        type="danger"
-                        link
-                        size="small"
-                        :icon="Delete"
-                        @click="removeFormSelectorFilter(Number(filterIndex))"
-                      />
-                    </div>
-                    <ElFormItem
-                      v-if="filterNeedsValue(filter)"
-                      :label="$t('form-design.attribute.filterValueSource')"
-                      class="mb-2"
-                    >
-                      <ElSelect
-                        :model-value="filter.valueSource || 'field'"
-                        class="w-full"
-                        size="small"
-                        @change="setFilterValueSource(filter, $event)"
-                      >
-                        <ElOption
-                          :label="
-                            $t('form-design.attribute.filterValueSourceField')
-                          "
-                          value="field"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-design.attribute.filterValueSourceFixed')
-                          "
-                          value="fixed"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
-                    <ElFormItem
-                      v-if="
-                        filterNeedsValue(filter) && !isFixedValueFilter(filter)
-                      "
-                      :label="$t('form-design.attribute.filterSourceField')"
-                      class="mb-2"
-                    >
-                      <ElSelect
-                        v-model="filter.sourceField"
-                        :placeholder="
-                          $t('form-design.attribute.selectSourceField')
-                        "
-                        filterable
-                        class="w-full"
-                        size="small"
-                      >
-                        <ElOption
-                          v-for="field in dependableFieldsForReverseAutoFill"
-                          :key="field.value"
-                          :label="field.label"
-                          :value="field.value"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
-                    <ElFormItem
-                      v-if="
-                        filterNeedsValue(filter) && isFixedValueFilter(filter)
-                      "
-                      :label="$t('form-design.attribute.filterFixedValue')"
-                      class="mb-2"
-                    >
-                      <ElInput
-                        v-model="filter.fixedValue"
-                        :placeholder="
-                          $t('form-design.attribute.filterFixedValuePlaceholder')
-                        "
-                        clearable
-                        class="w-full"
-                        size="small"
-                      />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-design.attribute.filterTargetField')"
-                      class="mb-2"
-                    >
-                      <ElSelect
-                        v-model="filter.targetField"
-                        :placeholder="
-                          $t('form-design.attribute.selectTargetField')
-                        "
-                        filterable
-                        class="w-full"
-                        size="small"
-                        :disabled="formSelectorAvailableFields.length === 0"
-                      >
-                        <ElOption
-                          v-for="field in formSelectorAvailableFields"
-                          :key="field.field"
-                          :label="`${field.label} (${field.field})`"
-                          :value="field.field"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-design.attribute.filterType')"
-                    >
-                      <ElSelect
-                        v-model="filter.filterType"
-                        class="w-full"
-                        size="small"
-                      >
-                        <ElOption
-                          :label="
-                            $t(
-                              'form-design.attribute.conditionBuilder.operators.equals',
-                            )
-                          "
-                          value="eq"
-                        />
-                        <ElOption
-                          :label="
-                            $t(
-                              'form-design.attribute.conditionBuilder.operators.notEquals',
-                            )
-                          "
-                          value="ne"
-                        />
-                        <ElOption
-                          :label="
-                            $t(
-                              'form-design.attribute.conditionBuilder.operators.contains',
-                            )
-                          "
-                          value="like"
-                        />
-                        <!-- 为空 / 不为空：后端 dynamic_sql_builder 支持 null/not_null（→ IS NULL），
-                             但下拉此前只暴露 eq/ne/like，导致「检验批为空」这类过滤配不了。
-                             文案直接用中文（i18n 里无对应 key，用 key 会显示成 key 文本）。 -->
-                        <ElOption label="为空" value="null" />
-                        <ElOption label="不为空" value="not_null" />
-                      </ElSelect>
-                    </ElFormItem>
-                  </div>
-                </div>
+                  <FormDataSourceFilterEditor
+                    v-if="activeItem.formSelectorConfig"
+                    :settings="activeItem.formSelectorConfig"
+                    :target-fields="formSelectorAvailableFields"
+                    :form-fields="dependableFieldsForReverseAutoFill"
+                    :title="$t('form-design.attribute.formSelectorDialogFilters')"
+                    :tip="$t('form-design.attribute.formSelectorDialogFiltersTip')"
+                  />
+                </ZqCollapsePanel>
               </template>
 
               <!-- 文件选择属性 -->
               <template v-if="activeItem.type === 'file-selector'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('file')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.fileProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.fileProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('file')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('file')">
                   <ElFormItem :label="$t('form-design.attribute.multiple')">
                     <ElSwitch v-model="activeItem.props.multiple" />
                   </ElFormItem>
@@ -8380,24 +9527,16 @@ const dependableFields = computed(() => {
                       />
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 警告提示属性 -->
               <template v-if="activeItem.type === 'alert'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('alert')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.alertProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.alertProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('alert')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('alert')">
                   <ElFormItem :label="$t('form-design.attribute.label')">
                     <ElInput v-model="activeItem.props.title" />
                   </ElFormItem>
@@ -8426,24 +9565,16 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.center')">
                     <ElSwitch v-model="activeItem.props.center" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 按钮属性 -->
               <template v-if="activeItem.type === 'button'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('button')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.buttonProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.buttonProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('button')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('button')">
                   <ElFormItem :label="$t('form-design.attribute.buttonText')">
                     <ElInput v-model="activeItem.props.buttonText" />
                   </ElFormItem>
@@ -8482,26 +9613,16 @@ const dependableFields = computed(() => {
                   <ElFormItem :label="$t('form-design.attribute.disabled')">
                     <ElSwitch v-model="activeItem.props.disabled" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 下拉按钮属性 -->
               <template v-if="activeItem.type === 'button-dropdown'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('buttonDropdown')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.buttonDropdown')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.buttonDropdown')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('buttonDropdown')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('buttonDropdown')">
                   <ElFormItem
                     :label="$t('form-design.attribute.buttonDropdown.triggerText')"
                   >
@@ -8611,26 +9732,22 @@ const dependableFields = computed(() => {
                       </ElCheckbox>
                     </div>
                   </div>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 按钮/菜单项动作配置 -->
               <template v-if="buttonActionProps">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('buttonAction')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    activeItem.type === 'button-dropdown'
-                      ? $t('form-design.attribute.buttonDropdown.menuItemAction')
-                      : $t('form-design.attribute.buttonAction')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('buttonAction')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('buttonAction')">
+                  <template #title>
+                    <span>{{
+                      activeItem.type === 'button-dropdown'
+                        ? $t('form-design.attribute.buttonDropdown.menuItemAction')
+                        : $t('form-design.attribute.buttonAction')
+                    }}</span>
+                  </template>
                   <ElFormItem :label="$t('form-design.attribute.buttonAction')">
                     <ElSelect
                       v-model="buttonActionProps.actionType"
@@ -8659,6 +9776,12 @@ const dependableFields = computed(() => {
                           $t('form-design.attribute.buttonActionGenerateDocument')
                         "
                         value="generateDocument"
+                      />
+                      <ElOption
+                        :label="
+                          $t('form-design.attribute.buttonActionPrintTemplate')
+                        "
+                        value="printTemplate"
                       />
                       <ElOption
                         :label="
@@ -8714,7 +9837,7 @@ const dependableFields = computed(() => {
                         filterable
                         :loading="loadingDataSource"
                         class="w-full"
-                        @focus="loadDataSourceList"
+                        @focus="() => loadDataSourceList()"
                         @change="handleButtonDataSourceChange"
                       >
                         <ElOption
@@ -8873,7 +9996,7 @@ const dependableFields = computed(() => {
                         clearable
                         class="w-full"
                         :loading="loadingWorkflowList"
-                        @focus="loadWorkflowList"
+                        @focus="() => loadWorkflowList()"
                         @change="handleButtonWorkflowChange"
                       >
                         <ElOption
@@ -9076,26 +10199,106 @@ const dependableFields = computed(() => {
                       </div>
                     </ElFormItem>
                   </template>
-                </div>
+                  <!-- 打印：绑定打印模板 -->
+                  <template v-if="buttonActionProps.actionType === 'printTemplate'">
+                    <ElFormItem
+                      :label="$t('form-manager.listDesign.bindPrintTemplates')"
+                    >
+                      <ElSelect
+                        v-model="buttonActionProps.actionPrintTemplateIds"
+                        multiple
+                        filterable
+                        clearable
+                        collapse-tags
+                        collapse-tags-tooltip
+                        class="w-full"
+                        :loading="printTemplatesLoading"
+                        :placeholder="
+                          $t(
+                            'form-manager.listDesign.bindPrintTemplatesPlaceholder',
+                          )
+                        "
+                        @visible-change="
+                          (visible: boolean) => visible && loadPrintTemplates()
+                        "
+                      >
+                        <ElOption
+                          v-for="tpl in printTemplates"
+                          :key="tpl.id"
+                          :label="`${tpl.name} (${tpl.code})`"
+                          :value="tpl.id"
+                        />
+                      </ElSelect>
+                      <div
+                        class="mt-1 text-xs text-[var(--el-text-color-placeholder)]"
+                      >
+                        {{
+                          $t('form-manager.listDesign.bindPrintTemplatesHint')
+                        }}
+                      </div>
+                      <div
+                        v-if="
+                          !printTemplatesLoading && printTemplates.length === 0
+                        "
+                        class="mt-1 text-xs text-[var(--el-text-color-placeholder)]"
+                      >
+                        {{ $t('form-design.attribute.buttonPrintTemplateEmpty') }}
+                      </div>
+                    </ElFormItem>
+                    <ElFormItem
+                      v-if="
+                        buttonActionProps.actionPrintTemplateIds?.length &&
+                        (buttonPrintParamSchemaLoading ||
+                          buttonPrintParamSchema.length > 0)
+                      "
+                      :label="$t('print-manager.params.buttonDefaultsTitle')"
+                    >
+                      <div
+                        v-loading="buttonPrintParamSchemaLoading"
+                        class="w-full"
+                      >
+                        <PrintParamPresetForm
+                          v-if="buttonPrintParamSchema.length > 0"
+                          v-model="buttonPrintParamsModel"
+                          :schema="buttonPrintParamSchema"
+                          :field-options="allFormFields"
+                        />
+                        <div
+                          class="mt-1 text-xs text-[var(--el-text-color-placeholder)]"
+                        >
+                          {{ $t('print-manager.params.buttonDefaultsHint') }}
+                        </div>
+                      </div>
+                    </ElFormItem>
+                    <div
+                      v-else-if="
+                        buttonActionProps.actionPrintTemplateIds?.length &&
+                        !buttonPrintParamSchemaLoading &&
+                        buttonPrintParamSchemaLoadFailed
+                      "
+                      class="mb-3 text-xs text-[var(--el-color-warning)]"
+                    >
+                      {{ $t('print-manager.params.schemaLoadFailed') }}
+                    </div>
+                    <div
+                      v-else-if="
+                        buttonActionProps.actionPrintTemplateIds?.length &&
+                        !buttonPrintParamSchemaLoading
+                      "
+                      class="mb-3 text-xs text-[var(--el-text-color-placeholder)]"
+                    >
+                      {{ $t('print-manager.params.buttonDefaultsEmpty') }}
+                    </div>
+                  </template>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 时间线属性 -->
               <template v-if="activeItem.type === 'timeline'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('timeline')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.timeline')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('timeline')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('timeline')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.timeline')"
+                  :default-expanded="true"
                 >
                   <ElFormItem :label="$t('form-design.attribute.sort')">
                     <ElSwitch v-model="activeItem.props.reverse" />
@@ -9193,26 +10396,15 @@ const dependableFields = computed(() => {
                       </div>
                     </template>
                   </draggable>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 子表单属性 -->
               <template v-if="activeItem.type === 'sub-table'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('subtable')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.subTable')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('subtable')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('subtable')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.subTable')"
+                  :default-expanded="true"
                 >
                   <!-- 关联从表选择器 -->
                   <ElFormItem
@@ -9277,6 +10469,20 @@ const dependableFields = computed(() => {
                       class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
                     >
                       {{ $t('form-design.attribute.subTable.requiredTip') }}
+                    </div>
+                  </ElFormItem>
+                  <ElFormItem
+                    v-if="activeItem.props.required"
+                    :label="$t('form-design.attribute.requiredCondition')"
+                  >
+                    <ConditionBuilder
+                      v-model="activeItem.requiredCondition"
+                      :fields="dependableFields"
+                    />
+                    <div
+                      class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
+                    >
+                      {{ $t('form-design.attribute.requiredConditionTip') }}
                     </div>
                   </ElFormItem>
                   <ElFormItem :label="$t('form-design.attribute.displayMode')">
@@ -9554,6 +10760,258 @@ const dependableFields = computed(() => {
                   <div
                     class="mb-2 text-xs font-bold text-[var(--el-text-color-secondary)]"
                   >
+                    {{ $t('form-design.attribute.subTable.nestedChildTables') }}
+                  </div>
+                  <div
+                    class="mb-2 text-[10px] text-[var(--el-text-color-secondary)]"
+                  >
+                    {{ $t('form-design.attribute.subTable.nestedChildTablesTip') }}
+                  </div>
+                  <ElFormItem
+                    :label="$t('form-design.attribute.subTable.nestHostOnly')"
+                  >
+                    <ElSwitch
+                      :model-value="!!activeItem.props.nestHostOnly"
+                      @update:model-value="
+                        (v: boolean) => {
+                          activeItem.props.nestHostOnly = v;
+                          // 仅作列定义时不应再配置嵌套孙表
+                          if (v) {
+                            activeItem.props.nestedChildTables = [];
+                          }
+                        }
+                      "
+                    />
+                    <div
+                      class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
+                    >
+                      {{ $t('form-design.attribute.subTable.nestHostOnlyTip') }}
+                    </div>
+                  </ElFormItem>
+                  <template v-if="!activeItem.props.nestHostOnly">
+                  <div class="mb-2 flex justify-end">
+                    <ElButton plain size="small" @click="addNestedChildTable">
+                      {{ $t('form-design.attribute.subTable.addNestedChild') }}
+                    </ElButton>
+                  </div>
+                  <div
+                    v-if="
+                      (activeItem.props.nestedChildTables || []).length === 0
+                    "
+                    class="text-muted-foreground mb-2 text-xs"
+                  >
+                    —
+                  </div>
+                  <div
+                    v-for="(nested, nestedIndex) in activeItem.props
+                      .nestedChildTables || []"
+                    :key="nested.id || nestedIndex"
+                    class="mb-3 rounded border border-[var(--el-border-color-lighter)] p-2"
+                  >
+                    <div class="mb-2 flex items-center justify-between">
+                      <span class="text-xs font-medium">
+                        {{
+                          $t('form-design.attribute.subTable.nestedChildTables')
+                        }}
+                        #{{ nestedIndex + 1 }}
+                      </span>
+                      <ElButton
+                        type="danger"
+                        link
+                        size="small"
+                        @click="removeNestedChildTable(nestedIndex)"
+                      >
+                        <ElIcon><Delete /></ElIcon>
+                      </ElButton>
+                    </div>
+                    <ElFormItem
+                      :label="$t('form-design.attribute.subTable.nestedChildTable')"
+                    >
+                      <ElSelect
+                        :model-value="nested.childTable"
+                        class="w-full"
+                        filterable
+                        clearable
+                        :placeholder="
+                          $t(
+                            'form-design.attribute.subTable.nestedSelectChildTable',
+                          )
+                        "
+                        @update:model-value="
+                          (v: string) => onNestedChildTableChange(nestedIndex, v)
+                        "
+                      >
+                        <ElOption
+                          v-for="table in nestedChildTableCandidates"
+                          :key="table.tableName"
+                          :label="`${table.tableName} (${table.alias || table.tableName})`"
+                          :value="table.tableName"
+                        />
+                      </ElSelect>
+                      <div
+                        v-if="nestedChildTableCandidates.length === 0"
+                        class="mt-1 text-[10px] text-[var(--el-color-warning)]"
+                      >
+                        {{
+                          $t(
+                            'form-design.attribute.subTable.nestedChildNoCandidates',
+                          )
+                        }}
+                      </div>
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="
+                        $t('form-design.attribute.subTable.nestedParentFkField')
+                      "
+                    >
+                      <ElSelect
+                        v-model="nested.parentFkField"
+                        class="w-full"
+                        filterable
+                        clearable
+                        :placeholder="
+                          $t(
+                            'form-design.attribute.subTable.nestedSelectParentFk',
+                          )
+                        "
+                      >
+                        <ElOption
+                          v-for="field in getNestedChildFkFieldCandidates(
+                            nested.childTable,
+                          )"
+                          :key="field.name"
+                          :label="`${field.name} (${field.comment || field.type})`"
+                          :value="field.name"
+                        />
+                      </ElSelect>
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-design.attribute.subTable.nestedButtonText')"
+                    >
+                      <ElInput
+                        v-model="nested.buttonText"
+                        :placeholder="
+                          $t(
+                            'form-design.attribute.subTable.nestedButtonTextPlaceholder',
+                          )
+                        "
+                      />
+                    </ElFormItem>
+
+                    <div
+                      class="mb-2 mt-3 text-xs font-medium text-[var(--el-text-color-secondary)]"
+                    >
+                      {{
+                        $t(
+                          'form-design.attribute.subTable.nestedDialogProperties',
+                        )
+                      }}
+                    </div>
+                    <ElFormItem
+                      :label="$t('form-manager.listDesign.dialogWidth')"
+                    >
+                      <ElSelect
+                        v-model="nested.dialogWidth"
+                        class="w-full"
+                        filterable
+                        allow-create
+                        default-first-option
+                        :placeholder="
+                          $t(
+                            'form-manager.listDesign.containerSizePlaceholder',
+                          )
+                        "
+                      >
+                        <ElOption
+                          :label="$t('form-manager.listDesign.widthSmall')"
+                          value="600px"
+                        />
+                        <ElOption
+                          :label="$t('form-manager.listDesign.widthMedium')"
+                          value="800px"
+                        />
+                        <ElOption
+                          :label="$t('form-manager.listDesign.widthLarge')"
+                          value="1000px"
+                        />
+                        <ElOption
+                          :label="$t('form-manager.listDesign.widthExtraLarge')"
+                          value="1200px"
+                        />
+                        <ElOption label="80%" value="80%" />
+                        <ElOption label="90%" value="90%" />
+                      </ElSelect>
+                      <div
+                        class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
+                      >
+                        {{ $t('form-manager.listDesign.containerSizeTip') }}
+                      </div>
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="
+                        $t(
+                          'form-design.attribute.subTable.nestedDialogContentHeight',
+                        )
+                      "
+                    >
+                      <ElSelect
+                        v-model="nested.dialogContentHeight"
+                        class="w-full"
+                        filterable
+                        allow-create
+                        default-first-option
+                        :placeholder="
+                          $t(
+                            'form-manager.listDesign.containerSizePlaceholder',
+                          )
+                        "
+                      >
+                        <ElOption label="360px" value="360px" />
+                        <ElOption label="480px" value="480px" />
+                        <ElOption label="560px" value="560px" />
+                        <ElOption label="640px" value="640px" />
+                        <ElOption label="50vh" value="50vh" />
+                        <ElOption label="70vh" value="70vh" />
+                      </ElSelect>
+                      <div
+                        class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
+                      >
+                        {{
+                          $t(
+                            'form-design.attribute.subTable.nestedDialogContentHeightTip',
+                          )
+                        }}
+                      </div>
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-manager.listDesign.fullscreen')"
+                    >
+                      <ElSwitch v-model="nested.dialogFullscreen" />
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-manager.listDesign.draggable')"
+                    >
+                      <ElSwitch v-model="nested.dialogDraggable" />
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-manager.listDesign.closeOnClickModal')"
+                    >
+                      <ElSwitch v-model="nested.dialogCloseOnClickModal" />
+                    </ElFormItem>
+                    <ElFormItem
+                      :label="$t('form-manager.listDesign.closeOnPressEscape')"
+                    >
+                      <ElSwitch v-model="nested.dialogCloseOnPressEscape" />
+                    </ElFormItem>
+                  </div>
+                  </template>
+
+                  <div
+                    class="mb-2 mt-2 border-t border-[var(--el-border-color-lighter)]"
+                  ></div>
+                  <div
+                    class="mb-2 text-xs font-bold text-[var(--el-text-color-secondary)]"
+                  >
                     {{ $t('form-design.attribute.pagination') }}
                   </div>
                   <ElFormItem
@@ -9573,26 +11031,15 @@ const dependableFields = computed(() => {
                       class="w-full"
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 省市区选择器属性 -->
               <template v-if="activeItem.type === 'region-selector'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('region')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.regionSelector')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('region')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('region')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.regionSelector')"
+                  :default-expanded="true"
                 >
                   <ElFormItem label="选择级别">
                     <ElSelect v-model="activeItem.props.level" class="w-full">
@@ -9627,26 +11074,15 @@ const dependableFields = computed(() => {
                       style="width: 80px"
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 表格列设置 (仅在子表单内部组件显示) -->
               <template v-if="isInsideSubTable">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('table-column')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.layout.column')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('table-column')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('table-column')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.layout.column')"
+                  :default-expanded="true"
                 >
                   <ElFormItem :label="$t('form-design.attribute.width')">
                     <ElInput
@@ -9739,26 +11175,15 @@ const dependableFields = computed(() => {
                       </ElSelect>
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 栅格布局属性 -->
               <template v-if="activeItem.type === 'grid' && activeItem.columns">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('grid')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.grid')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('grid')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('grid')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.grid')"
+                  :default-expanded="true"
                 >
                   <ElFormItem
                     :label="$t('form-design.attribute.layout.gutter')"
@@ -9851,26 +11276,15 @@ const dependableFields = computed(() => {
                   >
                     + {{ $t('form-design.attribute.layout.addTab') }}
                   </ElButton>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 标题组件属性 -->
               <template v-if="activeItem.type === 'title'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('title')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.titleProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('title')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('title')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.titleProps')"
+                  :default-expanded="true"
                 >
                   <ElFormItem :label="$t('form-design.attribute.titleText')">
                     <ElInput v-model="activeItem.props.text" />
@@ -9919,26 +11333,15 @@ const dependableFields = computed(() => {
                   >
                     <ElSwitch v-model="activeItem.props.showBorder" />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 间距占位属性 -->
               <template v-if="activeItem.type === 'spacer'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('spacer')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.spacer')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('spacer')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('spacer')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.spacer')"
+                  :default-expanded="true"
                 >
                   <ElFormItem :label="$t('form-design.attribute.spacerHeight')">
                     <ElSlider
@@ -9950,26 +11353,249 @@ const dependableFields = computed(() => {
                       input-size="small"
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
+              </template>
+
+              <!-- 自定义区块属性 -->
+              <template v-if="activeItem.type === 'custom-block'">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :default-expanded="true"
+                >
+                  <template #title>
+                    <span class="flex items-center">
+                      {{ $t('form-design.customBlock.propsTitle') }}
+                      <ElTooltip
+                        :content="$t('form-design.customBlock.help.openGuide')"
+                        placement="top"
+                      >
+                        <CircleHelp
+                          class="ml-1 cursor-help text-[var(--el-text-color-placeholder)] hover:text-[var(--el-color-primary)]"
+                          :size="14"
+                          @click.stop="customBlockHelpVisible = true"
+                        />
+                      </ElTooltip>
+                    </span>
+                  </template>
+                  <ElFormItem v-if="CUSTOM_BLOCK_REGISTERED_MODE_UI_ENABLED">
+                    <template #label>
+                      <span>{{ $t('form-design.customBlock.renderMode') }}</span>
+                      <CustomBlockFieldHelp
+                        tip-key="form-design.customBlock.help.fields.renderMode"
+                      />
+                    </template>
+                    <ElRadioGroup v-model="activeItem.props.renderMode">
+                      <ElRadio value="registered">
+                        {{ $t('form-design.customBlock.modeRegistered') }}
+                      </ElRadio>
+                      <ElRadio value="script">
+                        {{ $t('form-design.customBlock.modeScript') }}
+                      </ElRadio>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                  <ElFormItem>
+                    <template #label>
+                      <span>{{ $t('form-design.customBlock.minHeight') }}</span>
+                      <CustomBlockFieldHelp
+                        tip-key="form-design.customBlock.help.fields.minHeight"
+                      />
+                    </template>
+                    <ElInputNumber
+                      v-model="activeItem.props.minHeight"
+                      :min="40"
+                      :max="800"
+                      class="w-full"
+                    />
+                  </ElFormItem>
+                  <ElFormItem>
+                    <template #label>
+                      <span>{{ $t('form-design.customBlock.showBorder') }}</span>
+                      <CustomBlockFieldHelp
+                        tip-key="form-design.customBlock.help.fields.showBorder"
+                      />
+                    </template>
+                    <ElSwitch v-model="activeItem.props.showBorder" />
+                  </ElFormItem>
+                  <!-- 自定义 Class 暂不在属性面板配置
+                  <ElFormItem>
+                    <template #label>
+                      <span>{{ $t('form-design.customBlock.blockClass') }}</span>
+                      <CustomBlockFieldHelp
+                        tip-key="form-design.customBlock.help.fields.blockClass"
+                      />
+                    </template>
+                    <ElInput
+                      v-model="activeItem.props.blockClass"
+                      :placeholder="$t('form-design.customBlock.blockClassPlaceholder')"
+                    />
+                  </ElFormItem>
+                  -->
+
+                  <template v-if="showCustomBlockRegisteredPanel">
+                    <ElFormItem>
+                      <template #label>
+                        <span>{{ $t('form-design.customBlock.componentKey') }}</span>
+                        <CustomBlockFieldHelp
+                          tip-key="form-design.customBlock.help.fields.componentKey"
+                        />
+                      </template>
+                      <ElSelect
+                        v-model="activeItem.props.componentKey"
+                        filterable
+                        clearable
+                        class="w-full"
+                        :placeholder="$t('form-design.customBlock.componentKeyPlaceholder')"
+                        @change="onCustomBlockComponentKeyChange"
+                      >
+                        <ElOption
+                          v-for="opt in customBlockOptions"
+                          :key="opt.key"
+                          :label="$t(opt.labelKey)"
+                          :value="opt.key"
+                        >
+                          <div class="flex flex-col">
+                            <span>{{ $t(opt.labelKey) }}</span>
+                            <span
+                              v-if="opt.descriptionKey"
+                              class="text-xs text-[var(--el-text-color-secondary)]"
+                            >
+                              {{ $t(opt.descriptionKey) }}
+                            </span>
+                          </div>
+                        </ElOption>
+                      </ElSelect>
+                    </ElFormItem>
+                    <template v-if="customBlockPropsSchema.length">
+                      <ElFormItem
+                        v-for="field in customBlockPropsSchema"
+                        :key="field.key"
+                      >
+                        <template #label>
+                          <span>{{ $t(field.label) }}</span>
+                          <CustomBlockFieldHelp
+                            v-if="field.description"
+                            :tip-key="field.description"
+                          />
+                        </template>
+                        <ElInput
+                          v-if="field.type === 'string'"
+                          v-model="activeItem.props.componentProps[field.key]"
+                          @focus="ensureCustomBlockComponentProps()"
+                        />
+                        <ElInputNumber
+                          v-else-if="field.type === 'number'"
+                          v-model="activeItem.props.componentProps[field.key]"
+                          class="w-full"
+                          @focus="ensureCustomBlockComponentProps()"
+                        />
+                        <ElSwitch
+                          v-else-if="field.type === 'boolean'"
+                          v-model="activeItem.props.componentProps[field.key]"
+                          @change="ensureCustomBlockComponentProps()"
+                        />
+                        <CodeEditor
+                          v-else
+                          v-model="activeItem.props.componentProps[field.key]"
+                          language="json"
+                          height="120px"
+                          @focus="ensureCustomBlockComponentProps()"
+                        />
+                      </ElFormItem>
+                    </template>
+                    <ElFormItem v-else>
+                      <template #label>
+                        <span>{{
+                          $t('form-design.customBlock.componentPropsJson')
+                        }}</span>
+                        <CustomBlockFieldHelp
+                          tip-key="form-design.customBlock.help.fields.componentPropsJson"
+                        />
+                      </template>
+                      <CodeEditor
+                        v-model="customBlockComponentPropsJson"
+                        language="json"
+                        height="160px"
+                      />
+                      <ElButton
+                        class="mt-2"
+                        size="small"
+                        @click="applyCustomBlockComponentPropsJson"
+                      >
+                        {{ $t('form-design.customBlock.applyComponentPropsJson') }}
+                      </ElButton>
+                    </ElFormItem>
+                  </template>
+
+                  <template v-else-if="showCustomBlockScriptPanel">
+                    <ElFormItem>
+                      <template #label>
+                        <span>{{
+                          $t('form-design.customBlock.unifiedScript')
+                        }}</span>
+                        <CustomBlockFieldHelp
+                          tip-key="form-design.customBlock.help.fields.unifiedScript"
+                        />
+                      </template>
+                      <div
+                        class="w-full cursor-pointer transition-colors"
+                        @dblclick="openCustomBlockUnifiedEditor"
+                      >
+                        <CodeEditor
+                          :model-value="customBlockScriptPreview"
+                          language="html"
+                          :line-numbers="false"
+                          :fold-gutter="false"
+                          :highlight-active-line="false"
+                          readonly
+                          :placeholder="
+                            $t('form-design.scriptEditor.openEditor')
+                          "
+                          min-height="60px"
+                          max-height="120px"
+                        />
+                      </div>
+                      <!-- <div
+                        class="mt-1 text-xs text-[var(--el-text-color-placeholder)]"
+                      >
+                        {{ $t('form-design.scriptEditor.openEditor') }}
+                      </div> -->
+                    </ElFormItem>
+                    <!-- 依赖字段暂不在属性面板配置
+                    <ElFormItem>
+                      <template #label>
+                        <span>{{ $t('form-design.customBlock.scriptDeps') }}</span>
+                        <CustomBlockFieldHelp
+                          tip-key="form-design.customBlock.help.fields.scriptDeps"
+                        />
+                      </template>
+                      <ElSelect
+                        v-model="activeItem.props.scriptDeps"
+                        multiple
+                        filterable
+                        collapse-tags
+                        collapse-tags-tooltip
+                        class="w-full"
+                        :placeholder="$t('form-design.customBlock.scriptDepsPlaceholder')"
+                      >
+                        <ElOption
+                          v-for="field in allFormFields"
+                          :key="field.field"
+                          :label="field.label"
+                          :value="field.field"
+                        />
+                      </ElSelect>
+                    </ElFormItem>
+                    -->
+                  </template>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 步骤组件属性 -->
               <template v-if="activeItem.type === 'steps' && activeItem.items">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('steps')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.steps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('steps')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('steps')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.steps')"
+                  :default-expanded="true"
                 >
                   <ElFormItem :label="$t('form-design.attribute.direction')">
                     <ElSelect v-model="activeItem.props.direction">
@@ -10187,26 +11813,15 @@ const dependableFields = computed(() => {
                       </div>
                     </template>
                   </draggable>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 分割线属性 -->
               <template v-if="activeItem.type === 'divider'">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('divider')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.dividerProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('divider')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('divider')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.dividerProps')"
+                  :default-expanded="true"
                 >
                   <ElFormItem :label="$t('form-design.attribute.label')">
                     <ElInput
@@ -10262,28 +11877,17 @@ const dependableFields = computed(() => {
                       />
                     </ElSelect>
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 折叠面板属性 -->
               <template
                 v-if="activeItem.type === 'collapse' && activeItem.items"
               >
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('collapse')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.collapse')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('collapse')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('collapse')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.collapse')"
+                  :default-expanded="true"
                 >
                   <ElFormItem
                     :label="$t('form-design.attribute.layout.accordion')"
@@ -10361,26 +11965,91 @@ const dependableFields = computed(() => {
                       </div>
                     </template>
                   </draggable>
-                </div>
+                </ZqCollapsePanel>
+              </template>
+
+              <!-- ZQ 折叠面板属性 -->
+              <template v-if="activeItem.type === 'zq-collapse'">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.zqCollapse')"
+                  :default-expanded="true"
+                >
+                  <ElFormItem
+                    :label="$t('form-design.attribute.layout.zqCollapseTitle')"
+                  >
+                    <ElInput
+                      v-model="activeItem.props.title"
+                      :placeholder="
+                        $t('form-design.material.components.zqCollapse')
+                      "
+                      clearable
+                    />
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="
+                      $t('form-design.attribute.layout.zqCollapseDefaultExpanded')
+                    "
+                  >
+                    <ElSwitch v-model="activeItem.props.defaultExpanded" />
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="$t('form-design.attribute.layout.zqCollapseVariant')"
+                  >
+                    <ElSelect v-model="activeItem.props.variant" class="w-full">
+                      <ElOption
+                        :label="
+                          $t('form-design.attribute.layout.zqCollapseVariantBorder')
+                        "
+                        value="border"
+                      />
+                      <ElOption
+                        :label="
+                          $t(
+                            'form-design.attribute.layout.zqCollapseVariantBackground',
+                          )
+                        "
+                        value="background"
+                      />
+                      <ElOption
+                        :label="
+                          $t('form-design.attribute.layout.zqCollapseVariantPlain')
+                        "
+                        value="plain"
+                      />
+                    </ElSelect>
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="
+                      $t('form-design.attribute.layout.zqCollapseArrowPosition')
+                    "
+                  >
+                    <ElRadioGroup v-model="activeItem.props.arrowPosition">
+                      <ElRadio value="left">
+                        {{
+                          $t(
+                            'form-design.attribute.layout.zqCollapseArrowLeft',
+                          )
+                        }}
+                      </ElRadio>
+                      <ElRadio value="right">
+                        {{
+                          $t(
+                            'form-design.attribute.layout.zqCollapseArrowRight',
+                          )
+                        }}
+                      </ElRadio>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 标签页属性 -->
               <template v-if="activeItem.type === 'tabs' && activeItem.items">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('tabs')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-design.material.components.tabs')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('tabs')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-show="activeSections.includes('tabs')"
-                  class="rounded border border-[var(--el-border-color)] bg-[var(--el-bg-color)] p-2"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.tabs')"
+                  :default-expanded="true"
                 >
                   <ElFormItem
                     :label="$t('form-design.attribute.layout.tabType')"
@@ -10484,23 +12153,128 @@ const dependableFields = computed(() => {
                       </div>
                     </template>
                   </draggable>
-                </div>
+                </ZqCollapsePanel>
+              </template>
+
+              <!-- ZQ 标签页属性 -->
+              <template v-if="activeItem.type === 'zq-tabs' && activeItem.items">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.material.components.zqTabs')"
+                  :default-expanded="true"
+                >
+                  <ElFormItem
+                    :label="$t('form-design.attribute.layout.zqTabsVertical')"
+                  >
+                    <ElSwitch v-model="activeItem.props.vertical" />
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="$t('form-design.attribute.layout.zqTabsWidth')"
+                  >
+                    <ElInput
+                      v-model="activeItem.props.width"
+                      placeholder="fit-content"
+                      clearable
+                    />
+                  </ElFormItem>
+                  <ElFormItem
+                    :label="$t('form-design.attribute.layout.zqTabsItemWidth')"
+                  >
+                    <ElInput
+                      v-model="activeItem.props.itemWidth"
+                      placeholder="120px"
+                      clearable
+                    />
+                  </ElFormItem>
+
+                  <div
+                    class="mb-3 border-b pb-2 font-bold text-[var(--el-text-color-primary)]"
+                  >
+                    {{ $t('form-design.attribute.basicSettings') }}
+                  </div>
+                  <div
+                    class="mb-2 mt-2 flex items-center justify-between border-t pt-2 font-bold text-[var(--el-text-color-primary)]"
+                  >
+                    <span>{{ $t('form-design.attribute.layout.addTab') }}</span>
+                    <ElButton
+                      type="primary"
+                      link
+                      size="small"
+                      @click="
+                        activeItem?.items &&
+                        activeItem.items.push({
+                          label: $t('form-design.attribute.layout.addTab'),
+                          name: `${Date.now()}`,
+                          icon: '',
+                          children: [],
+                        })
+                      "
+                    >
+                      {{ $t('form-design.add') }}
+                    </ElButton>
+                  </div>
+
+                  <draggable
+                    v-model="activeItem.items"
+                    item-key="name"
+                    handle=".handle"
+                    :animation="200"
+                  >
+                    <template #item="{ element, index }">
+                      <div
+                        class="mb-2 flex items-center gap-2 rounded border border-[var(--el-border-color-lighter)] bg-[var(--el-fill-color-light)] p-2"
+                      >
+                        <ElIcon
+                          class="handle w-4 cursor-move text-[var(--el-text-color-secondary)]"
+                        >
+                          <Rank />
+                        </ElIcon>
+                        <div class="flex flex-1 flex-col gap-1">
+                          <ElInput
+                            v-model="element.label"
+                            :placeholder="$t('form-design.attribute.label')"
+                            size="small"
+                          />
+                          <ElInput
+                            v-model="element.name"
+                            placeholder="Name"
+                            size="small"
+                          />
+                          <ElFormItem
+                            :label="$t('form-design.attribute.layout.tabIcon')"
+                            class="!mb-0"
+                          >
+                            <ZqIconPicker
+                              v-model="element.icon"
+                              prefix="lucide"
+                              class="w-full"
+                            />
+                          </ElFormItem>
+                        </div>
+                        <ElButton
+                          type="danger"
+                          link
+                          size="small"
+                          @click="
+                            activeItem?.items &&
+                            activeItem.items.splice(index as any, 1)
+                          "
+                          v-if="activeItem.items.length > 1"
+                        >
+                          <ElIcon class="w-4"><Delete /></ElIcon>
+                        </ElButton>
+                      </div>
+                    </template>
+                  </draggable>
+                </ZqCollapsePanel>
               </template>
               <!-- 操作属性 -->
               <template v-if="showOperationPropsSection">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('operation')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.operationProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.operationProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('operation')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('operation')">
                   <ElFormItem
                     :label="$t('form-design.attribute.clearable')"
                     v-if="hasProp('clearable')"
@@ -10519,42 +12293,72 @@ const dependableFields = computed(() => {
                   >
                     <ElSwitch v-model="activeItem.props.required" />
                   </ElFormItem>
-                </div>
+                  <ElFormItem
+                    v-if="
+                      activeItem.type !== 'sub-table' &&
+                      activeItem.props.required
+                    "
+                    :label="$t('form-design.attribute.requiredCondition')"
+                  >
+                    <ConditionBuilder
+                      v-model="activeItem.requiredCondition"
+                      :fields="dependableFields"
+                    />
+                    <div
+                      class="mt-1 text-[10px] text-[var(--el-text-color-secondary)]"
+                    >
+                      {{ $t('form-design.attribute.requiredConditionTip') }}
+                    </div>
+                  </ElFormItem>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 默认值 -->
               <template v-if="supportsDefaultValue">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('default-value')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.defaultValue')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.defaultValue')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('default-value')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('default-value')">
                   <!-- 文本输入类 -->
                   <ElFormItem
-                    v-if="['input', 'textarea'].includes(activeItem.type)"
+                    v-if="['input', 'textarea', 'code-editor'].includes(activeItem.type)"
                     :label="$t('form-design.attribute.defaultValue')"
                   >
                     <ElInput
                       v-model="activeItem.defaultValue"
                       :type="
-                        activeItem.type === 'textarea' ? 'textarea' : 'text'
+                        activeItem.type === 'input' ? 'text' : 'textarea'
                       "
-                      :rows="activeItem.type === 'textarea' ? 2 : undefined"
+                      :rows="activeItem.type === 'code-editor' ? 4 : activeItem.type === 'textarea' ? 2 : undefined"
                       :placeholder="
                         $t('form-design.attribute.defaultValuePlaceholder')
                       "
                       clearable
                       size="small"
+                    />
+                  </ElFormItem>
+
+                  <!-- JSON 可视化默认值 -->
+                  <ElFormItem
+                    v-else-if="activeItem.type === 'json-visual-editor'"
+                    :label="$t('form-design.attribute.defaultValue')"
+                  >
+                    <JsonVisualEditor
+                      :model-value="
+                        activeItem.defaultValue ??
+                        (activeItem.props?.rootAsObject === false ? null : {})
+                      "
+                      :height="180"
+                      :min-height="120"
+                      :root-as-object="activeItem.props?.rootAsObject !== false"
+                      visual-max-height="240px"
+                      default-mode="visual"
+                      @update:model-value="
+                        (val: unknown) => {
+                          activeItem.defaultValue = val;
+                        }
+                      "
                     />
                   </ElFormItem>
 
@@ -10841,11 +12645,37 @@ const dependableFields = computed(() => {
                       :data-source-type="activeItem.dataSource?.type || 'static'"
                       :dict-code="activeItem.dataSource?.dictCode"
                       :data-source-code="activeItem.dataSource?.dataSourceCode"
+                      :api-url="activeItem.dataSource?.apiUrl"
+                      :api-method="activeItem.dataSource?.apiMethod"
+                      :api-params="activeItem.dataSource?.apiParams"
+                      :data-source-execute-params="
+                        activeItem.dataSource?.type === 'dataSource'
+                          ? buildDesignTimeDataSourceParams(
+                              activeItem.dataSource.dataSourceParams,
+                            )
+                          : undefined
+                      "
+                      :data-source-param-configs="
+                        activeItem.dataSource?.dataSourceParams
+                      "
                       :form-code="activeItem.dataSource?.formCode"
-                      :label-field="activeItem.dataSource?.formLabelField || activeItem.dataSource?.labelField || 'label'"
-                      :value-field="activeItem.dataSource?.formValueField || activeItem.dataSource?.valueField || 'value'"
+                      :label-field="
+                        getFormDataLabelFields(activeItem.dataSource)[0] ||
+                        resolveTableSelectorLabelField(activeItem.dataSource)
+                      "
+                      :label-fields="
+                        getFormDataLabelFields(activeItem.dataSource)
+                      "
+                      :label-separator="
+                        getFormDataLabelSeparator(activeItem.dataSource)
+                      "
+                      :value-field="
+                        resolveTableSelectorValueField(activeItem.dataSource)
+                      "
                       :columns="activeItem.tableSelectorConfig?.columns || []"
-                      :search-fields="activeItem.tableSelectorConfig?.searchFields || []"
+                      :search-fields="
+                        activeItem.tableSelectorConfig?.searchFields || []
+                      "
                       :dialog-title="activeItem.tableSelectorConfig?.dialogTitle"
                       :dialog-width="activeItem.tableSelectorConfig?.dialogWidth"
                       :options="activeItem.options || []"
@@ -10864,7 +12694,18 @@ const dependableFields = computed(() => {
                       v-model="activeItem.defaultValue"
                       :multiple="activeItem.props?.multiple"
                       :form-code="activeItem.formSelectorConfig?.formCode"
-                      :label-field="activeItem.formSelectorConfig?.labelField || 'name'"
+                      :view-id="activeItem.formSelectorConfig?.viewId"
+                      :label-field="
+                        getSelectorLabelFields(activeItem.formSelectorConfig)[0] ||
+                        activeItem.formSelectorConfig?.labelField ||
+                        'name'
+                      "
+                      :label-fields="
+                        getSelectorLabelFields(activeItem.formSelectorConfig)
+                      "
+                      :label-separator="
+                        getSelectorLabelSeparator(activeItem.formSelectorConfig)
+                      "
                       :value-field="activeItem.formSelectorConfig?.valueField || 'id'"
                       :dialog-title="activeItem.props?.dialogTitle"
                       :dialog-width="activeItem.props?.dialogWidth"
@@ -10872,149 +12713,6 @@ const dependableFields = computed(() => {
                       size="small"
                       class="w-full"
                     />
-                  </ElFormItem>
-
-                  <!-- 表单选择器：栅格模式配置 -->
-                  <ElFormItem v-if="activeItem.type === 'form-selector'" label="显示模式">
-                    <ElRadioGroup v-model="activeItem.props.displayMode" size="small">
-                      <ElRadioButton label="table">表格</ElRadioButton>
-                      <ElRadioButton label="grid">栅格卡片</ElRadioButton>
-                    </ElRadioGroup>
-                  </ElFormItem>
-                  <ElFormItem
-                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
-                    label="栅格列数"
-                  >
-                    <ElSlider
-                      v-model="activeItem.props.gridColumns"
-                      :min="2"
-                      :max="6"
-                      :step="1"
-                      show-input
-                      size="small"
-                    />
-                  </ElFormItem>
-                  <ElFormItem
-                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
-                    label="外观方案"
-                  >
-                    <ElRadioGroup v-model="activeItem.props.appearanceScheme" size="small">
-                      <ElRadioButton label="card">卡片</ElRadioButton>
-                      <ElRadioButton label="bordered">边框</ElRadioButton>
-                      <ElRadioButton label="compact">紧凑</ElRadioButton>
-                    </ElRadioGroup>
-                  </ElFormItem>
-                  <ElFormItem
-                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
-                    label="标题字段(突出)"
-                  >
-                    <ElSelect
-                      v-model="activeItem.props.cardTitleField"
-                      clearable
-                      filterable
-                      size="small"
-                      class="w-full"
-                      placeholder="默认同值字段"
-                    >
-                      <ElOption
-                        v-for="f in formSelectorAvailableFields"
-                        :key="f.field"
-                        :label="(f.label || f.field) + ' (' + f.field + ')'"
-                        :value="f.field"
-                      />
-                    </ElSelect>
-                  </ElFormItem>
-                  <ElFormItem
-                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
-                    label="卡片展示字段"
-                  >
-                    <div class="space-y-2">
-                      <div
-                        v-for="(cf, idx) in (activeItem.props?.cardFields || [])"
-                        :key="idx"
-                        class="flex items-center gap-2"
-                      >
-                        <ElSelect
-                          v-model="activeItem.props.cardFields[idx]"
-                          filterable
-                          size="small"
-                          class="flex-1"
-                        >
-                          <ElOption
-                            v-for="f in formSelectorAvailableFields"
-                            :key="f.field"
-                            :label="(f.label || f.field) + ' (' + f.field + ')'"
-                            :value="f.field"
-                          />
-                        </ElSelect>
-                        <ElButton size="small" text :disabled="idx === 0" @click="moveCardField(idx, -1)">↑</ElButton>
-                        <ElButton
-                          size="small"
-                          text
-                          :disabled="idx === activeItem.props.cardFields.length - 1"
-                          @click="moveCardField(idx, 1)"
-                        >↓</ElButton>
-                        <ElButton size="small" text type="danger" @click="removeCardField(idx)">×</ElButton>
-                      </div>
-                      <ElSelect
-                        v-model="cardFieldToAdd"
-                        filterable
-                        clearable
-                        size="small"
-                        class="w-full"
-                        placeholder="添加展示字段"
-                        @change="onAddCardField"
-                      >
-                        <ElOption
-                          v-for="f in formSelectorAvailableFields"
-                          :key="f.field"
-                          :label="(f.label || f.field) + ' (' + f.field + ')'"
-                          :value="f.field"
-                        />
-                      </ElSelect>
-                    </div>
-                  </ElFormItem>
-                  <ElFormItem
-                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
-                    label="可勾选判定字段"
-                  >
-                    <ElSelect
-                      v-model="activeItem.props.selectableField"
-                      clearable
-                      filterable
-                      size="small"
-                      class="w-full"
-                      placeholder="不选则全部可选"
-                    >
-                      <ElOption
-                        v-for="f in formSelectorAvailableFields"
-                        :key="f.field"
-                        :label="(f.label || f.field) + ' (' + f.field + ')'"
-                        :value="f.field"
-                      />
-                    </ElSelect>
-                  </ElFormItem>
-                  <ElFormItem
-                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
-                    label="白名单可选值"
-                  >
-                    <ElSelect
-                      v-model="activeItem.props.selectableValues"
-                      multiple
-                      filterable
-                      allow-create
-                      default-first-option
-                      size="small"
-                      class="w-full"
-                      placeholder="如 RR"
-                    >
-                    </ElSelect>
-                  </ElFormItem>
-                  <ElFormItem
-                    v-if="activeItem.type === 'form-selector' && activeItem.props?.displayMode === 'grid'"
-                    label="空值可选"
-                  >
-                    <ElSwitch v-model="activeItem.props.emptySelectable" />
                   </ElFormItem>
 
                   <!-- 金额输入 -->
@@ -11061,24 +12759,28 @@ const dependableFields = computed(() => {
                       {{ $t('form-design.attribute.defaultValueIdHint') }}
                     </div>
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </template>
 
               <!-- 正则校验 -->
-              <div v-if="showValidation" class="mt-4">
-                <div
-                  class="group-title mb-2 flex items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)]"
-                >
-                  <span>{{ $t('form-design.attribute.regex') }}</span>
-                  <ElButton
-                    type="primary"
-                    link
-                    style="font-size: smaller"
-                    @click="addRegRule"
-                  >
-                    {{ $t('form-design.attribute.addRegRule') }}
-                  </ElButton>
-                </div>
+              <ZqCollapsePanel
+                v-if="showValidation"
+                class="mb-2 mt-4"
+                :default-expanded="true"
+              >
+                <template #title>
+                  <span class="flex w-full items-center justify-between">
+                    <span>{{ $t('form-design.attribute.regex') }}</span>
+                    <ElButton
+                      type="primary"
+                      link
+                      style="font-size: smaller"
+                      @click.stop="addRegRule"
+                    >
+                      {{ $t('form-design.attribute.addRegRule') }}
+                    </ElButton>
+                  </span>
+                </template>
                 <div
                   v-for="(rule, index) in activeItem.regList"
                   :key="index"
@@ -11138,7 +12840,7 @@ const dependableFields = computed(() => {
                 >
                   {{ $t('form-design.attribute.noValidationRuleTip') }}
                 </div>
-              </div>
+              </ZqCollapsePanel>
 
               <!-- 跨字段校验 -->
               <div v-if="showCrossValidation" class="mt-4">
@@ -11235,19 +12937,11 @@ const dependableFields = computed(() => {
 
               <!-- 唯一性校验 -->
               <div v-if="showUniqueCheck" class="mt-4">
-                <div
-                  class="group-title mb-2 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('unique-check')"
+                <ZqCollapsePanel
+                  class="mb-2"
+                  :title="$t('form-design.attribute.uniqueCheck.title')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.uniqueCheck.title')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('unique-check')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('unique-check')">
                   <ElFormItem
                     :label="$t('form-design.attribute.uniqueCheck.enable')"
                   >
@@ -11278,25 +12972,16 @@ const dependableFields = computed(() => {
                       "
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </div>
 
-              <!-- 高级设置 -->
-              <!-- <div v-if="!isLayoutComponent"> -->
-              <div>
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('advanced')"
+              <!-- 高级设置（布局组件同样支持显示/隐藏条件） -->
+              <div v-if="showVisibilityProps">
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.advancedSettings')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.advancedSettings')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('advanced')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('advanced')">
                   <ElFormItem
                     :label="$t('form-design.attribute.showCondition')"
                   >
@@ -11313,24 +12998,16 @@ const dependableFields = computed(() => {
                       :fields="dependableFields"
                     />
                   </ElFormItem>
-                </div>
+                </ZqCollapsePanel>
               </div>
 
               <!-- JS 代码设置（适用于非布局组件） -->
               <template v-if="supportsCustomScript">
-                <div
-                  class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                  @click="toggleSection('customScript')"
+                <ZqCollapsePanel
+                  class="mb-2 mt-4"
+                  :title="$t('form-design.attribute.customScriptProps')"
+                  :default-expanded="true"
                 >
-                  <span class="font-bold">{{
-                    $t('form-design.attribute.customScriptProps')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('customScript')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('customScript')">
                   <ElFormItem
                     :label="$t('form-design.attribute.enableCustomScript')"
                   >
@@ -11349,29 +13026,35 @@ const dependableFields = computed(() => {
                         </ElRadio>
                       </ElRadioGroup>
                     </ElFormItem>
-                    <ElFormItem
-                      v-if="activeItem.props.scriptTrigger === 'deps'"
-                      :label="$t('form-design.attribute.scriptDeps')"
-                    >
-                      <ElSelect
-                        v-model="activeItem.props.scriptDeps"
-                        multiple
-                        filterable
-                        collapse-tags
-                        collapse-tags-tooltip
-                        :placeholder="
-                          $t('form-design.attribute.scriptDepsPlaceholder')
-                        "
-                        class="w-full"
+                    <template v-if="activeItem.props.scriptTrigger !== 'any'">
+                      <ElFormItem
+                        v-for="section in scriptDependencySelectorSections"
+                        :key="section.key"
+                        :label="section.label"
                       >
-                        <ElOption
-                          v-for="field in scriptAvailableFields"
-                          :key="field.field"
-                          :label="`${field.label} (${field.field})`"
-                          :value="field.field"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
+                        <ElSelect
+                          :model-value="getScriptSectionDeps(section)"
+                          multiple
+                          filterable
+                          collapse-tags
+                          collapse-tags-tooltip
+                          :placeholder="
+                            $t('form-design.attribute.scriptDepsPlaceholder')
+                          "
+                          class="w-full"
+                          @update:model-value="
+                            updateScriptSectionDeps(section, $event)
+                          "
+                        >
+                          <ElOption
+                            v-for="field in section.options"
+                            :key="field.field"
+                            :label="`${field.label} (${field.field})`"
+                            :value="field.field"
+                          />
+                        </ElSelect>
+                      </ElFormItem>
+                    </template>
                     <ElFormItem
                       :label="$t('form-design.attribute.customScript')"
                     >
@@ -11400,7 +13083,7 @@ const dependableFields = computed(() => {
                       </div>
                     </ElFormItem>
                   </template>
-                </div>
+                </ZqCollapsePanel>
               </template>
             </ElForm>
           </div>
@@ -11418,19 +13101,11 @@ const dependableFields = computed(() => {
           <div class="p-4">
             <ElForm label-position="top" size="small">
               <!-- 基础属性 -->
-              <div
-                class="group-title mb-2 flex cursor-pointer select-none items-center justify-between border-b border-[var(--el-border-color-lighter)] pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                @click="toggleSection('form-basic')"
+              <ZqCollapsePanel
+                class="mb-2"
+                :title="$t('form-design.attribute.basicSettings')"
+                :default-expanded="true"
               >
-                <span class="font-bold">{{
-                  $t('form-design.attribute.basicSettings')
-                }}</span>
-                <ElIcon class="h-4 w-4">
-                  <ArrowDown v-if="activeSections.includes('form-basic')" />
-                  <ArrowRight v-else />
-                </ElIcon>
-              </div>
-              <div v-show="activeSections.includes('form-basic')">
                 <ElFormItem :label="$t('form-design.attribute.align')">
                   <ElRadioGroup v-model="formConf.labelPosition">
                     <ElRadioButton label="left">
@@ -11480,20 +13155,14 @@ const dependableFields = computed(() => {
                     开启后所有表单项将禁用
                   </div>
                 </ElFormItem>
-              </div>
+              </ZqCollapsePanel>
 
               <!-- 布局间距 -->
-              <div
-                class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b border-[var(--el-border-color-lighter)] pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                @click="toggleSection('form-spacing')"
+              <ZqCollapsePanel
+                class="mb-2 mt-4"
+                title="布局间距"
+                :default-expanded="true"
               >
-                <span class="font-bold">布局间距</span>
-                <ElIcon class="h-4 w-4">
-                  <ArrowDown v-if="activeSections.includes('form-spacing')" />
-                  <ArrowRight v-else />
-                </ElIcon>
-              </div>
-              <div v-show="activeSections.includes('form-spacing')">
                 <!-- 表单内边距（四方向） -->
                 <div class="mb-3">
                   <div class="mb-1 flex items-center justify-between">
@@ -11671,20 +13340,14 @@ const dependableFields = computed(() => {
                     表单项之间的垂直间距（px）
                   </div>
                 </ElFormItem>
-              </div>
+              </ZqCollapsePanel>
 
               <!-- 容器尺寸 -->
-              <div
-                class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b border-[var(--el-border-color-lighter)] pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                @click="toggleSection('form-size')"
+              <ZqCollapsePanel
+                class="mb-2 mt-4"
+                title="容器尺寸"
+                :default-expanded="true"
               >
-                <span class="font-bold">容器尺寸</span>
-                <ElIcon class="h-4 w-4">
-                  <ArrowDown v-if="activeSections.includes('form-size')" />
-                  <ArrowRight v-else />
-                </ElIcon>
-              </div>
-              <div v-show="activeSections.includes('form-size')">
                 <ElFormItem label="表单宽度">
                   <ElInput
                     v-model="formConf.formWidth"
@@ -11708,20 +13371,14 @@ const dependableFields = computed(() => {
                     限制表单最大宽度（如：1200px）
                   </div>
                 </ElFormItem>
-              </div>
+              </ZqCollapsePanel>
 
               <!-- 外观样式 -->
-              <div
-                class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b border-[var(--el-border-color-lighter)] pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                @click="toggleSection('form-style')"
+              <ZqCollapsePanel
+                class="mb-2 mt-4"
+                title="外观样式"
+                :default-expanded="true"
               >
-                <span class="font-bold">外观样式</span>
-                <ElIcon class="h-4 w-4">
-                  <ArrowDown v-if="activeSections.includes('form-style')" />
-                  <ArrowRight v-else />
-                </ElIcon>
-              </div>
-              <div v-show="activeSections.includes('form-style')">
                 <ElFormItem label="背景颜色">
                   <div class="flex items-center gap-2">
                     <ElColorPicker
@@ -11772,26 +13429,16 @@ const dependableFields = computed(() => {
                     为表单容器添加阴影效果
                   </div>
                 </ElFormItem>
-              </div>
+              </ZqCollapsePanel>
 
               <!-- 生命周期触发 -->
-              <div
-                class="group-title mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b border-[var(--el-border-color-lighter)] pb-2 text-xs text-[var(--el-text-color-regular)] hover:text-[var(--el-color-primary)]"
-                @click="toggleSection('form-lifecycle')"
+              <ZqCollapsePanel
+                class="mb-2 mt-4"
+                :title="$t('form-design.formLifecycle.title')"
+                :default-expanded="true"
               >
-                <span class="font-bold">{{
-                  $t('form-design.formLifecycle.title')
-                }}</span>
-                <ElIcon class="h-4 w-4">
-                  <ArrowDown
-                    v-if="activeSections.includes('form-lifecycle')"
-                  />
-                  <ArrowRight v-else />
-                </ElIcon>
-              </div>
-              <div v-show="activeSections.includes('form-lifecycle')">
                 <FormLifecycleHooksPanel />
-              </div>
+              </ZqCollapsePanel>
             </ElForm>
           </div>
         </ElScrollbar>
@@ -11827,12 +13474,30 @@ const dependableFields = computed(() => {
       :model-value="buttonActionProps.actionScript || ''"
       :fields="scriptDialogFields"
       :current-field="activeItem?.field"
+      :script-mode="
+        buttonActionProps.actionType === 'dataSource' ? 'callback' : 'action'
+      "
       @update:model-value="
         (val: string) => {
           if (buttonActionProps) buttonActionProps.actionScript = val;
         }
       "
     />
+
+    <CustomBlockUnifiedScriptEditorDialog
+      v-if="activeItem?.type === 'custom-block'"
+      ref="customBlockUnifiedEditorRef"
+      :fields="customBlockScriptFields"
+      :table-configs="customBlockTableConfigs"
+      :form-code="formCode"
+      :form-name="formName"
+      :block-label="activeItem?.label"
+      :form-conf="formConf"
+      :custom-block-item-id="activeItem?.id"
+      @confirm="applyCustomBlockUnifiedScript"
+    />
+
+    <CustomBlockHelpDialog v-model="customBlockHelpVisible" />
   </div>
 </template>
 

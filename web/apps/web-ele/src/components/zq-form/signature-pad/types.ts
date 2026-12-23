@@ -19,6 +19,10 @@ export interface SignaturePadProps {
   placeholder?: string;
   /** 文件上传来源标识 */
   source?: string;
+  /** 所属表单编码（有 recordPk 时跟随表单数据权限读签名图） */
+  formCode?: string;
+  /** 所属表单记录主键 */
+  recordPk?: string;
 }
 
 export interface SignaturePadEmits {

@@ -16,14 +16,34 @@ import json
 import sys
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any
+from typing import Any, Dict, List
 
 # 添加项目根目录到 Python 路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from app.config import settings
 from app.database import AsyncSessionLocal, Base
+
+MODEL_IMPORT_ORDER: List[str] = [
+    "core.application.model.Application",
+    "core.ui_config.model.UIConfig",
+    "core.role.model.Role",
+    "core.region.model.Province",
+    "core.region.model.City",
+    "core.dept.model.Dept",
+    "core.user.model.User",
+    "core.user.user_role_model.UserRole",
+    "core.post.model.Post",
+    "core.menu.model.Menu",
+    "core.permission.model.Permission",
+    "core.file_manager.model.FileManager",
+    "core.file_manager.temp_token_model.FileAccessToken",
+    "core.message.model.Message",
+    "core.data_source.model.DataSource",
+    "online_dev.form_manager.model.FormMeta",
+    "online_dev.page_manager.model.PageMeta",
+]
 
 
 def auto_import_models():
@@ -32,7 +52,7 @@ def auto_import_models():
     project_root = Path(__file__).parent.parent
     
     # 需要扫描的目录
-    scan_dirs = ["zq_demo", "core", "scheduler", "online_dev", "ai_platform"]
+    scan_dirs = ["zq_demo", "core", "scheduler", "online_dev", "ai_platform", "zq_smart_table"]
     
     for scan_dir in scan_dirs:
         scan_path = project_root / scan_dir
@@ -74,72 +94,106 @@ def parse_value(value):
     return value
 
 
-async def load_data(file_path: str):
+def sort_seed_data(data: List[dict]) -> List[dict]:
+    order_index = {name: idx for idx, name in enumerate(MODEL_IMPORT_ORDER)}
+
+    def sort_key(item: dict) -> tuple:
+        model = item.get("model", "")
+        return (order_index.get(model, len(MODEL_IMPORT_ORDER)), model)
+
+    return sorted(data, key=sort_key)
+
+
+async def clear_platform_data() -> None:
+    """清空平台表数据（保留 alembic_version）。"""
+    tables = [
+        table.name
+        for table in reversed(Base.metadata.sorted_tables)
+        if table.name != "alembic_version"
+    ]
+    async with AsyncSessionLocal() as session:
+        if settings.DB_TYPE == "sqlserver":
+            # SQL Server: 逐表 TRUNCATE，避免单事务 DELETE 全库导致长时间锁表
+            for table_name in tables:
+                try:
+                    await session.execute(text(f"TRUNCATE TABLE [{table_name}]"))
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    await session.execute(text(f"DELETE FROM [{table_name}]"))
+                    await session.commit()
+        else:
+            for table_name in tables:
+                await session.execute(text(f"DELETE FROM {table_name}"))
+            await session.commit()
+    print("已清空平台业务表数据")
+
+
+async def load_data(file_path: str, *, fresh: bool = False):
     """从 JSON 文件加载数据"""
-    # 读取 JSON 文件
-    with open(file_path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    
-    print(f"读取到 {len(data)} 条记录")
-    
-    # 构建模型映射
+    if fresh:
+        await clear_platform_data()
+
+    with open(file_path, "r", encoding="utf-8") as f:
+        data = sort_seed_data(json.load(f))
+
+    print(f"读取到 {len(data)} 条记录（已按依赖顺序排序）")
+
     model_map: Dict[str, Any] = {}
     for mapper in Base.registry.mappers:
         model_class = mapper.class_
         model_key = f"{model_class.__module__}.{model_class.__name__}"
         model_map[model_key] = model_class
-    
+
+    commit_each = settings.DB_TYPE == "dameng"
+
     async with AsyncSessionLocal() as session:
-        # 临时禁用外键约束（解决数据插入顺序导致的外键冲突）
-        await session.execute(text("SET session_replication_role = 'replica'"))
-        
+        if settings.DB_TYPE == "postgresql":
+            await session.execute(text("SET session_replication_role = 'replica'"))
+
         success_count = 0
         error_count = 0
-        
+
         for item in data:
             try:
                 model_name = item.get("model")
-                fields = item.get("fields", {})
-                
+                fields = dict(item.get("fields", {}))
+
                 if model_name not in model_map:
                     print(f"警告: 未找到模型 {model_name}，跳过")
                     error_count += 1
                     continue
-                
+
                 model_class = model_map[model_name]
-                
-                # 自动转换日期时间字段
                 for key, value in fields.items():
                     fields[key] = parse_value(value)
-                
-                # 创建实例
-                instance = model_class(**fields)
-                session.add(instance)
-                
-                success_count += 1
-                
-                # 每 100 条提交一次
-                if success_count % 100 == 0:
+
+                session.add(model_class(**fields))
+                if commit_each:
                     await session.commit()
+                success_count += 1
+
+                if success_count % 100 == 0:
+                    if not commit_each:
+                        await session.commit()
                     print(f"已导入 {success_count} 条记录...")
-                
+
             except Exception as e:
                 print(f"错误: 导入记录失败 - {e}")
                 print(f"  模型: {item.get('model')}")
-                print(f"  数据: {item.get('fields')}")
                 error_count += 1
                 await session.rollback()
-        
-        # 提交剩余的数据
-        try:
+
+        if not commit_each:
+            try:
+                await session.commit()
+            except Exception as e:
+                print(f"提交失败: {e}")
+                await session.rollback()
+
+        if settings.DB_TYPE == "postgresql":
+            await session.execute(text("SET session_replication_role = 'origin'"))
             await session.commit()
-        except Exception as e:
-            print(f"提交失败: {e}")
-            await session.rollback()
-        
-        # 恢复外键约束
-        await session.execute(text("SET session_replication_role = 'origin'"))
-        await session.commit()
     
     print(f"\n导入完成:")
     print(f"  成功: {success_count} 条")
@@ -149,17 +203,18 @@ async def load_data(file_path: str):
 async def main():
     """主函数"""
     if len(sys.argv) < 2:
-        print("用法: python scripts/loaddata.py <json_file>")
+        print("用法: python scripts/loaddata.py <json_file> [--fresh]")
         sys.exit(1)
-    
+
     file_path = sys.argv[1]
-    
+    fresh = "--fresh" in sys.argv[2:]
+
     if not Path(file_path).exists():
         print(f"错误: 文件不存在 - {file_path}")
         sys.exit(1)
-    
-    print(f"从文件导入数据: {file_path}")
-    await load_data(file_path)
+
+    print(f"从文件导入数据: {file_path}" + (" (fresh)" if fresh else ""))
+    await load_data(file_path, fresh=fresh)
 
 
 if __name__ == "__main__":

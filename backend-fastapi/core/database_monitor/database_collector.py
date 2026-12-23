@@ -36,10 +36,15 @@ except ImportError:
 
 
 def _normalize_db_type(db_type: str) -> str:
-    upper = (db_type or "").upper()
-    if upper in ("MSSQL", "SQL SERVER"):
+    upper = (db_type or "").upper().strip()
+    if upper in ("MSSQL", "SQL SERVER", "AZURE_SQL", "AZURESQL", "AZURE SQL"):
         return "SQLSERVER"
+    if upper in ("DM", "DAMENG", "DM8"):
+        return "DAMENG"
     return upper
+
+
+_ORACLE_LIKE_TYPES = frozenset({"ORACLE", "DAMENG"})
 
 
 def serialize_data(data: Any) -> Any:
@@ -89,6 +94,8 @@ class AsyncDatabaseCollector:
                 result = await self._connect_mysql()
             elif self.db_type == 'SQLSERVER':
                 result = await self._connect_sqlserver()
+            elif self.db_type == 'DAMENG':
+                result = await self._connect_dameng()
             elif self.db_type == 'ORACLE':
                 result = await self._connect_oracle()
             else:
@@ -174,6 +181,28 @@ class AsyncDatabaseCollector:
         )
         return True
 
+    async def _connect_dameng(self) -> bool:
+        """连接达梦 DM8"""
+        try:
+            import dmAsync
+        except ImportError:
+            self._last_connect_error = "dmAsync 未安装，无法连接达梦数据库"
+            logger.error(self._last_connect_error)
+            return False
+
+        from core.database_manager.handlers.pools import _dmasync_connect_kwargs
+
+        self.connection = await dmAsync.connect(
+            **_dmasync_connect_kwargs(
+                self.host,
+                self.port,
+                self.user,
+                self.password,
+                self.database or "",
+            )
+        )
+        return True
+
     async def _execute_odbc_query(
         self, query: str, params: tuple = ()
     ) -> List[Dict[str, Any]]:
@@ -194,7 +223,10 @@ class AsyncDatabaseCollector:
     async def _execute_oracle_query(
         self, query: str, params: Optional[Dict[str, Any]] = None
     ) -> List[Dict[str, Any]]:
-        cursor = self.connection.cursor()
+        if self.db_type == "DAMENG":
+            cursor = await self.connection.cursor()
+        else:
+            cursor = self.connection.cursor()
         try:
             await cursor.execute(query, params or {})
             if not cursor.description:
@@ -281,7 +313,7 @@ class AsyncDatabaseCollector:
                     return result[0]
             elif self.db_type == 'SQLSERVER':
                 return await self._fetch_odbc_value("SELECT @@VERSION")
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 return await self._fetch_oracle_value(
                     "SELECT banner FROM v$version WHERE ROWNUM = 1"
                 )
@@ -339,7 +371,7 @@ class AsyncDatabaseCollector:
                     if getattr(start_time, "tzinfo", None) is None:
                         start_time = start_time.replace(tzinfo=timezone.utc)
                     return str(current_time - start_time)
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 start_time = await self._fetch_oracle_value(
                     "SELECT startup_time FROM v$instance"
                 )
@@ -368,7 +400,7 @@ class AsyncDatabaseCollector:
                 return await self._fetch_odbc_value(
                     "SELECT CAST(SYSDATETIMEOFFSET() AS NVARCHAR(50))"
                 ) or "Unknown"
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 return await self._fetch_oracle_value(
                     "SELECT DBTIMEZONE FROM dual"
                 ) or "Unknown"
@@ -395,7 +427,7 @@ class AsyncDatabaseCollector:
                 return await self._fetch_odbc_value(
                     "SELECT DATABASEPROPERTYEX(DB_NAME(), 'Collation')"
                 ) or "Unknown"
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 return await self._fetch_oracle_value(
                     """
                     SELECT value
@@ -421,7 +453,7 @@ class AsyncDatabaseCollector:
                 return await self._get_mysql_connections()
             elif self.db_type == 'SQLSERVER':
                 return await self._get_sqlserver_connections()
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 return await self._get_oracle_connections()
             return {}
         except Exception as e:
@@ -491,7 +523,7 @@ class AsyncDatabaseCollector:
                 return await self._get_mysql_size()
             elif self.db_type == 'SQLSERVER':
                 return await self._get_sqlserver_size()
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 return await self._get_oracle_size()
             return {}
         except Exception as e:
@@ -540,7 +572,7 @@ class AsyncDatabaseCollector:
                 return await self._get_mysql_performance()
             elif self.db_type == 'SQLSERVER':
                 return await self._get_sqlserver_performance()
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 return await self._get_oracle_performance()
             return {'cache_hit_ratio': 0.0}
         except Exception as e:
@@ -634,7 +666,7 @@ class AsyncDatabaseCollector:
                 return await self._get_mysql_tables()
             elif self.db_type == 'SQLSERVER':
                 return await self._get_sqlserver_tables()
-            elif self.db_type == 'ORACLE':
+            elif self.db_type in _ORACLE_LIKE_TYPES:
                 return await self._get_oracle_tables()
             return []
         except Exception as e:

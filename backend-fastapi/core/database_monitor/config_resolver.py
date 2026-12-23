@@ -11,20 +11,27 @@ from core.database_monitor.database_collector import AsyncDatabaseCollector
 
 
 def normalize_monitor_db_type(db_type: str) -> str:
-    upper = (db_type or "").upper()
-    if upper in ("MSSQL", "SQL SERVER"):
+    upper = (db_type or "").upper().strip()
+    if upper in ("MSSQL", "SQL SERVER", "AZURE_SQL", "AZURESQL", "AZURE SQL"):
         return "SQLSERVER"
+    if upper in ("DM", "DAMENG", "DM8"):
+        return "DAMENG"
     return upper
 
 
 def default_database_for_type(db_type: str) -> str:
-    db = (db_type or "").lower()
-    if db == "postgresql":
+    db = (db_type or "").lower().strip()
+    if db in ("postgresql", "postgres", "psql"):
         return "postgres"
-    if db == "sqlserver":
+    # Azure SQL 不应默认 master（单库/受限账号常不可用）
+    if db in ("azure_sql", "azuresql", "azure sql"):
+        return ""
+    if db in ("sqlserver", "mssql", "sql server"):
         return "master"
     if db == "oracle":
         return "ORCL"
+    if db in ("dameng", "dm", "dm8"):
+        return "DAMENG"
     return ""
 
 

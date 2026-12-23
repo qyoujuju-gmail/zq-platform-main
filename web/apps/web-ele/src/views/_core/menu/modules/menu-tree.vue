@@ -22,12 +22,17 @@ import {
   deleteMenuApi,
   getAllMenuTreeApi,
   getMenuDetailApi,
-  searchMenuApi,
 } from '#/api/core/menu';
-import { ZqTabs } from '#/components/zq-tabs';
+import { ZqTabs } from '@zq/ui';
 import { useAppContextStore } from '#/store/app-context';
 
 import MenuFormModal from './menu-form-modal.vue';
+
+type MenuTreeViewNode = MenuTreeNode & {
+  hasHiddenAppChildren?: boolean;
+  hasChild?: boolean;
+  meta?: Record<string, any>;
+};
 
 const emit = defineEmits<{
   select: [menu: Menu | undefined, autoEdit?: boolean];
@@ -37,7 +42,7 @@ const emit = defineEmits<{
 
 const appContextStore = useAppContextStore();
 
-const treeData = ref<MenuTreeNode[]>([]);
+const treeData = ref<MenuTreeViewNode[]>([]);
 const loading = ref(false);
 const selectedMenuId = ref<string>();
 const searchKeyword = ref<string>('');
@@ -48,51 +53,15 @@ const menuTabItems = computed(() => [
 ]);
 const hoveredMenuId = ref<string>();
 const expandedMenuIds = ref<Set<string>>(new Set());
-const searchResults = ref<MenuTreeNode[]>([]);
-const isSearching = ref(false);
 const menuFormModalRef = ref<InstanceType<typeof MenuFormModal>>();
-
-/**
- * 转换菜单数据结构
- * 将后端返回的扁平化数据转换为前端期望的 meta 结构
- */
-function transformMenuData(menus: any[]) {
-  return menus.map((menu) => ({
-    ...menu,
-    // 根据后端返回的 child_count 判断是否有子节点
-    hasChild: menu.child_count && menu.child_count > 0,
-    meta: {
-      title: menu.title,
-      icon: menu.icon,
-      activeIcon: menu.activeIcon,
-      activePath: menu.activePath,
-      affixTab: menu.affixTab,
-      badge: menu.badge,
-      badgeType: menu.badgeType,
-      badgeVariants: menu.badgeVariants,
-      hideChildrenInMenu: menu.hideChildrenInMenu,
-      hideInBreadcrumb: menu.hideInBreadcrumb,
-      hideInMenu: menu.hideInMenu,
-      hideInTab: menu.hideInTab,
-      keepAlive: menu.keepAlive,
-      link: menu.link,
-      iframeSrc: menu.iframeSrc,
-      openInNewWindow: menu.openInNewWindow,
-      order: menu.order,
-      query: menu.query,
-      noBasicLayout: menu.noBasicLayout,
-      maxNumOfOpenTab: menu.maxNumOfOpenTab,
-    },
-  }));
-}
 
 /**
  * 转换树形菜单数据结构（递归处理）
  * 将后端返回的树形数据转换为前端期望的 meta 结构
  */
-function transformMenuTreeData(menus: any[]): MenuTreeNode[] {
+function transformMenuTreeData(menus: any[]): MenuTreeViewNode[] {
   return menus.map((menu) => {
-    const transformed: MenuTreeNode = {
+    const transformed: MenuTreeViewNode = {
       ...menu,
       // 判断是否有子节点
       hasChild: menu.children && menu.children.length > 0,
@@ -140,13 +109,9 @@ async function fetchMenuList(autoSelectFirst = false) {
     const data = await getAllMenuTreeApi(applicationId, false);
     treeData.value = transformMenuTreeData(Array.isArray(data) ? data : []);
 
-    // 如果需要自动选中第一个菜单
-    if (autoSelectFirst && treeData.value.length > 0) {
-      const firstMenu = treeData.value[0];
-      if (firstMenu) {
-        selectedMenuId.value = firstMenu.id;
-        emit('select', firstMenu);
-      }
+    // 自动选中当前 Tab 下可见的第一个菜单（避免选中被过滤隐藏的节点）
+    if (autoSelectFirst) {
+      syncSelectionToVisibleTree(true);
     }
   } finally {
     loading.value = false;
@@ -154,14 +119,16 @@ async function fetchMenuList(autoSelectFirst = false) {
 }
 
 /**
- * 切换节点展开/折叠
+ * 切换节点展开/折叠（替换 Set 以触发响应式）
  */
 function toggleNodeExpanded(menu: MenuTreeNode) {
-  if (expandedMenuIds.value.has(menu.id)) {
-    expandedMenuIds.value.delete(menu.id);
+  const next = new Set(expandedMenuIds.value);
+  if (next.has(menu.id)) {
+    next.delete(menu.id);
   } else {
-    expandedMenuIds.value.add(menu.id);
+    next.add(menu.id);
   }
+  expandedMenuIds.value = next;
 }
 
 /**
@@ -248,14 +215,23 @@ async function onMenuFormSuccess(menuData?: any) {
 
   if (menuData?.id) {
     // 自动选中新创建的菜单，并进入编辑模式
-    const newMenu = await findMenuById(menuData.id);
+    const newMenu = findMenuById(menuData.id);
     if (newMenu) {
+      // 新建菜单默认为应用菜单，确保落在可见 Tab
+      if (!newMenu.is_system && menuTab.value !== 'app') {
+        menuTab.value = 'app';
+      } else if (newMenu.is_system && menuTab.value !== 'system') {
+        menuTab.value = 'system';
+      }
+
       selectedMenuId.value = newMenu.id;
       emit('select', newMenu, true); // 传递 autoEdit = true
 
       // 自动展开新菜单的父节点
       if (menuData.parent_id) {
-        expandedMenuIds.value.add(menuData.parent_id);
+        const next = new Set(expandedMenuIds.value);
+        next.add(menuData.parent_id);
+        expandedMenuIds.value = next;
       }
     }
   }
@@ -270,86 +246,188 @@ function hasChildren(menu: MenuTreeNode): boolean {
 }
 
 /**
- * 自动展开搜索结果中的所有节点
+ * 自动展开搜索结果中的所有节点（替换 Set 以触发响应式）
  */
-function autoExpandSearchResults(nodes: MenuTreeNode[]) {
-  nodes.forEach((node) => {
-    expandedMenuIds.value.add(node.id);
-    if (node.children && node.children.length > 0) {
-      autoExpandSearchResults(node.children);
-    }
-  });
+function autoExpandSearchResults(nodes: MenuTreeViewNode[]) {
+  const next = new Set(expandedMenuIds.value);
+  const walk = (list: MenuTreeViewNode[]) => {
+    list.forEach((node) => {
+      next.add(node.id);
+      if (node.children && node.children.length > 0) {
+        walk(node.children as MenuTreeViewNode[]);
+      }
+    });
+  };
+  walk(nodes);
+  expandedMenuIds.value = next;
 }
 
 /**
- * 防抖搜索定时器
+ * 判断节点是否存在于当前可见树中
  */
-let searchTimer: null | ReturnType<typeof setTimeout> = null;
-
-/**
- * 监听搜索文本变化，执行后端搜索
- */
-watch(searchKeyword, (newVal) => {
-  // 清除之前的定时器
-  if (searchTimer) {
-    clearTimeout(searchTimer);
-  }
-
-  if (!newVal.trim()) {
-    searchResults.value = [];
-    isSearching.value = false;
-    return;
-  }
-
-  // 设置新的防抖定时器
-  searchTimer = setTimeout(async () => {
-    isSearching.value = true;
-    try {
-      const results = await searchMenuApi(newVal);
-      // 转换搜索结果数据结构
-      const transformedResults = transformMenuData(results || []);
-      searchResults.value = transformedResults;
-      // 自动展开搜索结果中的所有节点，显示完整路径
-      if (transformedResults && transformedResults.length > 0) {
-        autoExpandSearchResults(transformedResults);
-      }
-    } catch (error) {
-      console.error($t('menu.searchFailed'), error);
-      searchResults.value = [];
-    } finally {
-      isSearching.value = false;
+function findInTree(
+  nodes: MenuTreeViewNode[],
+  menuId: string,
+): MenuTreeViewNode | null {
+  for (const node of nodes) {
+    if (node.id === menuId) {
+      return node;
     }
-  }, 300);
-});
+    if (node.children?.length) {
+      const found = findInTree(node.children as MenuTreeViewNode[], menuId);
+      if (found) {
+        return found;
+      }
+    }
+  }
+  return null;
+}
 
 /**
- * 递归过滤树节点：根据 is_system 字段过滤
+ * 将选中态同步到当前 Tab/搜索过滤后的可见树
+ */
+function syncSelectionToVisibleTree(forceFirst = false) {
+  const visible = filteredTreeData.value;
+  if (!forceFirst && selectedMenuId.value) {
+    const current = findInTree(visible, selectedMenuId.value);
+    if (current) {
+      return;
+    }
+  }
+  const first = visible[0];
+  if (first) {
+    selectedMenuId.value = first.id;
+    emit('select', first);
+  } else {
+    selectedMenuId.value = undefined;
+    emit('select', undefined);
+  }
+}
+
+/**
+ * 子树中是否包含应用菜单（非系统节点）
+ * 用于应用 Tab：保留「系统祖先 + 应用子孙」的脚手架结构
+ */
+function subtreeHasAppMenu(node: MenuTreeViewNode): boolean {
+  if (!node.is_system) {
+    return true;
+  }
+  return (node.children || []).some((child) =>
+    subtreeHasAppMenu(child as MenuTreeViewNode),
+  );
+}
+
+/**
+ * 子树中是否包含被系统 Tab 隐藏的应用菜单
+ */
+function detectHiddenAppChildren(node: MenuTreeViewNode): boolean {
+  return (node.children || []).some(
+    (child) =>
+      !child.is_system || detectHiddenAppChildren(child as MenuTreeViewNode),
+  );
+}
+
+/**
+ * 按关键词过滤菜单树（本地搜索，保留匹配节点的祖先路径）
+ */
+function filterTreeByKeyword(
+  nodes: MenuTreeViewNode[],
+  keyword: string,
+): MenuTreeViewNode[] {
+  const kw = keyword.trim().toLowerCase();
+  if (!kw) {
+    return nodes;
+  }
+
+  const result: MenuTreeViewNode[] = [];
+  for (const node of nodes) {
+    const title = String(node.meta?.title || node.title || '');
+    const name = String(node.name || '');
+    const label = title ? String($t(title)) : '';
+    const selfMatch =
+      name.toLowerCase().includes(kw) ||
+      title.toLowerCase().includes(kw) ||
+      label.toLowerCase().includes(kw);
+    const children = node.children
+      ? filterTreeByKeyword(node.children as MenuTreeViewNode[], keyword)
+      : [];
+
+    if (selfMatch || children.length > 0) {
+      result.push({
+        ...node,
+        // 自身匹配保留完整子树；否则只保留命中路径
+        children: selfMatch
+          ? node.children
+          : children.length > 0
+            ? children
+            : undefined,
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * 按 Tab 过滤菜单树：
+ * - 系统 Tab：只保留系统节点，剥除应用子节点（标记 hasHiddenAppChildren）
+ * - 应用 Tab：保留应用节点，以及作为应用菜单祖先的系统脚手架节点
  */
 function filterTreeBySystem(
-  nodes: MenuTreeNode[],
+  nodes: MenuTreeViewNode[],
   isSystem: boolean,
-): MenuTreeNode[] {
+): MenuTreeViewNode[] {
+  if (isSystem) {
+    return nodes
+      .filter((node) => !!node.is_system)
+      .map((node) => ({
+        ...node,
+        hasHiddenAppChildren: detectHiddenAppChildren(node),
+        children: node.children
+          ? filterTreeBySystem(node.children as MenuTreeViewNode[], true)
+          : undefined,
+      }));
+  }
+
   return nodes
-    .filter((node) => !!node.is_system === isSystem)
+    .filter((node) => !node.is_system || subtreeHasAppMenu(node))
     .map((node) => ({
       ...node,
+      hasHiddenAppChildren: false,
       children: node.children
-        ? filterTreeBySystem(node.children, isSystem)
+        ? filterTreeBySystem(node.children as MenuTreeViewNode[], false)
         : undefined,
     }));
 }
 
 /**
- * 过滤树数据：如果有搜索结果则使用搜索结果，否则使用完整树，并按 tab 过滤
+ * 过滤树数据：本地关键词搜索 + Tab（系统/应用）过滤
  */
 const filteredTreeData = computed(() => {
-  let data: MenuTreeNode[];
-  data =
-    searchKeyword.value.trim() && searchResults.value.length > 0
-      ? searchResults.value
-      : treeData.value;
+  const keyword = searchKeyword.value.trim();
+  const searched = keyword
+    ? filterTreeByKeyword(treeData.value, keyword)
+    : treeData.value;
   const isSystem = menuTab.value === 'system';
-  return filterTreeBySystem(data, isSystem);
+  return filterTreeBySystem(searched, isSystem);
+});
+
+/**
+ * 监听搜索文本变化：本地过滤后自动展开匹配路径
+ */
+watch(searchKeyword, (newVal) => {
+  if (!newVal.trim()) {
+    return;
+  }
+  setTimeout(() => {
+    autoExpandSearchResults(filteredTreeData.value);
+  }, 0);
+});
+
+/**
+ * Tab 切换后，若当前选中项不在可见树中则同步选中态
+ */
+watch(menuTab, () => {
+  syncSelectionToVisibleTree(false);
 });
 
 /**
@@ -467,7 +545,12 @@ async function refreshCurrentNode(menuId: string) {
     // 更新树中的节点数据
     updateNodeInTree(treeData.value, menuId, updatedMenu);
 
-    // 重新选中该节点，触发表单更新
+    // is_system 变更可能导致当前 Tab 不可见，需同步选中态
+    if (!findInTree(filteredTreeData.value, menuId)) {
+      syncSelectionToVisibleTree(false);
+      return;
+    }
+
     const updatedNode = findMenuById(menuId);
     if (updatedNode) {
       emit('select', updatedNode);
@@ -521,7 +604,7 @@ onMounted(() => {
 
     <!-- 菜单树列表 -->
     <div class="min-h-0 flex-1 overflow-hidden">
-      <ElSkeleton :loading="loading || isSearching" animated :count="8">
+      <ElSkeleton :loading="loading" animated :count="8">
         <template #template>
           <div class="space-y-1">
             <div v-for="i in 8" :key="i" class="menu-skeleton-item">
@@ -591,6 +674,21 @@ onMounted(() => {
                           : item.node.name
                       }}
                     </div>
+                    <!-- 应用 Tab 中作为脚手架保留的系统祖先 -->
+                    <span
+                      v-if="menuTab === 'app' && item.node.is_system"
+                      class="bg-primary/10 text-primary ml-1 flex-shrink-0 rounded px-1 text-[10px] leading-4"
+                    >
+                      {{ $t('menu.systemScaffold') }}
+                    </span>
+                    <!-- 系统 Tab 中提示仍有应用子菜单（本 Tab 已隐藏） -->
+                    <span
+                      v-if="menuTab === 'system' && item.node.hasHiddenAppChildren"
+                      class="ml-1 flex-shrink-0 rounded bg-[var(--el-color-warning-light-9)] px-1 text-[10px] leading-4 text-[var(--el-color-warning)]"
+                      :title="$t('menu.hasAppChildrenHint')"
+                    >
+                      {{ $t('menu.hasAppChildren') }}
+                    </span>
                   </div>
 
                   <!-- 操作图标 -->

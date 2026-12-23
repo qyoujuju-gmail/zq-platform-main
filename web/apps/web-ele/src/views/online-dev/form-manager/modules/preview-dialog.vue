@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue';
+import { reactive, ref, watch, computed } from 'vue';
 
 import { $t } from '@vben/locales';
 
@@ -13,6 +13,7 @@ import {
 
 import { getFormDetailApi } from '#/api/online-dev/form-manager';
 import PreviewItem from '#/components/form-design/components/PreviewItem.vue';
+import { resolveFormContainerStyle } from '#/utils/form-container-style';
 
 import { useFormData } from '../composables/useFormData';
 
@@ -29,6 +30,14 @@ const formRef = ref();
 
 const { initFormData, resetFormData } = useFormData(formData);
 
+const formContainerStyle = computed(() =>
+  resolveFormContainerStyle(formConfig.value || {}, {
+    defaultPadding: 20,
+    defaultMaxWidth: false,
+    defaultBackground: 'transparent',
+  }),
+);
+
 // 加载表单配置
 async function loadFormConfig() {
   if (!props.formId) return;
@@ -43,7 +52,7 @@ async function loadFormConfig() {
 
     // 初始化表单数据
     if (formConfig.value?.items) {
-      initFormData(formConfig.value.items);
+      initFormData(formConfig.value.items, formConfig.value.tableConfigs);
     }
   } catch (error) {
     ElMessage.error($t('form-manager.previewDialog.loadFailed'));
@@ -83,25 +92,7 @@ const handleSubmit = async () => {
     align-center
   >
     <ElScrollbar v-loading="loading" max-height="60vh">
-      <div
-        v-if="formConfig"
-        :style="{
-          padding: `${formConfig.formPadding || 20}px`,
-          margin: `${formConfig.formMargin || 0}px`,
-          width: formConfig.formWidth || '100%',
-          maxWidth: formConfig.formMaxWidth || 'none',
-          backgroundColor: formConfig.formBackground || 'transparent',
-          border: formConfig.formBorder
-            ? '1px solid var(--el-border-color)'
-            : 'none',
-          borderRadius: formConfig.formBorder
-            ? `${formConfig.formBorderRadius || 4}px`
-            : '0',
-          boxShadow: formConfig.formShadow
-            ? '0 2px 12px 0 rgba(0, 0, 0, 0.1)'
-            : 'none',
-        }"
-      >
+      <div v-if="formConfig" :style="formContainerStyle">
         <ElForm
           ref="formRef"
           :model="formData"

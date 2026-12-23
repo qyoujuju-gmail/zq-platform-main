@@ -8,12 +8,12 @@
 - 支持本人、本部门、本部门及下级、全部等数据范围
 """
 import logging
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict, Any
 
 from sqlalchemy import select, func, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ai_platform.knowledge.models import KnowledgeBase, KnowledgeDocument, KnowledgeSegment
+from ai_platform.knowledge.models import KnowledgeBase, KnowledgeDocument, KnowledgeParagraph, KnowledgeSegment
 from ai_platform.knowledge.schemas.knowledge_base_schema import KnowledgeBaseCreate, KnowledgeBaseUpdate
 from app.data_scope_utils import get_data_scope_filter, apply_data_scope_to_conditions
 
@@ -72,6 +72,7 @@ class KnowledgeService:
         name: Optional[str] = None,
         status: Optional[str] = None,
         application_id: Optional[str] = None,
+        user_info: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[KnowledgeBase], int]:
         """
         获取知识库列表（带数据权限过滤）
@@ -91,7 +92,9 @@ class KnowledgeService:
             conditions.append(KnowledgeBase.status == status)
 
         # 获取数据权限过滤条件并应用
-        data_scope_filter = await get_data_scope_filter(self._db, RESOURCE_TYPE)
+        data_scope_filter = await get_data_scope_filter(
+            self._db, RESOURCE_TYPE, user_info=user_info
+        )
         scope_conditions = apply_data_scope_to_conditions(KnowledgeBase, data_scope_filter)
         conditions.extend(scope_conditions)
 
@@ -118,6 +121,18 @@ class KnowledgeService:
                 KnowledgeBase.is_deleted == False
             )
         )
+        return result.scalar_one_or_none()
+
+    async def get_by_id_with_data_scope(self, kb_id: str) -> Optional[KnowledgeBase]:
+        """获取知识库详情（带数据权限校验）"""
+        data_scope_filter = await get_data_scope_filter(self._db, RESOURCE_TYPE)
+        scope_conditions = apply_data_scope_to_conditions(KnowledgeBase, data_scope_filter)
+        conditions = [
+            KnowledgeBase.id == kb_id,
+            KnowledgeBase.is_deleted == False,
+            *scope_conditions,
+        ]
+        result = await self._db.execute(select(KnowledgeBase).where(and_(*conditions)))
         return result.scalar_one_or_none()
 
     async def get_by_code(self, code: str) -> Optional[KnowledgeBase]:
@@ -152,14 +167,8 @@ class KnowledgeService:
 
         kb = KnowledgeBase(**kb_data)
         
-        # 自动填充创建人和部门
-        from utils.context import get_current_user_info_from_context
-        user_info = get_current_user_info_from_context()
-        if user_info:
-            if not kb.sys_creator_id:
-                kb.sys_creator_id = user_info.get('user_id')
-            if not kb.sys_dept_id and user_info.get('dept_id'):
-                kb.sys_dept_id = user_info.get('dept_id')
+        from app.base_service import BaseService
+        BaseService.apply_create_audit_fields(kb)
         
         self._db.add(kb)
         await self._db.commit()
@@ -188,6 +197,9 @@ class KnowledgeService:
 
         for key, value in update_data.items():
             setattr(kb, key, value)
+
+        from app.base_service import BaseService
+        BaseService.apply_update_audit_fields(kb)
 
         await self._db.commit()
         await self._db.refresh(kb)
@@ -219,6 +231,17 @@ class KnowledgeService:
                 KnowledgeSegment.knowledge_base_id == kb_id
             ).values(is_deleted=True)
         )
+        await self._db.execute(
+            update(KnowledgeParagraph).where(
+                KnowledgeParagraph.knowledge_base_id == kb_id
+            ).values(is_deleted=True)
+        )
+        from ai_platform.knowledge.models import KnowledgeTerm
+        await self._db.execute(
+            update(KnowledgeTerm).where(
+                KnowledgeTerm.knowledge_base_id == kb_id
+            ).values(is_deleted=True)
+        )
 
         await self._db.commit()
 
@@ -229,6 +252,12 @@ class KnowledgeService:
             await vector_store.delete_collection(kb_id)
         except Exception as e:
             logger.warning(f'删除 Qdrant collection 失败: {e}')
+
+        try:
+            from ai_platform.knowledge.services.fulltext_sync_service import delete_by_knowledge_base
+            await delete_by_knowledge_base(kb_id)
+        except Exception as e:
+            logger.warning(f'删除 Elasticsearch 全文索引失败: {e}')
 
         return True
 

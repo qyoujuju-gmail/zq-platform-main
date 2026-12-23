@@ -191,6 +191,65 @@ class MenuService(BaseService[Menu, MenuCreate, MenuUpdate]):
                 expanded_ids.add(ancestor.id)
         
         return list(expanded_ids)
+
+    @classmethod
+    async def _merge_ancestor_menus(
+        cls, db: AsyncSession, menus: List[Menu]
+    ) -> List[Menu]:
+        """
+        补全菜单的祖先节点（含系统脚手架目录），避免组树时父节点缺失导致子菜单被丢弃。
+
+        典型场景：应用菜单挂在系统目录下，/app 模式只查出应用菜单时需带回系统祖先。
+        """
+        if not menus:
+            return menus
+
+        existing_ids = {menu.id for menu in menus}
+        expanded_ids = await cls._expand_menu_ids_with_parents(
+            db, [menu.id for menu in menus]
+        )
+        missing_ids = [menu_id for menu_id in expanded_ids if menu_id not in existing_ids]
+        if not missing_ids:
+            return menus
+
+        result = await db.execute(
+            select(Menu).where(
+                Menu.id.in_(missing_ids),
+                Menu.is_deleted == False,  # noqa: E712
+            ).order_by(Menu.order)
+        )
+        return menus + list(result.scalars().all())
+
+    @classmethod
+    async def validate_system_nesting(
+        cls,
+        db: AsyncSession,
+        *,
+        is_system: bool,
+        parent_id: Optional[str],
+        menu_id: Optional[str] = None,
+    ) -> None:
+        """
+        系统/应用菜单挂载单向约束：
+        - 允许：系统目录下挂应用菜单（系统目录作为共享脚手架）
+        - 禁止：应用菜单下挂系统菜单
+        - 取消系统标识时，若仍有系统子菜单则禁止
+        """
+        if is_system and parent_id:
+            parent = await cls.get_by_id(db, parent_id)
+            if parent and not parent.is_system:
+                raise ValueError("系统菜单不能挂在应用菜单下，请先将父目录设为系统菜单")
+
+        if menu_id and not is_system:
+            result = await db.execute(
+                select(func.count(Menu.id)).where(
+                    Menu.parent_id == menu_id,
+                    Menu.is_system == True,  # noqa: E712
+                    Menu.is_deleted == False,  # noqa: E712
+                )
+            )
+            if (result.scalar() or 0) > 0:
+                raise ValueError("该菜单下仍有系统子菜单，无法取消系统菜单标识")
     
     @classmethod
     async def get_all_menus(
@@ -486,7 +545,7 @@ class MenuService(BaseService[Menu, MenuCreate, MenuUpdate]):
             application_code: 应用编码
             dev_mode: 开发模式
                 - True: 只返回系统菜单（is_system=True），用于 /app-dev/{code}/ 路径
-                - False: 只返回应用专属菜单（application_id=app.id），用于 /app/{code}/ 路径
+                - False: 返回应用专属菜单，并补全系统祖先脚手架，用于 /app/{code}/ 路径
         """
         # 如果指定了应用编码，缓存key包含应用编码和模式
         cache_key = f"{USER_ROUTE_CACHE_PREFIX}{user_id}"
@@ -551,19 +610,24 @@ class MenuService(BaseService[Menu, MenuCreate, MenuUpdate]):
                             # 先扩展应用配置的菜单ID（包含父级）
                             expanded_app_menu_ids = await cls._expand_menu_ids_with_parents(db, app_system_menu_ids)
                             effective_menu_ids = list(set(role_menu_ids) & set(expanded_app_menu_ids))
-                        
-                        result = await db.execute(
-                            select(Menu).where(
-                                and_(
-                                    Menu.id.in_(effective_menu_ids),
-                                    Menu.is_system == True,  # noqa: E712
-                                    Menu.is_deleted == False  # noqa: E712
-                                )
-                            ).order_by(Menu.order)
-                        )
-                        menus = list(result.scalars().all())
+
+                        if not effective_menu_ids:
+                            menus = []
+                        else:
+                            result = await db.execute(
+                                select(Menu).where(
+                                    and_(
+                                        Menu.id.in_(effective_menu_ids),
+                                        Menu.is_system == True,  # noqa: E712
+                                        Menu.is_deleted == False  # noqa: E712
+                                    )
+                                ).order_by(Menu.order)
+                            )
+                            menus = list(result.scalars().all())
+                            # 角色可能只授了叶子，需补全系统祖先以保证组树完整
+                            menus = await cls._merge_ancestor_menus(db, menus)
                 else:
-                    # 正常模式：只返回应用专属菜单（不包含系统菜单）
+                    # 正常模式：返回应用专属菜单，并补全其系统祖先（共享脚手架目录）
                     if is_superuser:
                         result = await db.execute(
                             select(Menu).where(
@@ -584,6 +648,7 @@ class MenuService(BaseService[Menu, MenuCreate, MenuUpdate]):
                             ).order_by(Menu.order)
                         )
                         menus = list(result.scalars().all())
+                    menus = await cls._merge_ancestor_menus(db, menus)
         else:
             # 主应用模式：获取系统菜单 + 无应用归属的菜单
             from sqlalchemy import or_
@@ -613,6 +678,7 @@ class MenuService(BaseService[Menu, MenuCreate, MenuUpdate]):
                     ).order_by(Menu.order)
                 )
                 menus = list(result.scalars().all())
+            menus = await cls._merge_ancestor_menus(db, menus)
         
         # 构建路由树，传递 application_code 用于添加路径前缀
         # 开发模式使用 /app-dev/{code} 前缀，正常模式使用 /app/{code} 前缀
@@ -675,6 +741,16 @@ class MenuService(BaseService[Menu, MenuCreate, MenuUpdate]):
             ancestor_ids = [a.id for a in ancestors]
             if menu.id in ancestor_ids or menu.id == new_parent.id:
                 return False, "不能移动到自己或子菜单下"
+
+            try:
+                await cls.validate_system_nesting(
+                    db,
+                    is_system=bool(menu.is_system),
+                    parent_id=new_parent_id,
+                    menu_id=menu.id,
+                )
+            except ValueError as exc:
+                return False, str(exc)
         
         menu.parent_id = new_parent_id
         await db.commit()

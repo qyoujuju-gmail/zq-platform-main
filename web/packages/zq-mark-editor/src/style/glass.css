@@ -1,0 +1,126 @@
+/*
+ * Mark editor floating panels ↔ app glass preferences
+ *
+ * html.glass-card 会把 --el-bg-color 改成半透明；Element Plus 的 .el-popper
+ * 由 global.css 补 backdrop-filter，但本包自建菜单不会。
+ * 这里对齐同一套开关：
+ * - glass-overlay 开：半透明 + blur（毛玻璃）
+ * - glass-card 开且 overlay 关：强制实色，避免「透但不糊」
+ */
+
+/* 遮罩/浮层毛玻璃开启：与 .el-popper 一致 */
+html.glass-overlay :where(
+  .zq-mark-float,
+  .zq-bubble-toolbar,
+  .zq-bubble-toolbar__turninto-dropdown,
+  .zq-bubble-toolbar__fontsize-dropdown,
+  .zq-bubble-toolbar__color-dropdown,
+  .zq-bubble-toolbar__emoji-dropdown,
+  .zq-slash-menu,
+  .zq-table-context-menu,
+  .zq-table-context-menu__submenu-fixed,
+  .zq-table-menu,
+  .zq-table-menu__submenu-fixed,
+  .zq-table-toolbar,
+  .zq-table-size-picker,
+  .zq-search-panel,
+  .zq-emoji-picker,
+  .zq-color-picker,
+  .zq-image-insert,
+  .zq-image-menu,
+  .zq-video-menu,
+  .zq-audio-menu,
+  .zq-link-editor,
+  .zq-drag-menu,
+  .zq-col-picker,
+  .zq-codeblock__dropdown,
+  .zq-columns__toolbar,
+  .zq-editor__emoji-panel,
+  .zq-mark-doc__chrome-dropdown,
+  .zq-mark-doc__chrome-submenu,
+  .callout-type-picker,
+  .zq-dialog,
+  .export-pdf-dialog,
+  .context-menu,
+  .zq-editor-workspace__chrome-dropdown
+) {
+  background: hsl(var(--popover) / var(--glass-popper-opacity, 0.8)) !important;
+  -webkit-backdrop-filter: blur(var(--glass-overlay-blur, 20px))
+    saturate(var(--glass-saturate, 1.8)) !important;
+  backdrop-filter: blur(var(--glass-overlay-blur, 20px))
+    saturate(var(--glass-saturate, 1.8)) !important;
+}
+
+/*
+ * 仅开卡片毛玻璃时：--el-bg-color 已半透明，浮层必须恢复实色
+ * （与 global.css 对 html:not(.glass-overlay) .el-popper 的处理一致）
+ */
+html.glass-card:not(.glass-overlay) :where(
+  .zq-mark-float,
+  .zq-bubble-toolbar,
+  .zq-bubble-toolbar__turninto-dropdown,
+  .zq-bubble-toolbar__fontsize-dropdown,
+  .zq-bubble-toolbar__color-dropdown,
+  .zq-bubble-toolbar__emoji-dropdown,
+  .zq-slash-menu,
+  .zq-table-context-menu,
+  .zq-table-context-menu__submenu-fixed,
+  .zq-table-menu,
+  .zq-table-menu__submenu-fixed,
+  .zq-table-toolbar,
+  .zq-table-size-picker,
+  .zq-search-panel,
+  .zq-emoji-picker,
+  .zq-color-picker,
+  .zq-image-insert,
+  .zq-image-menu,
+  .zq-video-menu,
+  .zq-audio-menu,
+  .zq-link-editor,
+  .zq-drag-menu,
+  .zq-col-picker,
+  .zq-codeblock__dropdown,
+  .zq-columns__toolbar,
+  .zq-editor__emoji-panel,
+  .zq-mark-doc__chrome-dropdown,
+  .zq-mark-doc__chrome-submenu,
+  .callout-type-picker,
+  .zq-dialog,
+  .export-pdf-dialog,
+  .context-menu,
+  .zq-editor-workspace__chrome-dropdown
+) {
+  background: hsl(var(--background)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/*
+ * 编辑器主画布：卡片毛玻璃下不要继承半透明 --el-bg-color
+ * Tab 栏保持透明（与左侧边栏一致），实色只铺在正文区
+ */
+html.glass-card .zq-mark-doc,
+html.glass-card .zq-mark-workspace,
+html.glass-card .zq-code-doc,
+html.glass-card .zq-office-doc,
+html.glass-card .zq-editor {
+  --bg-editor: hsl(var(--background));
+  --bg-titlebar: hsl(var(--background));
+  --bg-sidebar: hsl(var(--background-deep));
+  --bg-statusbar: hsl(var(--background));
+  --bg-input: hsl(var(--background));
+}
+
+html.glass-card .zq-mark-doc,
+html.glass-card .zq-mark-workspace,
+html.glass-card .zq-code-doc,
+html.glass-card .zq-office-doc {
+  background: transparent;
+}
+
+html.glass-card .zq-mark-doc__body,
+html.glass-card .zq-code-doc__body,
+html.glass-card .zq-office-doc__body,
+html.glass-card .zq-editor {
+  background: hsl(var(--background));
+}

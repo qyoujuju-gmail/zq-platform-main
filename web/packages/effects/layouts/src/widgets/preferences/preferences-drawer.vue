@@ -7,6 +7,7 @@ import type {
   LayoutHeaderMenuAlignType,
   LayoutHeaderModeType,
   LayoutType,
+  LightBackgroundType,
   NavigationStyleType,
   PreferencesButtonPositionType,
   ThemeModeType,
@@ -48,6 +49,7 @@ import {
   GlobalShortcutKeys,
   Header,
   Layout,
+  LightBackground,
   Navigation,
   Radius,
   Sidebar,
@@ -87,6 +89,63 @@ const themeMode = defineModel<ThemeModeType>('themeMode');
 const themeRadius = defineModel<string>('themeRadius');
 const themeSemiDarkSidebar = defineModel<boolean>('themeSemiDarkSidebar');
 const themeSemiDarkHeader = defineModel<boolean>('themeSemiDarkHeader');
+const themeGlassLayout = defineModel<boolean>('themeGlassLayout');
+const themeGlassBlur = defineModel<number>('themeGlassBlur');
+const themeGlassOpacity = defineModel<number>('themeGlassOpacity');
+const themeGlassSidebarOpacity = defineModel<number>(
+  'themeGlassSidebarOpacity',
+);
+const themeGlassCard = defineModel<boolean>('themeGlassCard');
+const themeGlassCardBlur = defineModel<number>('themeGlassCardBlur');
+const themeGlassElBgOpacity = defineModel<number>('themeGlassElBgOpacity');
+const themeGlassElBgPageOpacity = defineModel<number>(
+  'themeGlassElBgPageOpacity',
+);
+const themeGlassElFillBlankOpacity = defineModel<number>(
+  'themeGlassElFillBlankOpacity',
+);
+const themeGlassCardOpacity = defineModel<number>('themeGlassCardOpacity');
+const themeGlassBgOpacity = defineModel<number>('themeGlassBgOpacity');
+const themeGlassOverlay = defineModel<boolean>('themeGlassOverlay');
+const themeGlassOverlayBlur = defineModel<number>('themeGlassOverlayBlur');
+const themeGlassOverlayOpacity = defineModel<number>(
+  'themeGlassOverlayOpacity',
+);
+const themeGlassPopperOpacity = defineModel<number>('themeGlassPopperOpacity');
+const themeGlassMessageOpacity = defineModel<number>(
+  'themeGlassMessageOpacity',
+);
+const themeGlassNotificationOpacity = defineModel<number>(
+  'themeGlassNotificationOpacity',
+);
+const themeGlassLoadingOpacity = defineModel<number>(
+  'themeGlassLoadingOpacity',
+);
+const themeLayoutShadow = defineModel<boolean>('themeLayoutShadow');
+const themeLayoutShadowIntensity = defineModel<number>(
+  'themeLayoutShadowIntensity',
+);
+const themeLayoutShadowBlur = defineModel<number>('themeLayoutShadowBlur');
+const themeLightBackgroundType = defineModel<LightBackgroundType>(
+  'themeLightBackgroundType',
+);
+const themeLightBackgroundFrom = defineModel<string>(
+  'themeLightBackgroundFrom',
+);
+const themeLightBackgroundTo = defineModel<string>('themeLightBackgroundTo');
+const themeLightBackgroundAngle = defineModel<number>(
+  'themeLightBackgroundAngle',
+);
+const themeDarkBackgroundType = defineModel<LightBackgroundType>(
+  'themeDarkBackgroundType',
+);
+const themeDarkBackgroundFrom = defineModel<string>(
+  'themeDarkBackgroundFrom',
+);
+const themeDarkBackgroundTo = defineModel<string>('themeDarkBackgroundTo');
+const themeDarkBackgroundAngle = defineModel<number>(
+  'themeDarkBackgroundAngle',
+);
 
 const sidebarEnable = defineModel<boolean>('sidebarEnable');
 const sidebarWidth = defineModel<number>('sidebarWidth');
@@ -315,6 +374,31 @@ async function handleReset() {
             <Block :title="$t('preferences.theme.title')">
               <Theme
                 v-model="themeMode"
+                v-model:theme-glass-layout="themeGlassLayout"
+                v-model:theme-glass-blur="themeGlassBlur"
+                v-model:theme-glass-opacity="themeGlassOpacity"
+                v-model:theme-glass-sidebar-opacity="themeGlassSidebarOpacity"
+                v-model:theme-glass-card="themeGlassCard"
+                v-model:theme-glass-card-blur="themeGlassCardBlur"
+                v-model:theme-glass-el-bg-opacity="themeGlassElBgOpacity"
+                v-model:theme-glass-el-bg-page-opacity="themeGlassElBgPageOpacity"
+                v-model:theme-glass-el-fill-blank-opacity="
+                  themeGlassElFillBlankOpacity
+                "
+                v-model:theme-glass-card-opacity="themeGlassCardOpacity"
+                v-model:theme-glass-bg-opacity="themeGlassBgOpacity"
+                v-model:theme-glass-overlay="themeGlassOverlay"
+                v-model:theme-glass-overlay-blur="themeGlassOverlayBlur"
+                v-model:theme-glass-overlay-opacity="themeGlassOverlayOpacity"
+                v-model:theme-glass-popper-opacity="themeGlassPopperOpacity"
+                v-model:theme-glass-message-opacity="themeGlassMessageOpacity"
+                v-model:theme-glass-notification-opacity="
+                  themeGlassNotificationOpacity
+                "
+                v-model:theme-glass-loading-opacity="themeGlassLoadingOpacity"
+                v-model:theme-layout-shadow="themeLayoutShadow"
+                v-model:theme-layout-shadow-blur="themeLayoutShadowBlur"
+                v-model:theme-layout-shadow-intensity="themeLayoutShadowIntensity"
                 v-model:theme-semi-dark-header="themeSemiDarkHeader"
                 v-model:theme-semi-dark-sidebar="themeSemiDarkSidebar"
               />
@@ -324,6 +408,30 @@ async function handleReset() {
                 v-model="themeBuiltinType"
                 v-model:theme-color-primary="themeColorPrimary"
                 :is-dark="isDark"
+              />
+            </Block>
+            <Block
+              v-if="!isDark"
+              :title="$t('preferences.theme.lightBackground.title')"
+            >
+              <LightBackground
+                v-model="themeLightBackgroundType"
+                v-model:background-angle="themeLightBackgroundAngle"
+                v-model:background-from="themeLightBackgroundFrom"
+                v-model:background-to="themeLightBackgroundTo"
+                mode="light"
+              />
+            </Block>
+            <Block
+              v-else
+              :title="$t('preferences.theme.darkBackground.title')"
+            >
+              <LightBackground
+                v-model="themeDarkBackgroundType"
+                v-model:background-angle="themeDarkBackgroundAngle"
+                v-model:background-from="themeDarkBackgroundFrom"
+                v-model:background-to="themeDarkBackgroundTo"
+                mode="dark"
               />
             </Block>
             <Block :title="$t('preferences.theme.radius')">

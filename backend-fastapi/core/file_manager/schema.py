@@ -6,35 +6,9 @@
 from datetime import datetime
 from typing import Optional, List, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.base_schema import CSTDatetime
-
-
-# ==================== 服务器文件注册 Schema ====================
-
-class ServerFileItem(BaseModel):
-    """服务器文件/目录项"""
-    name: str = Field(..., description="文件或目录名称")
-    type: str = Field(..., description="类型: file/folder")
-    size: int = Field(0, description="文件大小（字节），目录为0")
-    ext: str = Field("", description="文件扩展名，目录为空")
-    modified_time: Optional[str] = Field(None, description="最后修改时间")
-
-
-class ListServerDirectoryOut(BaseModel):
-    """目录列表响应"""
-    current_path: str = Field(..., description="当前目录的相对路径")
-    parent_path: Optional[str] = Field(None, description="上级目录的相对路径，根目录时为 null")
-    items: List[ServerFileItem] = Field(default_factory=list, description="文件和目录列表")
-    truncated: bool = Field(False, description="是否因数量过多被截断（仅显示前 200 项）")
-
-
-class RegisterServerFileIn(BaseModel):
-    """注册已有服务器文件"""
-    server_path: str = Field(..., description="相对于 FILE_REGISTER_BASE_PATH 的路径，如 /reports/a.pdf")
-    source: Optional[str] = Field(None, description="来源模块标识")
-    is_public: bool = Field(False, description="是否公开")
 
 
 # ==================== 文件管理 Schema ====================
@@ -86,8 +60,16 @@ class FileManagerResponse(BaseModel):
     is_system: bool = False
     source: Optional[str] = None
     sys_creator_id: Optional[str] = None
+    sys_modifier_id: Optional[str] = None
+    creator_name: Optional[str] = None
+    modifier_name: Optional[str] = None
     has_children: bool = False
+    my_permission: Optional[str] = Field(
+        None, alias="myPermission", description="当前用户有效权限: view/edit/manage/owner"
+    )
     updated_time: Optional[str] = None
+    deleted_at: Optional[CSTDatetime] = None
+    original_parent_id: Optional[str] = None
     sys_create_datetime: Optional[CSTDatetime] = None
     sys_update_datetime: Optional[CSTDatetime] = None
 
@@ -100,8 +82,11 @@ class FileManagerSimpleResponse(BaseModel):
     name: str
     type: str
     size: int
+    parent_id: Optional[str] = None
     sys_create_datetime: Optional[CSTDatetime] = None
     mime_type: Optional[str] = None
+    md5: Optional[str] = None
+    file_ext: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -112,6 +97,11 @@ class CreateFolderIn(BaseModel):
     """创建文件夹输入Schema"""
     name: str = Field(..., description="文件夹名称")
     parent_id: Optional[str] = Field(None, alias="parentId", description="父文件夹ID")
+    exist_ok: bool = Field(
+        False,
+        alias="existOk",
+        description="同名文件夹已存在时是否直接返回已有项（用于保留目录结构的文件夹上传）",
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -132,6 +122,12 @@ class RenameItemIn(BaseModel):
 class BatchDeleteIn(BaseModel):
     """批量删除输入Schema"""
     ids: List[str] = Field(..., description="要删除的文件/文件夹ID列表")
+    hard: bool = Field(default=False, description="是否物理删除，默认软删除")
+
+
+class TrashActionIn(BaseModel):
+    """回收站批量操作输入Schema"""
+    ids: List[str] = Field(..., description="文件/文件夹ID列表")
 
 
 # ==================== 存储配置 Schema ====================
@@ -180,8 +176,25 @@ class InitChunkUploadIn(BaseModel):
     parent_id: Optional[str] = Field(None, alias="parentId", description="父文件夹ID")
     is_public: bool = Field(default=False, alias="isPublic", description="是否公开")
     file_hash: Optional[str] = Field(None, alias="fileHash", description="文件MD5哈希，用于秒传")
+    replace_file_id: Optional[str] = Field(
+        None, alias="replaceFileId", description="覆盖上传目标文件ID"
+    )
+    name_conflict_policy: Optional[str] = Field(
+        None,
+        alias="nameConflictPolicy",
+        description="同名策略: rename/replace/reject",
+    )
 
     model_config = ConfigDict(populate_by_name=True)
+
+
+class CheckFileNameOut(BaseModel):
+    """文件名冲突预检"""
+    conflict: bool = Field(..., description="是否冲突")
+    existing_file_id: Optional[str] = Field(None, alias="existingFileId")
+    existing_name: Optional[str] = Field(None, alias="existingName")
+
+    model_config = ConfigDict(populate_by_name=True, ser_json_by_alias=True)
 
 
 class InitChunkUploadOut(BaseModel):
@@ -193,7 +206,7 @@ class InitChunkUploadOut(BaseModel):
     file_exists: bool = Field(default=False, alias="fileExists", description="文件是否已存在（秒传）")
     file_id: Optional[str] = Field(None, alias="fileId", description="如果文件已存在，返回文件ID")
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, ser_json_by_alias=True)
 
 
 class UploadChunkOut(BaseModel):
@@ -263,6 +276,99 @@ class AccessTokenUrlResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+# ==================== OnlyOffice Schema ====================
+
+class OnlyOfficeStatusResponse(BaseModel):
+    """OnlyOffice 状态"""
+    enabled: bool
+    ds_public_url: str = Field(..., alias="dsPublicUrl")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OnlyOfficeConfigResponse(BaseModel):
+    """OnlyOffice 编辑器配置"""
+    config: dict
+    mode: str
+    ds_public_url: str = Field(..., alias="dsPublicUrl")
+    document_type: Optional[str] = Field(None, alias="documentType")
+    can_edit: bool = Field(..., alias="canEdit")
+    can_manage_collaborators: bool = Field(..., alias="canManageCollaborators")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class FileCollaboratorCreate(BaseModel):
+    """添加协作者（用户或部门）"""
+    subject_type: str = Field(default='user', alias="subjectType", description="user/dept")
+    subject_id: Optional[str] = Field(None, alias="subjectId", description="主体ID")
+    # 兼容旧字段：仅 user 时可用 userId
+    user_id: Optional[str] = Field(None, alias="userId")
+    permission: str = Field(default='edit', description="view/edit/manage")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator('subject_type')
+    @classmethod
+    def validate_subject_type(cls, value: str) -> str:
+        if value not in ('user', 'dept'):
+            raise ValueError('subject_type must be user or dept')
+        return value
+
+    @field_validator('permission')
+    @classmethod
+    def validate_permission(cls, value: str) -> str:
+        if value not in ('view', 'edit', 'manage'):
+            raise ValueError('permission must be view, edit or manage')
+        return value
+
+    def resolved_subject(self) -> tuple[str, str]:
+        if self.subject_type == 'dept':
+            if not self.subject_id:
+                raise ValueError('subject_id is required for dept')
+            return self.subject_type, self.subject_id
+        sid = self.subject_id or self.user_id
+        if not sid:
+            raise ValueError('subject_id is required')
+        return 'user', sid
+
+
+class FileCollaboratorUpdate(BaseModel):
+    """更新协作者权限"""
+    permission: str = Field(..., description="view/edit/manage")
+
+    @field_validator('permission')
+    @classmethod
+    def validate_permission(cls, value: str) -> str:
+        if value not in ('view', 'edit', 'manage'):
+            raise ValueError('permission must be view, edit or manage')
+        return value
+
+
+class FileCollaboratorResponse(BaseModel):
+    """协作者响应"""
+    id: str
+    file_id: str = Field(..., alias="fileId")
+    subject_type: str = Field(..., alias="subjectType")
+    subject_id: str = Field(..., alias="subjectId")
+    user_id: Optional[str] = Field(None, alias="userId", description="兼容：subjectType=user 时等于 subjectId")
+    permission: str
+    username: Optional[str] = None
+    name: Optional[str] = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class MyOfficePermissionResponse(BaseModel):
+    """当前用户对文件的 Office 权限"""
+    can_view: bool = Field(..., alias="canView")
+    can_edit: bool = Field(..., alias="canEdit")
+    can_manage_collaborators: bool = Field(..., alias="canManageCollaborators")
+    permission: Optional[str] = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 # ==================== AI OCR 识别 Schema ====================
 
 class OcrFieldMapping(BaseModel):
@@ -300,4 +406,139 @@ class OcrRecognizeResponse(BaseModel):
     extracted_data: Optional[dict] = Field(None, alias="extractedData", description="提取的结构化数据")
     error: Optional[str] = Field(None, description="错误信息")
 
+    model_config = ConfigDict(populate_by_name=True, ser_json_by_alias=True)
+
+
+# ==================== 代码文件内容写回 Schema ====================
+
+class SaveFileContentIn(BaseModel):
+    """代码/文本文件内容保存"""
+    content: str = Field(..., description="文件文本内容")
+    expected_md5: Optional[str] = Field(
+        None, alias="expectedMd5", description="期望的当前 MD5（乐观锁）"
+    )
+
     model_config = ConfigDict(populate_by_name=True)
+
+
+class FileAccessResponse(BaseModel):
+    """文件/文件夹访问权限（与 AccessService 对齐）"""
+    can_view: bool = Field(..., alias="canView")
+    can_edit: bool = Field(..., alias="canEdit")
+    can_manage_collaborators: bool = Field(
+        False, alias="canManageCollaborators"
+    )
+    permission: Optional[str] = Field(
+        None, description="view/edit/manage/owner"
+    )
+
+    model_config = ConfigDict(populate_by_name=True, ser_json_by_alias=True)
+
+
+# ==================== 版本历史 / 活动日志 Schema ====================
+
+class FileVersionResponse(BaseModel):
+    """文件版本响应"""
+    id: str
+    file_id: str = Field(..., alias="fileId")
+    version: int
+    name: str
+    size: int
+    md5: Optional[str] = None
+    mime_type: Optional[str] = Field(None, alias="mimeType")
+    file_ext: Optional[str] = Field(None, alias="fileExt")
+    source: str
+    change_summary: Optional[str] = Field(None, alias="changeSummary")
+    operator_id: Optional[str] = Field(None, alias="operatorId")
+    operator_name: Optional[str] = Field(None, alias="operatorName")
+    sys_create_datetime: Optional[CSTDatetime] = Field(None, alias="createdAt")
+
+    model_config = ConfigDict(
+        from_attributes=True, populate_by_name=True, ser_json_by_alias=True
+    )
+
+
+class FileActivityResponse(BaseModel):
+    """文件活动响应"""
+    id: str
+    file_id: str = Field(..., alias="fileId")
+    action: str
+    operator_id: Optional[str] = Field(None, alias="operatorId")
+    operator_name: Optional[str] = Field(None, alias="operatorName")
+    comment: str = ""
+    extra_data: dict = Field(default_factory=dict, alias="extraData")
+    ip_address: str = Field(default="", alias="ipAddress")
+    sys_create_datetime: Optional[CSTDatetime] = Field(None, alias="createdAt")
+
+    model_config = ConfigDict(
+        from_attributes=True, populate_by_name=True, ser_json_by_alias=True
+    )
+
+
+# ==================== 全局搜索 Schema ====================
+
+class PathBreadcrumbItem(BaseModel):
+    """搜索结果路径面包屑项"""
+    id: str
+    name: str
+
+
+class FileSearchResultItem(FileManagerResponse):
+    """全局搜索结果项（在文件响应上扩展路径面包屑）"""
+    path_breadcrumb: List[PathBreadcrumbItem] = Field(
+        default_factory=list,
+        alias="pathBreadcrumb",
+        description="从根到父目录的路径面包屑",
+    )
+    layout_hint: Optional[str] = Field(
+        default="mine",
+        alias="layoutHint",
+        description="定位视图提示: mine/shared",
+    )
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True,
+        ser_json_by_alias=True,
+    )
+
+
+class FileRecentOpenedItem(FileSearchResultItem):
+    """最近打开列表项"""
+    last_accessed_at: Optional[CSTDatetime] = Field(
+        None, alias="lastAccessedAt", description="最后访问时间"
+    )
+    access_count: int = Field(1, alias="accessCount", description="访问次数")
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True,
+        ser_json_by_alias=True,
+    )
+
+
+class MarkPdfExportSettingsIn(BaseModel):
+    """对齐 zq-mark / zq-md PDF 导出设置（边距单位：英寸）"""
+    paperSize: str = Field(default="A4", description="A3/A4/A5/Letter/Legal")
+    orientation: str = Field(default="portrait", description="portrait/landscape")
+    margins: Optional[str] = Field(default="normal", description="边距预设（仅透传）")
+    marginTop: float = Field(default=0.75, ge=0, le=2)
+    marginBottom: float = Field(default=0.75, ge=0, le=2)
+    marginLeft: float = Field(default=0.75, ge=0, le=2)
+    marginRight: float = Field(default=0.75, ge=0, le=2)
+    tableSplitAcrossPages: bool = Field(default=True, description="表格允许跨页拆分")
+    tableRepeatHeader: bool = Field(default=True, description="表格跨页时续页重复表头")
+    fontFamily: Optional[str] = Field(
+        default="",
+        max_length=500,
+        description="CSS font-family 栈（空为默认；字体已写入 HTML）",
+    )
+
+
+class MarkPdfExportIn(BaseModel):
+    """Markdown 编辑器导出 PDF"""
+    html: str = Field(..., min_length=1, max_length=15_000_000, description="完整 HTML（已含导出样式）")
+    title: Optional[str] = Field(default="document", max_length=200, description="文件名（不含扩展名）")
+    settings: Optional[MarkPdfExportSettingsIn] = Field(
+        default=None, description="纸张与页边距设置"
+    )

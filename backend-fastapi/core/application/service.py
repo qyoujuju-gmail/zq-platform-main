@@ -5,7 +5,7 @@
 """
 from typing import Optional, List, Tuple, Any
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, asc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.base_service import BaseService
@@ -30,6 +30,61 @@ class ApplicationService(BaseService[Application, ApplicationCreate, Application
         "status": "状态",
     }
     excel_sheet_name = "应用列表"
+
+    @classmethod
+    async def get_list(
+        cls,
+        db: AsyncSession,
+        page: int = 1,
+        page_size: int = 20,
+        filters: Optional[List[Any]] = None,
+    ) -> Tuple[List[Application], int]:
+        """应用列表：按 sort 升序，相同 sort 时按创建时间升序"""
+        base_query = select(cls.model).where(cls.model.is_deleted == False)  # noqa: E712
+
+        if filters:
+            for f in filters:
+                base_query = base_query.where(f)
+
+        count_result = await db.execute(
+            select(func.count()).select_from(base_query.subquery())
+        )
+        total = count_result.scalar() or 0
+
+        offset = (page - 1) * page_size
+        result = await db.execute(
+            base_query.order_by(
+                asc(cls.model.sort),
+                asc(cls.model.sys_create_datetime),
+            )
+            .offset(offset)
+            .limit(page_size)
+        )
+        return list(result.scalars().all()), total
+
+    @classmethod
+    async def check_unique(
+        cls,
+        db: AsyncSession,
+        field: str,
+        value: Any,
+        exclude_id: Optional[str] = None,
+    ) -> bool:
+        """
+        检查字段值是否唯一。
+
+        code 在数据库有全表唯一约束（含已软删记录），需全表校验。
+        """
+        query = select(cls.model).where(getattr(cls.model, field) == value)
+
+        if field != "code":
+            query = query.where(cls.model.is_deleted == False)  # noqa: E712
+
+        if exclude_id:
+            query = query.where(cls.model.id != exclude_id)
+
+        result = await db.execute(query)
+        return result.scalar_one_or_none() is None
 
     @classmethod
     async def get_by_code(
@@ -256,3 +311,26 @@ class ApplicationService(BaseService[Application, ApplicationCreate, Application
             "by_status": status_stats,
             "by_type": type_stats
         }
+
+    @classmethod
+    async def delete_with_related(
+        cls,
+        db: AsyncSession,
+        record_id: str,
+        hard: bool = True,
+        auto_commit: bool = True,
+    ) -> bool:
+        """
+        删除应用并级联清理所有绑定资源（表单、流程、页面、菜单等）
+
+        :param db: 数据库会话
+        :param record_id: 应用 ID
+        :param hard: True 物理删除，False 逻辑删除
+        :param auto_commit: 是否自动提交
+        :return: 是否删除成功
+        """
+        from core.application.cascade_delete import delete_application_cascade
+
+        return await delete_application_cascade(
+            db, record_id, hard=hard, auto_commit=auto_commit
+        )

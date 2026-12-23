@@ -456,7 +456,7 @@ async def update_scheduler_job(
 @router.delete("/job/{job_id}", response_model=ResponseModel, summary="删除定时任务")
 async def delete_scheduler_job(
     job_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除定时任务"""

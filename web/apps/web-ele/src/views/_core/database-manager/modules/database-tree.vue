@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TreeNode } from '../types';
 
-import { onMounted, ref, watch } from 'vue';
+import { onMounted, ref, watch, nextTick } from 'vue';
 
 import {
   Copy,
@@ -43,6 +43,7 @@ import TableEditorModal from './table-editor-modal.vue';
 import { buildDropTableSql } from '../utils/sql-identifier';
 import {
   hasSchemaLayer as checkHasSchemaLayer,
+  normalizeDbType,
   supportsDatabaseCreate,
   supportsDatabaseDrop,
   supportsDatabaseRename,
@@ -173,6 +174,10 @@ function buildConnectionNode(
       dbName: config.db_name,
       dbType: config.db_type,
       isSystem: config.is_system,
+      host: config.host,
+      port: config.port,
+      user: config.user,
+      defaultDatabase: config.database,
     },
   };
 }
@@ -195,6 +200,9 @@ async function loadDatabaseConfigs() {
 
     if (props.rootConnectionCode && treeData.value.length === 1) {
       emit('select', treeData.value[0] ?? null);
+      await nextTick();
+      const rootNode = treeRef.value?.getNode(treeData.value[0]?.id);
+      rootNode?.expand();
     }
   } catch (error) {
     console.error('Failed to load database configs:', error);
@@ -528,7 +536,22 @@ function handleImport() {
 }
 
 // 创建Schema
-function handleCreateSchema() {
+async function resolveDatabaseForNode(node: TreeNode): Promise<string | undefined> {
+  if (node.meta?.database) {
+    return node.meta.database;
+  }
+  if (node.type === 'connection' && node.meta?.dbName) {
+    try {
+      const databases = await getDatabasesApi(node.meta.dbName);
+      return databases[0]?.name || node.meta.defaultDatabase || 'DAMENG';
+    } catch {
+      return node.meta.defaultDatabase || 'DAMENG';
+    }
+  }
+  return undefined;
+}
+
+async function handleCreateSchema() {
   if (!contextMenuNode.value || !canWriteOnNode(contextMenuNode.value)) {
     ElMessage.warning($t('database-manager.systemConnectionForbidden'));
     closeContextMenu();
@@ -536,42 +559,46 @@ function handleCreateSchema() {
   }
 
   const node = contextMenuNode.value;
+  const dbType = normalizeDbType(node.meta?.dbType);
   closeContextMenu();
 
-  ElMessageBox.prompt(
-    $t('database-manager.enterSchemaName'),
-    $t('database-manager.createSchema'),
-    {
-      confirmButtonText: $t('database-manager.confirm'),
-      cancelButtonText: $t('database-manager.cancel'),
-      inputPattern: /^[a-z_]\w*$/i,
-      inputErrorMessage: $t('database-manager.schemaNamePattern'),
-    },
-  )
-    .then(async ({ value: schemaName }) => {
-      try {
-        const result = await createSchemaApi(node.meta?.dbName || '', {
-          database: node.meta?.database,
-          name: schemaName,
-        });
+  try {
+    const { value: schemaName } = await ElMessageBox.prompt(
+      dbType === 'dameng'
+        ? $t('database-manager.enterDamengSchemaName')
+        : $t('database-manager.enterSchemaName'),
+      $t('database-manager.createSchema'),
+      {
+        confirmButtonText: $t('database-manager.confirm'),
+        cancelButtonText: $t('database-manager.cancel'),
+        inputPattern: /^[a-z_]\w*$/i,
+        inputErrorMessage: $t('database-manager.schemaNamePattern'),
+      },
+    );
 
-        if (result.success) {
-          ElMessage.success(
-            $t('database-manager.schemaCreatedSuccess', { schemaName }),
-          );
-          await handleRefreshNodeFor(node);
-        } else {
-          ElMessage.error(
-            result.message || $t('database-manager.createSchemaFailed'),
-          );
-        }
-      } catch (error: any) {
-        ElMessage.error(
-          error.message || $t('database-manager.createSchemaFailed'),
-        );
-      }
-    })
-    .catch(() => {});
+    const database = await resolveDatabaseForNode(node);
+    const result = await createSchemaApi(node.meta?.dbName || '', {
+      database,
+      name: schemaName,
+    });
+
+    if (result.success) {
+      ElMessage.success(
+        $t('database-manager.schemaCreatedSuccess', { schemaName }),
+      );
+      await handleRefreshNodeFor(node);
+    } else {
+      ElMessage.error(
+        result.message || $t('database-manager.createSchemaFailed'),
+      );
+    }
+  } catch (error: any) {
+    if (error !== 'cancel' && error?.message !== 'cancel') {
+      ElMessage.error(
+        error.message || $t('database-manager.createSchemaFailed'),
+      );
+    }
+  }
 }
 
 // 创建数据库
@@ -1176,6 +1203,19 @@ function getContextMenuItems(): ContextMenuItem[] {
             label: $t('database-manager.createDatabase'),
             icon: FilePlus,
             action: handleCreateDatabase,
+            dividerBefore: true,
+          },
+          true,
+        ),
+      );
+    } else if (supportsSchema) {
+      items.push(
+        buildMenuItem(
+          node,
+          {
+            label: $t('database-manager.createSchema'),
+            icon: FilePlus,
+            action: handleCreateSchema,
             dividerBefore: true,
           },
           true,

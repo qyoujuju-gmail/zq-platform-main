@@ -163,6 +163,14 @@ GROUP_ENV_MAPPING: Dict[str, Dict[str, str]] = {
         "tencent_template_id": "TENCENT_SMS_TEMPLATE_ID",
         "tencent_login_template_id": "TENCENT_SMS_LOGIN_TEMPLATE_ID",
     },
+    # ===== 全局 AI 助手 =====
+    "ai_assistant": {
+        "enabled": "AI_ASSISTANT_ENABLED",
+        "model_id": "AI_ASSISTANT_MODEL_ID",
+        "agent_id": "AI_ASSISTANT_AGENT_ID",
+        "knowledge_base_ids": "AI_ASSISTANT_KNOWLEDGE_BASE_IDS",
+        "system_prompt": "AI_ASSISTANT_SYSTEM_PROMPT",
+    },
 }
 
 # 敏感字段列表（API 返回时脱敏）

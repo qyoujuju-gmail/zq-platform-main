@@ -1,13 +1,21 @@
 <script lang="ts" setup>
 import type { UserChangePasswordInput } from '#/api/core';
+import type { PasswordPolicy } from '#/utils/password-policy';
 
-import { reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 
 import { $t } from '@vben/locales';
+import { useUserStore } from '@vben/stores';
 
 import { ElButton, ElForm, ElFormItem, ElInput, ElMessage } from 'element-plus';
 
-import { changePasswordApi } from '#/api/core';
+import { changePasswordApi, getPasswordPolicyApi } from '#/api/core';
+import {
+  buildPasswordPolicyHint,
+  firstPasswordPolicyErrorMessage,
+  mapPasswordPolicyError,
+  validatePasswordByPolicy,
+} from '#/utils/password-policy';
 
 defineOptions({ name: 'PasswordForm' });
 
@@ -15,20 +23,24 @@ const emit = defineEmits<{
   success: [];
 }>();
 
+const userStore = useUserStore();
 const loading = ref(false);
+const policy = ref<PasswordPolicy | null>(null);
+const policyReady = ref(false);
 
-// 密码修改表单数据
 const passwordForm = reactive<UserChangePasswordInput>({
   old_password: '',
   new_password: '',
   confirm_password: '',
 });
 
-// 表单引用
 const passwordFormRef = ref<InstanceType<typeof ElForm>>();
 
-// 表单验证规则
-const passwordRules = {
+const policyHint = computed(() =>
+  buildPasswordPolicyHint(policy.value, $t as any),
+);
+
+const passwordRules = computed(() => ({
   old_password: [
     {
       required: true,
@@ -43,12 +55,24 @@ const passwordRules = {
       trigger: 'blur',
     },
     {
-      min: 6,
-      max: 20,
-      message: `${$t('ui.formRules.minLength', [
-        $t('user.newPassword'),
-        6,
-      ])}，${$t('ui.formRules.maxLength', [$t('user.newPassword'), 20])}`,
+      validator: (_rule: any, value: string, callback: (e?: Error) => void) => {
+        if (!value) {
+          callback();
+          return;
+        }
+        const codes = validatePasswordByPolicy(value, policy.value, {
+          username: userStore.userInfo?.username,
+        });
+        if (codes.length > 0) {
+          callback(
+            new Error(
+              mapPasswordPolicyError(codes[0]!, policy.value, $t as any),
+            ),
+          );
+          return;
+        }
+        callback();
+      },
       trigger: 'blur',
     },
   ],
@@ -59,7 +83,7 @@ const passwordRules = {
       trigger: 'blur',
     },
     {
-      validator: (_rule: any, value: string, callback: Function) => {
+      validator: (_rule: any, value: string, callback: (e?: Error) => void) => {
         if (value === passwordForm.new_password) {
           callback();
         } else {
@@ -69,20 +93,47 @@ const passwordRules = {
       trigger: 'blur',
     },
   ],
-};
+}));
 
-/**
- * 修改密码
- */
+async function loadPolicy() {
+  policyReady.value = false;
+  try {
+    policy.value = await getPasswordPolicyApi();
+  } catch {
+    policy.value = {
+      enablePasswordComplexity: false,
+      minLength: 6,
+      maxLength: 64,
+    };
+  } finally {
+    policyReady.value = true;
+  }
+}
+
 async function handleChangePassword() {
-  if (!passwordFormRef.value) return;
+  if (!passwordFormRef.value || !policyReady.value) return;
 
   await passwordFormRef.value.validate(async (valid) => {
     if (!valid) return;
 
-    // 验证新密码和确认密码是否一致
     if (passwordForm.new_password !== passwordForm.confirm_password) {
       ElMessage.error($t('user.passwordNotMatch'));
+      return;
+    }
+
+    if (passwordForm.new_password === passwordForm.old_password) {
+      ElMessage.error($t('user.passwordSameAsOld'));
+      return;
+    }
+
+    const policyError = firstPasswordPolicyErrorMessage(
+      passwordForm.new_password,
+      policy.value,
+      $t as any,
+      { username: userStore.userInfo?.username },
+    );
+    if (policyError) {
+      ElMessage.error(policyError);
       return;
     }
 
@@ -90,7 +141,6 @@ async function handleChangePassword() {
     try {
       await changePasswordApi({ ...passwordForm });
       ElMessage.success($t('user.changePasswordSuccess'));
-      // 清空表单
       Object.assign(passwordForm, {
         old_password: '',
         new_password: '',
@@ -99,19 +149,26 @@ async function handleChangePassword() {
       passwordFormRef.value?.resetFields();
       emit('success');
     } catch (error: any) {
-      ElMessage.error(error?.message || $t('user.changePasswordError'));
+      const detail =
+        error?.response?.data?.detail ||
+        error?.message ||
+        $t('user.changePasswordError');
+      ElMessage.error(
+        typeof detail === 'string' ? detail : $t('user.changePasswordError'),
+      );
     } finally {
       loading.value = false;
     }
   });
 }
 
-/**
- * 重置表单
- */
 function handleReset() {
   passwordFormRef.value?.resetFields();
 }
+
+onMounted(() => {
+  loadPolicy();
+});
 </script>
 
 <template>
@@ -140,8 +197,8 @@ function handleReset() {
         show-password
         clearable
       />
-      <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-        {{ $t('account-settings.passwordLengthHint') }}
+      <p class="text-muted-foreground mt-1 text-xs">
+        {{ policyHint }}
       </p>
     </ElFormItem>
 
@@ -155,9 +212,13 @@ function handleReset() {
       />
     </ElFormItem>
 
-    <!-- 保存按钮 -->
     <ElFormItem>
-      <ElButton type="primary" :loading="loading" @click="handleChangePassword">
+      <ElButton
+        type="primary"
+        :loading="loading"
+        :disabled="!policyReady"
+        @click="handleChangePassword"
+      >
         {{ $t('common.save') }}
       </ElButton>
       <ElButton @click="handleReset">

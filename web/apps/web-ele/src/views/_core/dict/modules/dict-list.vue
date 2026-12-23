@@ -3,7 +3,7 @@ import type { Dict } from '#/api/core/dict';
 
 import { computed, onMounted, ref } from 'vue';
 
-import { IconifyIcon, Plus, Search } from '@vben/icons';
+import { IconifyIcon, Plus, Search, Download, Upload } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
@@ -16,15 +16,24 @@ import {
   ElSkeletonItem,
   ElTag,
   ElTooltip,
+  ElDropdown,
+  ElDropdownMenu,
+  ElDropdownItem,
 } from 'element-plus';
 
-import { deleteDictApi, getDictListApi } from '#/api/core/dict';
+import {
+  deleteDictApi,
+  downloadDictTemplateApi,
+  exportDictExcelApi,
+  getDictListApi,
+} from '#/api/core/dict';
 import { useAppContextStore } from '#/store/app-context';
 
 import DictFormModal from './dict-form-modal.vue';
+import DictImportDialog from './dict-import-dialog.vue';
 
 const emit = defineEmits<{
-  select: [dictId: string | undefined];
+  select: [dict: Dict | undefined];
 }>();
 
 const appContextStore = useAppContextStore();
@@ -35,6 +44,7 @@ const selectedDictId = ref<string>();
 const searchKeyword = ref<string>('');
 const hoveredDictId = ref<string>();
 const dictFormModalRef = ref<InstanceType<typeof DictFormModal>>();
+const showImportDialog = ref(false);
 
 // 计算过滤后的字典列表
 const filteredDictList = computed(() => {
@@ -65,7 +75,7 @@ async function fetchDictList() {
       const firstDict = dictList.value.at(0);
       if (firstDict) {
         selectedDictId.value = firstDict.id;
-        emit('select', firstDict.id);
+        emit('select', firstDict);
       }
     }
   } finally {
@@ -76,9 +86,9 @@ async function fetchDictList() {
 /**
  * 处理字典选择
  */
-function onDictSelect(dictId: string) {
-  selectedDictId.value = dictId;
-  emit('select', dictId);
+function onDictSelect(dict: Dict) {
+  selectedDictId.value = dict.id;
+  emit('select', dict);
 }
 
 /**
@@ -141,6 +151,42 @@ async function onDictFormSuccess() {
   await fetchDictList();
 }
 
+function downloadBlob(blob: Blob, filename: string) {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.URL.revokeObjectURL(url);
+}
+
+async function handleExport() {
+  try {
+    const blob = await exportDictExcelApi(appContextStore.currentApp?.id);
+    downloadBlob(blob as Blob, `dict_export_${Date.now()}.xlsx`);
+    ElMessage.success($t('dict.importExport.exportSuccess'));
+  } catch {
+    ElMessage.error($t('dict.importExport.exportFailed'));
+  }
+}
+
+async function handleDownloadTemplate() {
+  try {
+    const blob = await downloadDictTemplateApi();
+    downloadBlob(blob as Blob, 'dict_template.xlsx');
+  } catch {
+    ElMessage.error($t('dict.importExport.exportFailed'));
+  }
+}
+
+function handleOpenImport() {
+  showImportDialog.value = true;
+}
+
+async function handleImported() {
+  await fetchDictList();
+}
+
 onMounted(() => {
   fetchDictList();
 });
@@ -149,6 +195,7 @@ onMounted(() => {
 <template>
   <ElCard shadow="never" style="border: none" class="flex h-full flex-col">
     <DictFormModal ref="dictFormModalRef" @success="onDictFormSuccess" />
+    <DictImportDialog v-model="showImportDialog" @imported="handleImported" />
 
     <!-- 搜索和添加区域 -->
     <div class="mb-4 flex gap-2">
@@ -159,6 +206,25 @@ onMounted(() => {
         :prefix-icon="Search"
       />
       <ElButton :icon="Plus" @click="onAddDict" />
+      <ElDropdown trigger="click">
+        <ElButton :icon="Download" />
+        <template #dropdown>
+          <ElDropdownMenu>
+            <ElDropdownItem @click="handleExport">
+              {{ $t('dict.importExport.export') }}
+            </ElDropdownItem>
+            <ElDropdownItem @click="handleDownloadTemplate">
+              {{ $t('dict.importExport.downloadTemplate') }}
+            </ElDropdownItem>
+            <ElDropdownItem @click="handleOpenImport">
+              <span class="inline-flex items-center gap-1">
+                <Upload class="size-3.5" />
+                {{ $t('dict.importExport.import') }}
+              </span>
+            </ElDropdownItem>
+          </ElDropdownMenu>
+        </template>
+      </ElDropdown>
     </div>
 
     <!-- 字典列表 -->
@@ -187,7 +253,7 @@ onMounted(() => {
               ]"
               @mouseenter="hoveredDictId = dict.id"
               @mouseleave="hoveredDictId = undefined"
-              @click="onDictSelect(dict.id)"
+              @click="onDictSelect(dict)"
             >
               <!-- 上半部分：字典名称和操作按钮 -->
               <div class="mb-1 flex min-h-6 items-center justify-between">

@@ -33,12 +33,23 @@ import {
   ElTooltip,
 } from 'element-plus';
 
-import { getFilesInfo, getRecentFiles, listServerDirectory, registerServerFile, uploadFile } from '#/api/core/file';
+import { getFilesInfo, getRecentFiles, uploadFile } from '#/api/core/file';
 import { getFileTypeIcon } from '#/assets/file-icons';
-import { downloadFileById, getFileUrl } from '#/composables/useFileUrl';
+import {
+  downloadFileById,
+  getFileUrl,
+  type FormFileContext,
+} from '#/composables/useFileUrl';
+import { openFileSmart } from '#/utils/file-preview';
 
 import { normalizeAcceptList } from '../shared/normalizeAcceptList';
+import { IMAGE_PREVIEW_Z_INDEX } from '../shared/imagePreviewZIndex';
 import { isFileAcceptedByList } from '../shared/matchAcceptList';
+import {
+  isJsonStringListValue,
+  normalizeSelectorModelValue,
+  parseListLikeValue,
+} from '../shared/parseListLikeValue';
 
 defineOptions({
   name: 'FileSelector',
@@ -68,6 +79,77 @@ const emit = defineEmits<FileSelectorEmits>();
 
 interface Props extends FileSelectorProps {}
 
+/** 已保存记录上的附件：跟随表单数据权限；本会话新上传/新选文件可回退 ACL */
+const formFileContext = computed<FormFileContext | undefined>(() => {
+  if (
+    props.formCode &&
+    props.recordPk != null &&
+    String(props.recordPk).trim() !== ''
+  ) {
+    return { formCode: props.formCode, pk: String(props.recordPk) };
+  }
+  return undefined;
+});
+
+/** 本会话内新上传或从最近文件选入、尚未入库归属的 fileId */
+const sessionLocalFileIds = ref<Set<string>>(new Set());
+
+function markSessionLocalFile(fileId: string) {
+  if (!fileId) return;
+  const next = new Set(sessionLocalFileIds.value);
+  next.add(String(fileId));
+  sessionLocalFileIds.value = next;
+}
+
+function canUseAclFallback(fileId: string) {
+  return sessionLocalFileIds.value.has(String(fileId));
+}
+
+async function resolveFileUrl(fileId: string) {
+  const ctx = formFileContext.value;
+  if (!ctx) return getFileUrl(fileId);
+  const url = await getFileUrl(fileId, 3600, ctx);
+  if (url) return url;
+  if (canUseAclFallback(fileId)) return getFileUrl(fileId);
+  return '';
+}
+
+async function resolveFilesInfo(fileIds: string[]) {
+  const ctx = formFileContext.value;
+  if (!ctx) return getFilesInfo(fileIds);
+
+  const recordIds = fileIds.filter((id) => !canUseAclFallback(id));
+  const localIds = fileIds.filter((id) => canUseAclFallback(id));
+  const byId = new Map<string, any>();
+
+  if (recordIds.length > 0) {
+    const recordInfos = await getFilesInfo(recordIds, ctx);
+    for (const info of recordInfos || []) {
+      if (info?.id != null) byId.set(String(info.id), info);
+    }
+  }
+  if (localIds.length > 0) {
+    const localInfos = await getFilesInfo(localIds);
+    for (const info of localInfos || []) {
+      if (info?.id != null) byId.set(String(info.id), info);
+    }
+  }
+  return fileIds.map((id) => byId.get(String(id))).filter(Boolean);
+}
+
+async function resolveDownload(fileId: string, fileName: string) {
+  const ctx = formFileContext.value;
+  try {
+    await downloadFileById(fileId, fileName, 3600, ctx);
+  } catch (error) {
+    if (ctx && canUseAclFallback(fileId)) {
+      await downloadFileById(fileId, fileName);
+      return;
+    }
+    throw error instanceof Error ? error : new Error('download failed');
+  }
+}
+
 // 扩展的文件类型，包含上传状态
 type UploadingFile = FileSelectorFile & {
   failed?: boolean;
@@ -75,21 +157,13 @@ type UploadingFile = FileSelectorFile & {
   previewUrl?: string;
   progress?: number;
   uploading?: boolean;
-  /** 是否为未注册的服务器文件（临时 ID） */
-  _isServerFile?: boolean;
 };
 
 const modalVisible = ref(false);
 const uploadedFiles = ref<Array<UploadingFile>>([]);
 const confirmedFiles = ref<Array<UploadingFile>>([]); // 已确认的文件列表，用于持久化
 const selectedFiles = ref<Set<string>>(
-  new Set(
-    Array.isArray(props.modelValue)
-      ? props.modelValue
-      : (props.modelValue
-        ? [props.modelValue]
-        : []),
-  ),
+  new Set(parseListLikeValue(props.modelValue)),
 );
 const uploadInputRef = ref<HTMLInputElement | null>(null);
 const isDragging = ref(false);
@@ -267,6 +341,7 @@ function selectRecentFile(file: {
     failed: false,
     progress: 100,
   });
+  markSessionLocalFile(file.id);
 }
 
 // 检查文件是否已在上传列表中
@@ -296,249 +371,11 @@ const openModal = async () => {
   }
 };
 
-// ==================== 服务器文件浏览 ====================
-
-const LS_SERVER_PATH = 'file-selector-server-path';
-
-/** 左侧面板当前标签: 'recent' | 'server' */
-const leftPanelTab = ref<'recent' | 'server'>(
-  props.showRecentFiles === false && props.showServerFiles ? 'server' : 'recent',
-);
-
-/** 服务器文件目录列表 */
-const serverDirItems = ref<ServerFileItem[]>([]);
-const serverDirLoading = ref(false);
-const serverDirCurrentPath = ref('/');
-const serverDirParentPath = ref<string | null>(null);
-const serverDirTruncated = ref(false);
-/** 在服务器目录树中选中的路径（待注册） */
-const selectedServerPaths = ref<Set<string>>(new Set());
-/** 服务器文件搜索关键词 */
-const serverSearchQuery = ref('');
-/** 搜索防抖定时器 */
-let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-/** 根据搜索关键词加载服务器文件（带防抖） */
-function searchServerFiles() {
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-  searchDebounceTimer = setTimeout(() => {
-    searchDebounceTimer = null;
-    // 搜索时传参给 API，否则不加 search 参数（保持现有 200 条行为）
-    loadServerDirectory(serverDirCurrentPath.value, serverSearchQuery.value.trim());
-  }, 300);
-}
-/** 左侧面板宽度（可拖拽调整） */
-const leftPanelWidth = ref(250);
-const isResizing = ref(false);
-let resizeStartX = 0;
-let resizeStartWidth = 0;
-
-function startPanelResize(e: MouseEvent) {
-  isResizing.value = true;
-  resizeStartX = e.clientX;
-  resizeStartWidth = leftPanelWidth.value;
-  document.addEventListener('mousemove', onPanelResize);
-  document.addEventListener('mouseup', stopPanelResize);
-  e.preventDefault();
-}
-function onPanelResize(e: MouseEvent) {
-  if (!isResizing.value) return;
-  const delta = e.clientX - resizeStartX;
-  leftPanelWidth.value = Math.max(160, Math.min(500, resizeStartWidth + delta));
-}
-function stopPanelResize() {
-  isResizing.value = false;
-  document.removeEventListener('mousemove', onPanelResize);
-  document.removeEventListener('mouseup', stopPanelResize);
-}
-
-interface ServerFileItem {
-  name: string;
-  type: 'file' | 'folder';
-  size: number;
-  ext: string;
-  modified_time: string | null;
-}
-
-/** 加载服务器目录 */
-async function loadServerDirectory(path: string = '', search: string = '') {
-  serverDirLoading.value = true;
-  try {
-    const resp = await listServerDirectory(path, search);
-    if (resp) {
-      serverDirItems.value = resp.items || [];
-      serverDirCurrentPath.value = resp.current_path;
-      serverDirParentPath.value = resp.parent_path ?? null;
-      serverDirTruncated.value = resp.truncated || false;
-    }
-  } catch (error) {
-    console.error('Failed to load server directory:', error);
-    serverDirItems.value = [];
-    serverDirCurrentPath.value = '/';
-    serverDirParentPath.value = null;
-    serverDirTruncated.value = false;
-    ElMessage.error('加载服务器目录失败');
-  } finally {
-    serverDirLoading.value = false;
-  }
-}
-
-/** 清除 uploadedFiles 中标记为服务器文件的临时条目 */
-function cleanupServerFileEntries() {
-  uploadedFiles.value = uploadedFiles.value.filter((f) => !f._isServerFile);
-}
-
-/** 进入子目录 */
-function enterServerDir(subPath: string) {
-  cleanupServerFileEntries();
-  selectedServerPaths.value = new Set();
-  const newPath = serverDirCurrentPath.value === '/'
-    ? subPath
-    : serverDirCurrentPath.value.replace(/\/$/, '') + '/' + subPath;
-  localStorage.setItem(LS_SERVER_PATH, newPath);
-  loadServerDirectory(newPath);
-}
-
-/** 返回上级目录 */
-function goUpServerDir() {
-  if (serverDirParentPath.value !== null) {
-    cleanupServerFileEntries();
-    selectedServerPaths.value = new Set();
-    localStorage.setItem(LS_SERVER_PATH, serverDirParentPath.value);
-    loadServerDirectory(serverDirParentPath.value);
-  }
-}
-
-/** 切换到指定路径（面包屑导航用） */
-function navigateServerDir(targetPath: string) {
-  cleanupServerFileEntries();
-  selectedServerPaths.value = new Set();
-  localStorage.setItem(LS_SERVER_PATH, targetPath);
-  loadServerDirectory(targetPath);
-}
-
-/** 切换服务器文件的选中状态 */
-function toggleServerFileSelect(item: ServerFileItem) {
-  if (item.type === 'folder') {
-    return; // 目录必须点击进入，不参与选择
-  }
-  const newSet = new Set(selectedServerPaths.value);
-  const key = serverDirCurrentPath.value === '/'
-    ? '/' + item.name
-    : serverDirCurrentPath.value.replace(/\/$/, '') + '/' + item.name;
-
-  if (newSet.has(key)) {
-    newSet.delete(key);
-    // 同时从右侧列表中移除
-    const idx = uploadedFiles.value.findIndex((u) => u.id === key);
-    if (idx !== -1) uploadedFiles.value.splice(idx, 1);
-  } else {
-    newSet.add(key);
-    // 立即加入右侧已选列表，注册后才会有真实 ID
-    uploadedFiles.value.push({
-      id: key,
-      name: item.name,
-      path: key,
-      type: 'file',
-      size: item.size,
-      file_ext: item.ext,
-      uploading: false,
-      failed: false,
-      progress: 100,
-      _isServerFile: true,
-    });
-  }
-  selectedServerPaths.value = newSet;
-}
-
-/** 判断服务器文件是否选中 */
-function isServerFileSelected(item: ServerFileItem): boolean {
-  const key = serverDirCurrentPath.value === '/'
-    ? '/' + item.name
-    : serverDirCurrentPath.value.replace(/\/$/, '') + '/' + item.name;
-  return selectedServerPaths.value.has(key);
-}
-
-/** 获取当前目录面包屑 */
-const serverBreadcrumbs = computed(() => {
-  const parts = serverDirCurrentPath.value.split('/').filter(Boolean);
-  return parts.map((part, index) => ({
-    name: part,
-    path: '/' + parts.slice(0, index + 1).join('/'),
-  }));
-});
-
-/** 切换到服务器文件标签 */
-function switchToServerTab() {
-  leftPanelTab.value = 'server';
-  // 切换到服务器文件标签时，清理标记为服务器文件的临时项
-  cleanupServerFileEntries();
-  const savedPath = localStorage.getItem(LS_SERVER_PATH) || '';
-  loadServerDirectory(savedPath);
-}
-
-/** 切换到最近上传标签 */
-function switchToRecentTab() {
-  leftPanelTab.value = 'recent';
-  // 切换到最近上传时，清理服务器文件的临时项
-  cleanupServerFileEntries();
-  selectedServerPaths.value = new Set();
-  if (props.showRecentFiles !== false) {
-    loadRecentFiles();
-  }
-}
-
-// Handle server file registration on confirm
-async function handleServerFileConfirm() {
-  if (selectedServerPaths.value.size === 0) {
-    ElMessage.warning('请先选择要注册的文件');
-    return;
-  }
-
-  // 显示确认按钮 loading（通过 CSS 实现）
-  const registeredIds: string[] = [];
-  let hasError = false;
-
-  for (const serverPath of selectedServerPaths.value) {
-    try {
-      const resp = await registerServerFile(serverPath, props.source);
-      if (resp && resp.id) {
-        registeredIds.push(resp.id);
-      }
-    } catch (error) {
-      console.error('Failed to register server file:', serverPath, error);
-      hasError = true;
-    }
-  }
-
-  if (hasError && registeredIds.length > 0) {
-    ElMessage.warning(`部分文件注册失败，已成功注册 ${registeredIds.length} 个`);
-  } else if (hasError) {
-    ElMessage.error('所有文件注册均失败');
-    return;
-  }
-
-  // 将注册成功的 ID 写入
-  const value = props.multiple
-    ? registeredIds
-    : (registeredIds.length > 0 ? registeredIds[0] : '');
-
-  emit('update:modelValue', value);
-  emit('change', value);
-  modalVisible.value = false;
-}
+// 确认选择
 const handleConfirm = () => {
-  // 如果在服务器文件标签页且没有通过右侧上传的文件（拖拽/点击上传），走注册流程
-  if (leftPanelTab.value === 'server' && props.showServerFiles) {
-    const hasRealUploads = uploadedFiles.value.some((f) => !f._isServerFile);
-    if (!hasRealUploads) {
-      handleServerFileConfirm();
-      return;
-    }
-  }
-  // 原有确认逻辑不变
-  // 获取所有已上传完成的文件（排除上传中、失败和未注册的服务器文件）
+  // 获取所有已上传完成的文件（排除上传中和失败的）
   const completedFilesList = uploadedFiles.value.filter(
-    (f) => !f.uploading && !f.failed && !f._isServerFile,
+    (f) => !f.uploading && !f.failed,
   );
 
   // 单选模式：只保留第一个文件
@@ -730,6 +567,7 @@ const uploadSingleFile = async (file: File) => {
       item.uploading = false;
       item.sys_create_datetime =
         response.sys_create_datetime || item.sys_create_datetime;
+      markSessionLocalFile(item.id);
       // previewUrl 保持不变，继续显示本地预览
     }
 
@@ -795,6 +633,7 @@ const handleRetryUpload = async (file: UploadingFile) => {
       item.failed = false;
       item.sys_create_datetime =
         response.sys_create_datetime || item.sys_create_datetime;
+      markSessionLocalFile(item.id);
     }
 
     ElMessage.success(`文件 "${item.name}" 重新上传成功`);
@@ -815,7 +654,7 @@ const handleDownloadFile = async (file: FileSelectorFile) => {
 
   try {
     downloadingFiles.value.add(file.id);
-    await downloadFileById(file.id, file.name || 'download');
+    await resolveDownload(file.id, file.name || 'download');
   } catch (error) {
     console.error('下载文件失败:', error);
     ElMessage.error('下载文件失败');
@@ -880,10 +719,12 @@ const handlePreviewFile = async (
   if (isImage) {
     // 图片：使用 ImageViewer 预览
     let url =
-      file.previewUrl || file.url || thumbnailUrlCache.value.get(file.id);
+      file.previewUrl ||
+      file.url ||
+      thumbnailUrlCache.value.get(thumbnailCacheKey(file.id));
     if (!url) {
       try {
-        url = await getFileUrl(file.id);
+        url = await resolveFileUrl(file.id);
       } catch {
         ElMessage.error('获取预览地址失败');
         return;
@@ -893,12 +734,11 @@ const handlePreviewFile = async (
     previewInitialIndex.value = 0;
     previewVisible.value = true;
   } else {
-    // 非图片：打开文件预览页面
-    const query = new URLSearchParams({
-      name: file.name || '',
-      ext: file.file_ext || file.name?.split('.').pop() || '',
+    // 非图片：智能打开；表单上下文下跳过 OnlyOffice（其配置接口仍走文件 ACL）
+    await openFileSmart(file.id, file.name, file.file_ext, {
+      formContext: formFileContext.value,
+      mode: 'view',
     });
-    window.open(`/file-preview/${file.id}?${query.toString()}`, '_blank');
   }
 };
 
@@ -977,8 +817,16 @@ const getFileExt = (
   }
 };
 
-// 文件缩略图URL缓存
+// 文件缩略图URL缓存（按 form 上下文隔离）
 const thumbnailUrlCache = ref<Map<string, string>>(new Map());
+
+function thumbnailCacheKey(fileId: string) {
+  const ctx = formFileContext.value;
+  if (ctx?.formCode && ctx?.pk) {
+    return `${ctx.formCode}:${ctx.pk}:${fileId}`;
+  }
+  return fileId;
+}
 
 // 获取文件缩略图
 const getFileThumbnail = (
@@ -990,14 +838,16 @@ const getFileThumbnail = (
     if (file.url) return file.url;
 
     // 从缓存中获取
-    const cached = thumbnailUrlCache.value.get(file.id);
+    const cacheKey = thumbnailCacheKey(file.id);
+    const cached = thumbnailUrlCache.value.get(cacheKey);
     if (cached) return cached;
 
     // 异步加载并缓存，使用响应式更新
-    getFileUrl(file.id).then((url) => {
+    resolveFileUrl(file.id).then((url) => {
+      if (!url) return;
       // 创建新的 Map 以触发响应式更新
       const newCache = new Map(thumbnailUrlCache.value);
-      newCache.set(file.id, url);
+      newCache.set(cacheKey, url);
       thumbnailUrlCache.value = newCache;
     });
 
@@ -1060,23 +910,19 @@ watch(modalVisible, (newVal) => {
 // 组件卸载时清理所有预览URL
 onBeforeUnmount(() => {
   cleanupPreviewUrls();
-  stopPanelResize();
 });
 
 // 初始化：根据 modelValue 加载文件信息
 const initializeFiles = async () => {
-  const fileIds = Array.isArray(props.modelValue)
-    ? props.modelValue
-    : props.modelValue
-      ? [props.modelValue]
-      : [];
+  const fileIds = parseListLikeValue(props.modelValue);
 
   if (fileIds.length === 0) {
+    confirmedFiles.value = [];
     return;
   }
 
   try {
-    const filesInfo = await getFilesInfo(fileIds);
+    const filesInfo = await resolveFilesInfo(fileIds);
     // 将加载的文件信息存储到 confirmedFiles
     confirmedFiles.value = filesInfo.map((fileInfo: any) => ({
       id: fileInfo.id,
@@ -1098,25 +944,37 @@ const initializeFiles = async () => {
 watch(
   () => props.modelValue,
   async (newValue, oldValue) => {
-    // 只有当值真正改变时才重新加载
-    const newIds = Array.isArray(newValue)
-      ? newValue
-      : (newValue
-        ? [newValue]
-        : []);
-    const oldIds = Array.isArray(oldValue)
-      ? oldValue
-      : (oldValue
-        ? [oldValue]
-        : []);
+    const newIds = parseListLikeValue(newValue);
+    const oldIds = parseListLikeValue(oldValue);
 
-    if (JSON.stringify(newIds.sort()) !== JSON.stringify(oldIds.sort())) {
+    if (JSON.stringify([...newIds].sort()) !== JSON.stringify([...oldIds].sort())) {
       selectedFiles.value = new Set(newIds);
       await initializeFiles();
+    }
+
+    // json/jsonb 列回显常为 JSON 字符串，规范化为 ID 数组/单值
+    if (isJsonStringListValue(newValue)) {
+      const normalized = normalizeSelectorModelValue(newValue, props.multiple);
+      emit('update:modelValue', normalized);
+      emit('change', normalized);
     }
   },
   { immediate: true },
 );
+
+// 业务上下文晚到时（先有 modelValue 后有 recordPk）补拉元数据
+watch(formFileContext, async (ctx, prev) => {
+  if (
+    !ctx ||
+    (prev && ctx.formCode === prev.formCode && ctx.pk === prev.pk)
+  ) {
+    return;
+  }
+  thumbnailUrlCache.value = new Map();
+  if (parseListLikeValue(props.modelValue).length > 0) {
+    await initializeFiles();
+  }
+});
 
 defineExpose({
   openModal,
@@ -1395,27 +1253,12 @@ defineExpose({
       append-to-body
     >
       <div class="file-selector-layout">
-        <!-- 左侧：最近上传 / 服务器文件 -->
-        <div v-if="showRecentFiles !== false || showServerFiles" class="recent-files-panel border" :style="{ width: leftPanelWidth + 'px' }">
-          <!-- 标签切换（同时显示两个标签时才显示 tab 切换） -->
-          <div v-if="showServerFiles && showRecentFiles !== false" class="panel-tabs">
-            <span
-              class="panel-tab"
-              :class="{ active: leftPanelTab === 'recent' }"
-              @click="switchToRecentTab"
-            >最近上传</span>
-            <span
-              class="panel-tab"
-              :class="{ active: leftPanelTab === 'server' }"
-              @click="switchToServerTab"
-            >服务器文件</span>
+        <!-- 左侧：最近上传的文件 -->
+        <div v-if="showRecentFiles !== false" class="recent-files-panel border">
+          <div class="recent-files-header">
+            <span class="recent-files-title">最近上传</span>
           </div>
-          <!-- 单独显示服务器文件时不显示标签栏，但直接显示内容 -->
-          <template v-if="leftPanelTab === 'recent'">
-            <div class="recent-files-header">
-              <span class="recent-files-title">最近上传</span>
-            </div>
-            <ElScrollbar class="recent-files-scroll">
+          <ElScrollbar class="recent-files-scroll">
             <div v-if="recentLoading" class="recent-files-list-inner">
               <div v-for="i in 6" :key="i" class="recent-file-skeleton">
                 <div
@@ -1487,115 +1330,7 @@ defineExpose({
               </div>
             </div>
           </ElScrollbar>
-          </template>
-
-          <!-- 服务器文件内容 -->
-          <template v-if="leftPanelTab === 'server'">
-            <!-- 搜索框 -->
-            <div class="server-search-bar">
-              <input
-                v-model="serverSearchQuery"
-                type="text"
-                class="server-search-input"
-                placeholder="搜索文件名..."
-                @input="searchServerFiles"
-              />
-            </div>
-            <!-- 面包屑导航 -->
-            <div class="server-files-header">
-              <div class="server-files-header-row">
-                <span class="server-files-title">服务器文件</span>
-                <span
-                  v-if="serverDirParentPath !== null"
-                  class="server-files-back"
-                  @click="goUpServerDir"
-                >
-                  ← 上级
-                </span>
-              </div>
-              <div v-if="serverBreadcrumbs.length > 0" class="server-breadcrumb">
-                <span class="crumb-item root-crumb" @click="navigateServerDir('/')">根目录</span>
-                <template v-for="(crumb, idx) in serverBreadcrumbs" :key="crumb.path">
-                  <span class="crumb-sep">/</span>
-                  <span
-                    class="crumb-item"
-                    :class="{ active: idx === serverBreadcrumbs.length - 1 }"
-                    @click="navigateServerDir(crumb.path)"
-                  >{{ crumb.name }}</span>
-                </template>
-              </div>
-            </div>
-            <ElScrollbar class="recent-files-scroll">
-              <!-- Loading -->
-              <div v-if="serverDirLoading" class="recent-files-list-inner">
-                <div v-for="i in 6" :key="i" class="recent-file-skeleton">
-                  <div
-                    class="bg-muted animate-pulse rounded"
-                    style="width: 32px; height: 32px"
-                  ></div>
-                  <div class="flex flex-1 flex-col gap-1">
-                    <div
-                      class="bg-muted animate-pulse rounded"
-                      style="width: 80%; height: 14px"
-                    ></div>
-                    <div
-                      class="bg-muted animate-pulse rounded"
-                      style="width: 50%; height: 12px"
-                    ></div>
-                  </div>
-                </div>
-              </div>
-              <!-- Empty -->
-              <div v-else-if="serverDirItems.length === 0" class="recent-files-empty">
-                <FolderOpenOutlined class="recent-empty-icon" />
-                <span class="recent-empty-text">
-                  {{ serverSearchQuery.trim() ? '没有匹配的文件' : '此目录为空' }}
-                </span>
-              </div>
-              <!-- Items -->
-              <div v-else class="recent-files-list-inner">
-                <div
-                  v-for="item in serverDirItems"
-                  :key="item.name"
-                  class="recent-file-item"
-                  :class="{
-                    selected: isServerFileSelected(item),
-                    'is-folder': item.type === 'folder',
-                  }"
-                  @click="item.type === 'folder' ? enterServerDir(item.name) : toggleServerFileSelect(item)"
-                >
-                  <FolderOpenOutlined v-if="item.type === 'folder'" class="recent-file-icon" />
-                  <img
-                    v-else
-                    :src="getFileTypeIcon(item.ext)"
-                    class="recent-file-icon"
-                  />
-                  <div class="recent-file-info">
-                    <div class="recent-file-name">{{ item.name }}</div>
-                    <div class="recent-file-meta" v-if="item.type === 'file'">
-                      {{ formatFileSize(item.size) }}
-                      <template v-if="item.modified_time"> · {{ formatDateTime(item.modified_time) }}</template>
-                    </div>
-                  </div>
-                  <!-- Check mark for selected files -->
-                  <div v-if="item.type === 'file' && isServerFileSelected(item)" class="recent-file-check">
-                    <Check class="size-3" />
-                  </div>
-                </div>
-                <!-- Truncated notice (only show when not searching) -->
-                <div v-if="!serverSearchQuery.trim() && serverDirTruncated" class="server-dir-truncated-hint">
-                  列表仅显示前 200 个项目，请进入子目录查看更多
-                </div>
-              </div>
-            </ElScrollbar>
-          </template>
         </div>
-
-        <!-- 拖拽调整宽度的把手 -->
-        <div
-          class="panel-resize-handle"
-          @mousedown="startPanelResize"
-        ></div>
 
         <!-- 右侧：上传区域 -->
         <div
@@ -1813,7 +1548,7 @@ defineExpose({
         v-if="previewVisible"
         :url-list="previewUrlList"
         :initial-index="previewInitialIndex"
-        :z-index="3000"
+        :z-index="IMAGE_PREVIEW_Z_INDEX"
         @close="closePreview"
       />
     </Teleport>
@@ -2026,6 +1761,7 @@ defineExpose({
 .recent-files-panel {
   display: flex;
   flex-direction: column;
+  width: 250px;
   flex-shrink: 0;
   border-radius: 8px;
 }
@@ -2143,154 +1879,6 @@ defineExpose({
 
   .recent-empty-text {
     font-size: 13px;
-  }
-}
-
-/* 服务器文件名面包屑导航 */
-.server-files-header {
-  padding: 12px 16px;
-  border-bottom: 1px solid hsl(var(--border));
-}
-
-.server-files-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-}
-
-.server-files-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: hsl(var(--foreground));
-}
-
-.server-files-back {
-  font-size: 12px;
-  color: hsl(var(--primary));
-  cursor: pointer;
-  user-select: none;
-
-  &:hover {
-    opacity: 0.8;
-  }
-}
-
-.server-breadcrumb {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  font-size: 12px;
-  color: hsl(var(--muted-foreground));
-}
-
-.crumb-item {
-  cursor: pointer;
-  padding: 1px 4px;
-  border-radius: 3px;
-  transition: background 0.15s;
-  white-space: nowrap;
-
-  &:hover {
-    background-color: hsl(var(--primary) / 8%);
-    color: hsl(var(--primary));
-  }
-
-  &.active {
-    color: hsl(var(--foreground));
-    font-weight: 500;
-    cursor: default;
-
-    &:hover {
-      background: transparent;
-    }
-  }
-}
-
-.root-crumb {
-  color: hsl(var(--primary));
-}
-
-.crumb-sep {
-  color: hsl(var(--muted-foreground));
-}
-
-/* 截断提示 */
-.server-dir-truncated-hint {
-  padding: 10px 12px;
-  font-size: 12px;
-  color: hsl(var(--warning));
-  text-align: center;
-}
-
-/* 服务器文件搜索框 */
-.server-search-bar {
-  padding: 8px 12px;
-  border-bottom: 1px solid hsl(var(--border));
-}
-.server-search-input {
-  width: 100%;
-  padding: 6px 10px;
-  font-size: 13px;
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--background));
-  border: 1px solid hsl(var(--border));
-  border-radius: 6px;
-  outline: none;
-  box-sizing: border-box;
-  transition: border-color 0.2s;
-}
-.server-search-input:focus {
-  border-color: hsl(var(--primary));
-}
-
-/* 面板拖拽调整把手 */
-.panel-resize-handle {
-  width: 4px;
-  cursor: col-resize;
-  flex-shrink: 0;
-  background-color: transparent;
-  transition: background-color 0.2s;
-  margin: 0 2px;
-  border-radius: 2px;
-}
-.panel-resize-handle:hover {
-  background-color: hsl(var(--primary) / 30%);
-}
-
-/* 文件夹选中效果不同于文件 */
-.recent-file-item.is-folder {
-  &:hover {
-    background-color: hsl(var(--primary) / 8%);
-  }
-}
-
-/* 面板标签样式 */
-.panel-tabs {
-  display: flex;
-  border-bottom: 1px solid hsl(var(--border));
-}
-
-.panel-tab {
-  flex: 1;
-  padding: 10px 0;
-  text-align: center;
-  font-size: 13px;
-  font-weight: 500;
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-  transition: all 0.2s;
-  border-bottom: 2px solid transparent;
-  user-select: none;
-
-  &:hover {
-    color: hsl(var(--foreground));
-  }
-
-  &.active {
-    color: hsl(var(--primary));
-    border-bottom-color: hsl(var(--primary));
   }
 }
 

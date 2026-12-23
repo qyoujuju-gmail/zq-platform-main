@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { Edge, Node } from '@vue-flow/core';
 
 import type { WorkflowRun } from '#/api/ai-platform/ai-platform';
@@ -13,7 +14,7 @@ import { ElAlert, ElButton, ElTag } from 'element-plus';
 
 import { getWorkflowDetailApi, getWorkflowRunDetailApi } from '#/api/ai-platform/ai-platform';
 import { ZqDesc, ZqDescItem } from '#/components/zq-desc';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 import { definitionToFlowElements } from '../../workflow/shared/loadDefinition';
@@ -96,7 +97,7 @@ function openEditor() {
   visible.value = false;
   router.push(
     appContextStore.getContextPath(
-      `/ai-platform/workflow/editor/${run.value.workflow_id}`,
+      `/logic-engine/workflow/editor/${run.value.workflow_id}`,
     ),
   );
 }

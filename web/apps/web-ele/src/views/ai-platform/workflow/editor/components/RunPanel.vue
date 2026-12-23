@@ -61,6 +61,7 @@ interface NodeExecutionState {
     output?: any;
     output_variables?: Record<string, any>;
   };
+  metadata?: Record<string, any>;
   // LLM 流式输出
   streaming_content?: string;
   // 并行执行
@@ -295,6 +296,7 @@ const handleRun = () => {
             state.tokens_used = event.tokens_used;
             state.error_message = event.error_message;
             state.outputs = event.outputs;
+            state.metadata = event.metadata;
           }
           currentNodeId.value = '';
           emit('node-complete', {
@@ -711,8 +713,27 @@ const handleStop = () => {
                 </div>
               </div>
 
+              <!-- 代码节点调试日志 -->
+              <div
+                v-if="
+                  state.node_type === 'code' &&
+                  Array.isArray(state.metadata?.logs) &&
+                  state.metadata.logs.length
+                "
+                class="mt-2 rounded border border-amber-200 bg-amber-50/50 p-2 dark:border-amber-700 dark:bg-amber-900/30"
+              >
+                <div
+                  class="mb-1 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  {{ $t('ai-platform.workflow.editor.runPanel.debugLogs') }}
+                </div>
+                <pre
+                  class="text-foreground max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-xs"
+                >{{ state.metadata.logs.join('\n') }}</pre>
+              </div>
+
               <!-- 输入输出详情（可折叠） -->
-              <ElCollapse v-if="state.inputs || state.outputs" class="mt-2">
+              <ElCollapse v-if="state.inputs || state.outputs || state.metadata" class="mt-2">
                 <ElCollapseItem
                   v-if="state.inputs"
                   :title="$t('ai-platform.workflow.editor.runPanel.input')"
@@ -730,6 +751,15 @@ const handleStop = () => {
                   <pre
                     class="text-muted-foreground bg-muted max-h-32 overflow-auto whitespace-pre-wrap break-all rounded p-2 font-mono text-[10px]"
                     >{{ JSON.stringify(state.outputs, null, 2) }}</pre>
+                </ElCollapseItem>
+                <ElCollapseItem
+                  v-if="state.metadata"
+                  :title="$t('ai-platform.workflow.editor.runPanel.httpMetadata')"
+                  name="metadata"
+                >
+                  <pre
+                    class="text-muted-foreground bg-muted max-h-32 overflow-auto whitespace-pre-wrap break-all rounded p-2 font-mono text-[10px]"
+                    >{{ JSON.stringify(state.metadata, null, 2) }}</pre>
                 </ElCollapseItem>
               </ElCollapse>
             </div>

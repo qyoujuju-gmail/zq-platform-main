@@ -35,8 +35,24 @@
   "createFailed": "{failed} 个权限创建失败：{errors}",
   "createError": "创建权限失败",
   "getRoutesFailed": "获取路由列表失败",
+  "getExistingPermissionsFailed": "获取已有权限失败，已添加标记可能不完整",
   "autoGenerateApi": "自动生成API权限",
   "quickAddApiPermission": "快速添加API权限",
+  "alreadyAdded": "已添加",
+  "hideAlreadyAdded": "隐藏已添加",
+  "selectUnaddedRoute": "请选择尚未添加的接口",
+  "codeAlreadyExistsInMenu": "权限编码已存在: {codes}",
+  "duplicateNameInSelection": "权限名称重复: {names}",
+  "duplicateCodeCannotFix": "权限编码重复: {codes}（路径段不足，无法自动修复）",
+  "selectPathSegment": "选择路径段",
+  "selectAll": "全选",
+  "unselectAll": "取消全选",
+  "noRoutes": "暂无路由数据",
+  "routeListStats": "共 {total} 个，已添加 {added} 个，已选 {selected} 个",
+  "noneCreatedAllSkipped": "所选接口均已添加，未创建新权限",
+  "nameDuplicate": "权限名称重复",
+  "codeDuplicate": "权限编码重复",
+  "codeExists": "该编码已在当前菜单使用",
   "permissionTypes": {
     "button": "按钮权限",
     "api": "API权限",
@@ -66,9 +82,9 @@
   },
   "validationErrors": {
     "nameRequired": "权限名称不能为空",
-    "nameMaxLength": "权限名称最长64个字符",
+    "nameMaxLength": "权限名称最长225个字符",
     "codeRequired": "权限编码不能为空",
-    "codeMaxLength": "权限编码最长64个字符",
+    "codeMaxLength": "权限编码最长225个字符",
     "codeFormat": "权限编码只能包含字母、数字、下划线和冒号"
   }
 }

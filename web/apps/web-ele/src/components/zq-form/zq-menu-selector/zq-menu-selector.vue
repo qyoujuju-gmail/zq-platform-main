@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 /**
  * 菜单选择器组件
  * 支持两种显示模式：dialog（带触发器的弹窗选择）和 popup（只有弹窗，无触发器）
@@ -20,7 +21,7 @@ import {
   ElSelect,
 } from 'element-plus';
 
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 defineOptions({

@@ -6,6 +6,7 @@ import type {
 
 import { computed, onMounted, ref, watch } from 'vue';
 
+import { CircleHelp } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
@@ -18,6 +19,7 @@ import {
   ElSlider,
   ElSwitch,
   ElTag,
+  ElTooltip,
 } from 'element-plus';
 
 import {
@@ -39,10 +41,39 @@ const form = ref({
   retrieval_mode: '',
   rerank_enabled: false,
   rerank_model_id: '',
+  output_variable: 'knowledge_results',
+  context_variable: 'knowledge_context',
   ...props.data,
 });
 
 if (!form.value.knowledge_base_ids) form.value.knowledge_base_ids = [];
+if (!form.value.output_variable?.trim()) {
+  form.value.output_variable = 'knowledge_results';
+}
+if (!form.value.context_variable?.trim()) {
+  form.value.context_variable = 'knowledge_context';
+}
+
+const effectiveRetrievalMode = computed(
+  () => form.value.retrieval_mode || 'hybrid',
+);
+const scoreThresholdTooltip = computed(() => {
+  const mode = effectiveRetrievalMode.value;
+  if (mode === 'vector') {
+    return $t('ai-platform.knowledge.scoreThresholdTooltipVector');
+  }
+  if (mode === 'fulltext') {
+    return $t('ai-platform.knowledge.scoreThresholdTooltipFulltext');
+  }
+  if (form.value.rerank_enabled) {
+    return $t('ai-platform.knowledge.scoreThresholdTooltipHybridRerank');
+  }
+  return $t('ai-platform.knowledge.scoreThresholdTooltipHybrid');
+});
+const scoreThresholdInactive = computed(
+  () =>
+    effectiveRetrievalMode.value === 'hybrid' && !form.value.rerank_enabled,
+);
 
 watch(
   form,
@@ -169,7 +200,15 @@ onMounted(() => {
       <ElInputNumber v-model="form.top_k" :min="1" :max="20" size="small" />
     </ElFormItem>
 
-    <ElFormItem :label="$t('ai-platform.knowledge.scoreThreshold')">
+    <ElFormItem>
+      <template #label>
+        <div class="flex items-center gap-1">
+          <span>{{ $t('ai-platform.knowledge.scoreThreshold') }}</span>
+          <ElTooltip placement="top" :content="scoreThresholdTooltip">
+            <CircleHelp class="text-muted-foreground h-3.5 w-3.5 cursor-help" />
+          </ElTooltip>
+        </div>
+      </template>
       <ElSlider
         v-model="form.score_threshold"
         :min="0"
@@ -179,6 +218,12 @@ onMounted(() => {
         :show-input-controls="false"
         input-size="small"
       />
+      <div
+        v-if="scoreThresholdInactive"
+        class="text-muted-foreground mt-1 text-xs"
+      >
+        {{ $t('ai-platform.knowledge.scoreThresholdInactiveHint') }}
+      </div>
     </ElFormItem>
 
     <ElFormItem :label="$t('ai-platform.knowledgeNode.rerankEnabled')">
@@ -210,12 +255,29 @@ onMounted(() => {
       </div>
     </ElFormItem>
 
+    <ElFormItem :label="$t('ai-platform.knowledgeNode.outputVar')">
+      <ElInput
+        v-model="form.output_variable"
+        placeholder="knowledge_results"
+      />
+    </ElFormItem>
+
+    <ElFormItem :label="$t('ai-platform.knowledgeNode.contextVar')">
+      <ElInput
+        v-model="form.context_variable"
+        placeholder="knowledge_context"
+      />
+      <div class="text-muted-foreground mt-1 text-xs">
+        {{ $t('ai-platform.knowledgeNode.contextVarHint') }}
+      </div>
+    </ElFormItem>
+
     <ElFormItem :label="$t('ai-platform.knowledgeNode.outputVariables')">
       <div class="bg-muted/50 space-y-2 rounded-md p-3 text-xs">
         <div class="flex items-start gap-2">
           <code
             class="bg-primary/10 text-primary rounded px-1.5 py-0.5 font-mono"
-            >knowledge_results</code>
+            >{{ form.output_variable || 'knowledge_results' }}</code>
           <span class="text-muted-foreground flex-1">{{
             $t('ai-platform.knowledgeNode.resultsArrayDesc')
           }}</span>
@@ -223,7 +285,7 @@ onMounted(() => {
         <div class="flex items-start gap-2">
           <code
             class="bg-primary/10 text-primary rounded px-1.5 py-0.5 font-mono"
-            >knowledge_context</code>
+            >{{ form.context_variable || 'knowledge_context' }}</code>
           <span class="text-muted-foreground flex-1">{{
             $t('ai-platform.knowledgeNode.contextTextDesc')
           }}</span>
@@ -231,7 +293,7 @@ onMounted(() => {
         <div class="flex items-start gap-2">
           <code
             class="bg-primary/10 text-primary rounded px-1.5 py-0.5 font-mono"
-            >knowledge_results_total</code>
+            >{{ `${form.output_variable || 'knowledge_results'}_total` }}</code>
           <span class="text-muted-foreground flex-1">{{
             $t('ai-platform.knowledgeNode.totalCountDesc')
           }}</span>

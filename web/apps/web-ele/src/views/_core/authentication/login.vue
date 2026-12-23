@@ -210,6 +210,22 @@ async function handleLogin(params: Record<string, any>) {
       await authStore.authLogin(loginParams);
     }
   } catch (error: any) {
+    const isClientEncryptError =
+      !error?.response &&
+      (error?.message === 'WEB_CRYPTO_UNAVAILABLE' ||
+        error?.message === 'LOGIN_PUBLIC_KEY_MISSING' ||
+        error?.message === 'LOGIN_PASSWORD_ENCRYPT_FAILED' ||
+        error?.message === 'PASSWORD_TOO_LONG_FOR_ENCRYPT' ||
+        error?.name === 'OperationError' ||
+        error?.name === 'DataError');
+    if (isClientEncryptError) {
+      ElMessage.error(
+        error?.message === 'PASSWORD_TOO_LONG_FOR_ENCRYPT'
+          ? $t('authentication.passwordEncryptTooLong')
+          : $t('authentication.passwordEncryptError'),
+      );
+      return;
+    }
     const { message, captchaRequired: needCaptcha } =
       parseLoginErrorDetail(error);
     const detail = error?.response?.data?.detail ?? error?.detail;

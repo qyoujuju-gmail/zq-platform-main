@@ -1,7 +1,18 @@
 <script setup lang="ts">
+import { ZqTabs, ZqCollapsePanel } from '@zq/ui';
 import type { DataSourceConfig, FormDataFilter } from '../store/formDesignStore';
 
-import { computed, inject, nextTick, onMounted, provide, ref, watch, watchEffect } from 'vue';
+import {
+  computed,
+  inject,
+  nextTick,
+  onMounted,
+  provide,
+  ref,
+  type Ref,
+  watch,
+  watchEffect,
+} from 'vue';
 
 import { useDebounceFn } from '@vueuse/core';
 
@@ -68,7 +79,9 @@ import draggable from 'vuedraggable';
 import { checkFormDataUniqueApi } from '#/api/online-dev/form-data-api';
 import { requestClient } from '#/api/request';
 import {
+  createButtonScriptHelpers,
   createDataSourceWorkflowScriptHelpers,
+  createScriptRequestHelper,
   createFieldControlHelpers,
   executeButtonAction,
   useButtonWorkflowLoading,
@@ -77,26 +90,41 @@ import { wrapMenuItemAsButton } from '../composables/buttonActionDefaults';
 import {
   areDataSourceFieldDepsReady,
   areFormDataFilterDepsReady,
+  areFormDataSourceFilterDepsReady,
   buildFormDataFilterParams,
+  buildFormDataSourceFilterParams,
   buildFormSelectorInitialFilters,
   fetchAllFormDataPages,
   getDataSourceFieldDepSignature,
-  getFormDataFilterDepSignature,
+  getEffectiveFormFilterMode,
+  getFormDataSourceFilterDepSignature,
+  hasFormDataSourceFilters,
   mergeOptionsDataModel,
 } from '#/utils/form-data-filters';
+import { getDefaultFilterContext } from '#/views/online-dev/form-render/utils/default-filter-helpers';
+import { useUserStore } from '@vben/stores';
 import {
   getReverseAutoFillContext,
   hasReverseAutoFillEnabled,
 } from '#/utils/reverse-auto-fill';
 import { getFileUrl } from '#/composables/useFileUrl';
+import { IMAGE_PREVIEW_Z_INDEX } from '../../zq-form/shared/imagePreviewZIndex';
 import FileListCell from '#/views/online-dev/form-render/components/FileListCell.vue';
 import GenerateDocumentDialog from '#/views/online-dev/form-render/components/GenerateDocumentDialog.vue';
-
 import {
   resolveItemDefaultValue,
   shouldResolveIndexDefault,
 } from '../utils/defaultValueResolver';
 import {
+  buildRuntimeDataSourceParams,
+  extractListRows,
+  resolveTableSelectorLabelField,
+  resolveTableSelectorValueField,
+} from '../utils/table-selector-field-probe';
+import {
+  coerceExpandMultipleToRowsCellValue,
+  collectSubTableCellIds,
+  emptySelectableFieldValue,
   getAutoFillFields,
   getSubTableInitialRowCount,
   getSubTableMinRows,
@@ -104,8 +132,19 @@ import {
   subTableRowsNeedAutoRowSync,
   syncSubTableRowsFromColumnOptions,
 } from '../utils/subTableHelpers';
+import type { NestedChildTableConfig } from '../utils/nestedChildTables';
 import {
-  dedupeOptionsByValue,
+  cascadeNestedChildrenAfterParentReplace,
+  ensureSubTableRowAutoUuid,
+  findSubTableSchema,
+  getParentRowKey,
+  normalizeNestedChildTables,
+  remapNestedChildParentKeys,
+  removeNestedChildRowsForParent,
+  resolveTablePkField,
+} from '../utils/nestedChildTables';
+import NestedSubTableDialog from './NestedSubTableDialog.vue';
+import {
   getSelectColumnOptionsDepSignature,
   loadSelectColumnOptions,
 } from '../utils/loadSelectColumnOptions';
@@ -117,6 +156,38 @@ import {
   resolveStepsMaxAllowedIndex,
   syncStepsProgressField,
 } from '../utils/stepsHelpers';
+import { buildZqTabItems, isZqTabActive, normalizeZqTabKey } from '../utils/zqTabsHelpers';
+import { isZqCollapseDefaultExpanded } from '../utils/zqCollapseHelpers';
+import {
+  buildTransferData,
+  ensureTransferItem,
+  validateTransferSelection,
+} from '../utils/transferHelpers';
+import CustomBlockHost from '../custom-blocks/CustomBlockHost.vue';
+import { useFormDesignStore } from '../store/formDesignStore';
+import { useIsolatedFormDesignContext } from '../composables/formDesignContext';
+import { normalizeGridGutter, normalizeGridRowGap } from '../utils/parseScriptTemplate';
+import { resolveScriptDependencyWatchValues } from '../utils/scriptDependencyResolver';
+import { getComponentBindProps } from '../utils/formDesignItemUtils';
+import {
+  createConditionEvalModel,
+  evaluateFormCondition,
+  resolveEffectiveFieldProps,
+  resolveEffectiveRequired,
+} from '../utils/fieldPropRuntime';
+import { appendFieldPropScriptParams } from '../utils/formScriptFieldPropInjection';
+import {
+  buildFormDataSearchFields,
+  formatFormDataRecordLabel,
+  formatRuntimeRecordLabel,
+  getFormDataLabelFields,
+  getFormDataLabelSeparator,
+  getSelectorLabelFields,
+  getSelectorLabelSeparator,
+  hasFormDataLabelFields,
+  resolveRuntimeLabelFields,
+  resolveRuntimeLabelSeparator,
+} from '../utils/displayLabelFields';
 
 import AiImageOcr from '../../zq-form/ai-image-ocr/ai-image-ocr.vue';
 import CodeGenerator from '../../zq-form/code-generator/code-generator.vue';
@@ -126,7 +197,6 @@ import CurrentUser from '../../zq-form/current-user/current-user.vue';
 import DeptSelector from '../../zq-form/dept-selector/dept-selector.vue';
 import FileSelector from '../../zq-form/file-selector/file-selector.vue';
 import FormSelector from '../../zq-form/form-selector/form-selector.vue';
-import WeldJointPicker from '../../zq-form/weld-joint-picker/weld-joint-picker.vue';
 import FormulaInput from '../../zq-form/formula-input/formula-input.vue';
 import ImageCompressUpload from '../../zq-form/image-compress-upload/image-compress-upload.vue';
 import ImageSelector from '../../zq-form/image-selector/image-selector.vue';
@@ -136,19 +206,29 @@ import PostSelector from '../../zq-form/post-selector/post-selector.vue';
 import QRCodeGenerator from '../../zq-form/qrcode-generator/qrcode-generator.vue';
 import BarcodeGenerator from '../../zq-form/barcode-generator/barcode-generator.vue';
 import ScanInput from '../../zq-form/scan-input/scan-input.vue';
+import CodeEditor from '../../zq-form/code-editor/code-editor.vue';
+import JsonVisualEditor from '../../zq-form/json-visual-editor/json-visual-editor.vue';
 import RegionSelector from '../../zq-form/region-selector/region-selector.vue';
 import RichTextEditor from '../../zq-form/rich-text-editor/rich-text-editor.vue';
+import { ZqMarkEditorForm } from '../../zq-form/zq-mark-editor';
 import RoleSelector from '../../zq-form/role-selector/role-selector.vue';
 import SignaturePad from '../../zq-form/signature-pad/signature-pad.vue';
-import { parseListLikeValue } from '../../zq-form/shared/parseListLikeValue';
+import {
+  normalizeSelectModelValue,
+  parseListLikeValue,
+} from '../../zq-form/shared/parseListLikeValue';
 import {
   resolveScriptResult,
   scriptRuntimeElMessage,
   scriptRuntimeElMessageBox,
   wrapScriptBodyAsAsync,
 } from '../utils/scriptRuntimeHelpers';
+import { transformInputValue } from '../utils/inputValueTransform';
+import { normalizeSchemaRules } from '../utils/formItemRules';
 import TableSelector from '../../zq-form/table-selector/table-selector.vue';
+import { Transfer } from '../../zq-form/transfer';
 import UserSelector from '../../zq-form/user-selector/user-selector.vue';
+
 
 defineOptions({
   name: 'PreviewItem',
@@ -168,6 +248,8 @@ const props = defineProps<{
   formReadonly?: boolean;
   /** 是否为编辑模式 */
   isEdit?: boolean;
+  /** 表单设计器预览模式（编码生成走 preview 接口，不消耗流水号）；设计画布也会传入 pc/mobile 视口标识 */
+  previewMode?: boolean | 'mobile' | 'pc';
   isTable?: boolean;
   item: any;
   modelValue: any;
@@ -183,24 +265,286 @@ const props = defineProps<{
   subTableAutoRowOptions?: Array<{ label?: any; value: any; _raw?: any }>;
 }>();
 
+const formDesignStore = useFormDesignStore();
+const isIsolatedFormDesignContext = useIsolatedFormDesignContext();
+
+const injectedFormItems = inject<Ref<any[]> | any[] | null>(
+  'codeGeneratorFormItems',
+  null,
+);
+const injectedTableConfigs = inject<Ref<any[]> | any[] | null>(
+  'formDesignTableConfigs',
+  null,
+);
+const injectedFormRenderRef = inject<Ref<any> | null>('formRenderRef', null);
+const formDialogHydrating = inject<Ref<boolean> | null>('formDataDialogHydrating', null);
+
+const nestedDialogVisible = ref(false);
+const nestedDialogConfig = ref<NestedChildTableConfig | null>(null);
+const nestedDialogParentKey = ref('');
+const nestedDialogChildSchema = ref<any | null>(null);
+/** 打开弹窗时冻结只读态（含孙表字段权限 / props.readonly） */
+const nestedDialogReadonly = ref(false);
+
+const nestedChildTables = computed(() => {
+  if (props.item?.type !== 'sub-table' || props.item.props?.nestHostOnly) {
+    return [];
+  }
+  return normalizeNestedChildTables(props.item.props?.nestedChildTables);
+});
+
+const rootFormModel = computed(
+  () => props.rootModel || props.modelValue || {},
+);
+
+function resolveFormItemsList(): any[] {
+  const injected = injectedFormItems
+    ? ((injectedFormItems as any).value ?? injectedFormItems)
+    : null;
+  if (Array.isArray(injected) && injected.length) return injected;
+  return formDesignStore.formConf?.items || [];
+}
+
+function resolveTableConfigsList(): any[] {
+  const injected = injectedTableConfigs
+    ? ((injectedTableConfigs as any).value ?? injectedTableConfigs)
+    : null;
+  if (Array.isArray(injected) && injected.length) return injected;
+  const fromStore = [
+    formDesignStore.dataSource?.mainTable,
+    ...(formDesignStore.dataSource?.subTables || []),
+  ].filter(Boolean);
+  return fromStore as any[];
+}
+
+function getCurrentSubTableConfig() {
+  if (props.item?.type !== 'sub-table' || !props.item.field) return null;
+  const configs = resolveTableConfigsList();
+  const fromConfigs = configs.find(
+    (t: any) => t?.type === 'sub' && t.tableName === props.item.field,
+  );
+  if (fromConfigs) return fromConfigs;
+  const subs = formDesignStore.dataSource?.subTables || [];
+  return subs.find((t: any) => t.tableName === props.item.field) || null;
+}
+
+function getCurrentSubTablePkField() {
+  return resolveTablePkField(getCurrentSubTableConfig() || undefined, 'id');
+}
+
+function getCurrentSubTablePkStrategy() {
+  const cfg = getCurrentSubTableConfig() as { pkStrategy?: string } | null;
+  return cfg?.pkStrategy || 'auto_uuid';
+}
+
+function ensureParentRowKeyForNesting(row: any): string {
+  const pkField = getCurrentSubTablePkField();
+  const prevKey = getParentRowKey(row, pkField);
+  // 嵌套孙表必须有稳定业务主键；只读/字段只读时不改写
+  if (
+    !props.formReadonly &&
+    isSubTableMutable.value &&
+    nestedChildTables.value.length > 0
+  ) {
+    ensureSubTableRowAutoUuid(row, pkField);
+  }
+  const parentKey = getParentRowKey(row, pkField);
+  if (
+    !props.formReadonly &&
+    isSubTableMutable.value &&
+    prevKey &&
+    parentKey &&
+    String(prevKey) !== String(parentKey)
+  ) {
+    const root = rootFormModel.value;
+    for (const nested of nestedChildTables.value) {
+      if (!nested.childTable || !nested.parentFkField) continue;
+      root[nested.childTable] = remapNestedChildParentKeys(
+        root[nested.childTable],
+        nested.parentFkField,
+        prevKey,
+        parentKey,
+      );
+    }
+  }
+  return parentKey;
+}
+
+function isNestedChildTableReadonly(childTable: string, childSchema: any) {
+  if (props.formReadonly || !isSubTableMutable.value) return true;
+  if (childSchema?.props?.readonly) return true;
+  const perm = getColumnFieldPermission(childTable);
+  if (perm) {
+    const permType = perm.permission_type || perm.permission;
+    if (permType !== 'write') return true;
+  }
+  return false;
+}
+
+function openNestedChildDialog(nested: NestedChildTableConfig, row: any) {
+  const parentKey = ensureParentRowKeyForNesting(row);
+  if (!parentKey) {
+    ElMessage.warning(
+      $t('form-design.attribute.subTable.nestedOpenNeedParentKey'),
+    );
+    return;
+  }
+  const schema = findSubTableSchema(resolveFormItemsList(), nested.childTable);
+  if (!schema) {
+    ElMessage.warning(
+      $t('form-design.attribute.subTable.nestedOpenNeedSchema', {
+        table: nested.childTable,
+      }),
+    );
+    return;
+  }
+  nestedDialogConfig.value = nested;
+  nestedDialogParentKey.value = parentKey;
+  nestedDialogChildSchema.value = schema;
+  nestedDialogReadonly.value = isNestedChildTableReadonly(
+    nested.childTable,
+    schema,
+  );
+  nestedDialogVisible.value = true;
+}
+
+function cascadeRemoveNestedChildrenForRow(row: any) {
+  if (!row || nestedChildTables.value.length === 0) return;
+  const root = rootFormModel.value;
+  const pkField = getCurrentSubTablePkField();
+  const parentKey = getParentRowKey(row, pkField);
+  if (!parentKey) return;
+  for (const nested of nestedChildTables.value) {
+    if (!nested.childTable || !nested.parentFkField) continue;
+    root[nested.childTable] = removeNestedChildRowsForParent(
+      root[nested.childTable],
+      nested.parentFkField,
+      parentKey,
+    );
+  }
+}
+
+const isDesignPreviewMode = computed(
+  () =>
+    isIsolatedFormDesignContext ||
+    props.previewMode === true ||
+    props.previewMode === 'pc' ||
+    props.previewMode === 'mobile',
+);
+
+/** 查看态仍可执行的按钮动作（不改数据，仅打开弹窗） */
+const READONLY_EXECUTABLE_ACTIONS = new Set([
+  'printTemplate',
+  'generateDocument',
+]);
+
+function isReadonlyExecutableAction(actionType?: string) {
+  return !!actionType && READONLY_EXECUTABLE_ACTIONS.has(actionType);
+}
+
+function isButtonDisabledInReadonly(actionType?: string) {
+  return props.formReadonly && !isReadonlyExecutableAction(actionType);
+}
+
+function isDropdownDisabledInReadonly(menuItems?: any[]) {
+  if (!props.formReadonly) return false;
+  return !menuItems?.some((menuItem) =>
+    isReadonlyExecutableAction(menuItem?.actionType),
+  );
+}
+
+/** 编码生成器在设计预览中走 preview 接口 */
+const isCodeGeneratorPreviewMode = isDesignPreviewMode;
+
 const fieldProp = computed(() => {
   return props.propPrefix
     ? `${props.propPrefix}${props.item.field}`
     : props.item.field;
 });
 
-/** 当前字段是否隐藏标题（含子表单开启「隐藏标题」时对子字段生效） */
-const shouldHideLabel = computed(
-  () => !!props.item.hideLabel || !!props.subTableItem?.hideLabel,
+const effectiveProps = computed(() =>
+  resolveEffectiveFieldProps(props.item, props.rootModel || props.modelValue),
 );
+
+const effectiveItem = computed(() => ({
+  ...props.item,
+  props: effectiveProps.value,
+}));
+
+const fieldRules = computed(() => getRules(effectiveItem.value));
+
+/**
+ * 当前字段是否隐藏标题。
+ * 子表开启 hideLabel 时：仅表格模式单元格内隐藏（有表头）；卡片/行内仍显示列 label。
+ */
+const shouldHideLabel = computed(() => {
+  if (props.item.hideLabel) return true;
+  if (!props.subTableItem?.hideLabel) return false;
+  const mode = props.subTableItem?.props?.displayMode || 'table';
+  return mode === 'table' || !props.subTableItem?.props?.displayMode;
+});
 
 /** 选项加载 / 过滤依赖的表单数据（主表 + 当前行） */
 function getOptionsDataModel(): Record<string, any> {
   return mergeOptionsDataModel(props.rootModel, props.modelValue);
 }
 
+const userStore = useUserStore();
+
+function getFilterBuildContext() {
+  return getDefaultFilterContext(userStore);
+}
+
+/** 将表单数据源过滤配置合并到请求参数；依赖未就绪时返回 false */
+function appendFormDataFiltersToParams(
+  params: Record<string, any>,
+  settings: DataSourceConfig,
+): boolean {
+  if (!hasFormDataSourceFilters(settings)) return true;
+  const dataModel = getOptionsDataModel();
+  if (!areFormDataSourceFilterDepsReady(settings, dataModel)) {
+    return false;
+  }
+  Object.assign(
+    params,
+    buildFormDataSourceFilterParams(settings, dataModel, getFilterBuildContext()),
+  );
+  return true;
+}
+
+function getFormDataFilterState(settings: DataSourceConfig | undefined) {
+  if (!settings || !hasFormDataSourceFilters(settings)) {
+    return { ready: true, params: {} as Record<string, any>, hasFilters: false };
+  }
+  const dataModel = getOptionsDataModel();
+  const ready = areFormDataSourceFilterDepsReady(settings, dataModel);
+  return {
+    ready,
+    hasFilters: true,
+    params: ready
+      ? buildFormDataSourceFilterParams(
+          settings,
+          dataModel,
+          getFilterBuildContext(),
+        )
+      : {},
+  };
+}
+
 function clearSelectFieldValue() {
-  props.modelValue[props.item.field] = props.item.props?.multiple ? [] : null;
+  if (isDesignPreviewMode.value) return;
+  // 详情回填时（FormDataDialog loading=true）依赖字段从空→记录值也会触发数据源 watcher，
+  // 此时不能把刚回填的已选值清空；加载完成后用户手改日期才会正常清空。
+  if (formDialogHydrating?.value) return;
+  if (
+    props.item.type === 'transfer' ||
+    props.item.type === 'checkbox' ||
+    props.item.props?.multiple
+  ) {
+    props.modelValue[props.item.field] = [];
+  } else {
+    props.modelValue[props.item.field] = null;
+  }
 }
 
 // 动态选项数据
@@ -239,8 +583,9 @@ function resolveAutoRowOptionLabel(
   }
   const ds = props.item.dataSource as DataSourceConfig | undefined;
   const raw = opt._raw ?? opt;
-  if (ds?.formLabelField && raw[ds.formLabelField] !== undefined) {
-    return String(raw[ds.formLabelField]);
+  if (hasFormDataLabelFields(ds)) {
+    const label = formatFormDataRecordLabel(raw, ds, '');
+    if (label) return label;
   }
   if (raw.label !== undefined && raw.label !== '') {
     return String(raw.label);
@@ -257,8 +602,9 @@ const autoRowsDriverDisplayLabel = computed(() => {
   const selected = props.modelValue[`${field}_selectedItem`];
   if (selected) {
     const ds = props.item.dataSource as DataSourceConfig | undefined;
-    if (ds?.formLabelField && selected[ds.formLabelField] !== undefined) {
-      return String(selected[ds.formLabelField]);
+    if (hasFormDataLabelFields(ds)) {
+      const label = formatFormDataRecordLabel(selected, ds, '');
+      if (label) return label;
     }
     if (selected.label !== undefined && selected.label !== '') {
       return String(selected.label);
@@ -324,6 +670,10 @@ const isSubTableContainerHidden = computed(() => {
   if (props.item?.type !== 'sub-table' || !props.item.field) {
     return false;
   }
+  // 仅作嵌套列定义：运行时主画布隐藏（Dialog 内会临时关闭 nestHostOnly）
+  if (props.item.props?.nestHostOnly) {
+    return true;
+  }
   return isSubTableColumnHidden(props.item.field);
 });
 
@@ -331,22 +681,17 @@ const visibleSubTableColumns = computed(() => {
   if (props.item?.type !== 'sub-table') {
     return [];
   }
-  // 脚本控制的隐藏状态存在根模型的 __fieldStates__ 上（见 FIELD_STATES_KEY）；
-  // 此处只读不写入，避免在 computed 内触发响应式副作用
-  const rootData = props.rootModel || props.modelValue;
-  const states = rootData?.['__fieldStates__'] || {};
   return (props.item.children || []).filter(
-    (col: any) =>
-      col.field &&
-      !isSubTableColumnHidden(col.field) && // 字段权限级隐藏
-      !col.isHidden && // 属性面板「隐藏组件」开关
-      states[col.field]?.hidden !== true, // JS 脚本控制的隐藏
+    (col: any) => col.field && !isSubTableColumnHidden(col.field),
   );
 });
 
-/** 子表是否允许行级增删改（受表单只读及子表字段 write 权限控制） */
+/** 子表是否允许行级增删改（受表单只读、props.readonly 及子表字段 write 权限控制） */
 const isSubTableMutable = computed(() => {
   if (props.formReadonly) {
+    return false;
+  }
+  if (props.item?.props?.readonly) {
     return false;
   }
   if (props.item?.type === 'sub-table' && props.item.field) {
@@ -416,6 +761,42 @@ const effectiveOptions = computed(() => {
   return dynamicOptions.value;
 });
 
+// 用户选择器：把 dataSource 返回的候选（value=用户ID）转成白名单传给 UserSelector。
+// 未配置 dataSource 时返回 undefined（不限制）；配置了但结果为空时返回 []（不允许选）。
+const userSelectorAllowedUserIds = computed<string[] | undefined>(() => {
+  if (props.item.type !== 'user-selector') return undefined;
+  const dataSource = props.item.dataSource as DataSourceConfig | undefined;
+  if (!dataSource || dataSource.type === 'static') return undefined;
+  return effectiveOptions.value
+    .map((option: any) => option?.value)
+    .filter(
+      (value: any) => value !== undefined && value !== null && value !== '',
+    )
+    .map((value: any) => String(value));
+});
+
+const transferData = computed(() => {
+  if (props.item.type !== 'transfer') return [];
+  return buildTransferData(
+    effectiveOptions.value,
+    props.item.props?.propAliases,
+  );
+});
+
+function handleTransferChange(field: string, val: unknown) {
+  const config = props.item.transferConfig;
+  const validation = validateTransferSelection(val, config);
+  if (!validation.valid && validation.message?.startsWith('max:')) {
+    ElMessage.warning(
+      $t('form-design.message.transferMaxSelected', {
+        max: config?.maxSelected,
+      }),
+    );
+    return;
+  }
+  props.modelValue[field] = parseListLikeValue(val);
+}
+
 // 转换接口返回数据为选项格式
 function transformOptions(data: any[], config: DataSourceConfig): any[] {
   const labelField = config.labelField || 'label';
@@ -424,18 +805,14 @@ function transformOptions(data: any[], config: DataSourceConfig): any[] {
   const childrenField = config.childrenField || 'children';
 
   function transform(items: any[]): any[] {
-    // 每层去重：只合并同级重复，绝不把整棵树拉平
-    // （树形/级联里同一个 value 可能合法地出现在不同父节点下）
-    return dedupeOptionsByValue(
-      items.map((item) => ({
-        label: item[labelField],
-        value: item[valueField],
-        desc: descField ? (item[descField] ?? '') : '',
-        children: item[childrenField]
-          ? transform(item[childrenField])
-          : undefined,
-      })),
-    );
+    return items.map((item) => ({
+      label: item[labelField],
+      value: item[valueField],
+      desc: descField ? (item[descField] ?? '') : '',
+      children: item[childrenField]
+        ? transform(item[childrenField])
+        : undefined,
+    }));
   }
 
   return transform(data);
@@ -449,12 +826,10 @@ async function loadDictOptions(dictCode: string) {
       `/api/core/dict_item/by/dict_code/${dictCode}`,
     );
     const data = response || [];
-    dynamicOptions.value = dedupeOptionsByValue(
-      data.map((item: any) => ({
-        label: item.label,
-        value: item.value,
-      })),
-    );
+    dynamicOptions.value = data.map((item: any) => ({
+      label: item.label,
+      value: item.value,
+    }));
   } catch (error) {
     console.error($t('form-design.message.loadDictError'), error);
     dynamicOptions.value = [];
@@ -721,17 +1096,17 @@ const handleFormDataRemoteSearch = useDebounceFn((query: string) => {
 
 // 加载表单数据选项
 async function loadFormDataOptions(config: DataSourceConfig) {
-  if (!config.formCode || !config.formLabelField || !config.formValueField)
+  if (!config.formCode || !hasFormDataLabelFields(config) || !config.formValueField)
     return;
   // 级联/树形选择懒加载模式下不做全量加载（由 lazyLoad 函数按需加载）
   if (['cascader', 'tree-select'].includes(props.item.type) && config.formLazyLoad === true) return;
 
   const dataModel = getOptionsDataModel();
 
-  // 过滤条件依赖的源字段未全部有值时不请求
+  // 过滤条件依赖未就绪时不请求
   if (
-    config.formFilters?.length &&
-    !areFormDataFilterDepsReady(config.formFilters, dataModel)
+    hasFormDataSourceFilters(config) &&
+    !areFormDataSourceFilterDepsReady(config, dataModel)
   ) {
     dynamicOptions.value = [];
     return;
@@ -746,21 +1121,22 @@ async function loadFormDataOptions(config: DataSourceConfig) {
 
     // 如果启用了搜索且有搜索关键词，添加搜索参数（支持 label 和描述字段混合搜索）
     if (config.formEnableSearch && formDataSearchKeyword.value) {
-      // 构建搜索字段列表
-      const searchFields = [config.formLabelField];
-      if (config.formDescField) {
-        searchFields.push(config.formDescField);
-      }
+      // 构建搜索字段列表（多显示字段 + 描述字段）
+      const searchFields = buildFormDataSearchFields(config);
       // 使用 search 参数进行多字段模糊搜索
       params.search = formDataSearchKeyword.value;
       params.search_fields = searchFields.join(',');
     }
 
     // 添加过滤条件
-    if (config.formFilters && config.formFilters.length > 0) {
+    if (hasFormDataSourceFilters(config)) {
       Object.assign(
         params,
-        buildFormDataFilterParams(config.formFilters, dataModel),
+        buildFormDataSourceFilterParams(
+          config,
+          dataModel,
+          getFilterBuildContext(),
+        ),
       );
     }
 
@@ -776,59 +1152,46 @@ async function loadFormDataOptions(config: DataSourceConfig) {
     if (['cascader', 'tree-select'].includes(props.item.type) && config.formCode && config.formParentField) {
       const parentField = config.formParentField;
       const valueField = config.formValueField!;
-      const labelField = config.formLabelField!;
 
       function buildTree(flatItems: any[], parentId: any = null): any[] {
-        // 按层去重（buildTree 自身递归，所以每层都会被处理）
-        return dedupeOptionsByValue(
-          flatItems
-            .filter((item: any) => {
-              const pv = item[parentField];
-              if (parentId === null) {
-                return pv === null || pv === undefined || pv === '' || pv === 0;
-              }
-              return String(pv) === String(parentId);
-            })
-            .map((item: any) => {
-              const children = buildTree(flatItems, item[valueField]);
-              const node: any = {
-                label: item[labelField] ?? '',
-                value: item[valueField] ?? '',
-                _raw: item,
-              };
-              if (children.length > 0) {
-                node.children = children;
-              }
-              return node;
-            })
-            .filter(
-              (node: any) =>
-                node.value !== '' &&
-                node.value !== null &&
-                node.value !== undefined,
-            ),
-        );
+        return flatItems
+          .filter((item: any) => {
+            const pv = item[parentField];
+            if (parentId === null) {
+              return pv === null || pv === undefined || pv === '' || pv === 0;
+            }
+            return String(pv) === String(parentId);
+          })
+          .map((item: any) => {
+            const children = buildTree(flatItems, item[valueField]);
+            const node: any = {
+              label: formatFormDataRecordLabel(item, config, ''),
+              value: item[valueField] ?? '',
+              _raw: item,
+            };
+            if (children.length > 0) {
+              node.children = children;
+            }
+            return node;
+          })
+          .filter((node: any) => node.value !== '' && node.value !== null && node.value !== undefined);
       }
 
       dynamicOptions.value = buildTree(items);
     } else {
       // 转换为选项格式（支持描述字段）
       // 保留原始数据对象 _raw，供值关联使用
-      dynamicOptions.value = dedupeOptionsByValue(
-        items
-          .map((item: any) => ({
-            label: item[config.formLabelField!] ?? '',
-            value: item[config.formValueField!] ?? '',
-            desc: config.formDescField ? (item[config.formDescField] ?? '') : '',
-            _raw: item, // 保留完整的原始数据
-          }))
-          .filter(
-            (opt: any) =>
-              opt.value !== '' &&
-              opt.value !== null &&
-              opt.value !== undefined,
-          ),
-      );
+      dynamicOptions.value = items
+        .map((item: any) => ({
+          label: formatFormDataRecordLabel(item, config, ''),
+          value: item[config.formValueField!] ?? '',
+          desc: config.formDescField ? (item[config.formDescField] ?? '') : '',
+          _raw: item, // 保留完整的原始数据
+        }))
+        .filter(
+          (opt: any) =>
+            opt.value !== '' && opt.value !== null && opt.value !== undefined,
+        );
     }
   } catch (error) {
     console.error('加载表单数据失败:', error);
@@ -841,7 +1204,7 @@ async function loadFormDataOptions(config: DataSourceConfig) {
 // 级联组件懒加载函数
 async function cascaderLazyLoadFn(node: any, resolve: (data: any[]) => void) {
   const dataSource = props.item.dataSource as DataSourceConfig | undefined;
-  if (!dataSource?.formCode || !dataSource.formLabelField || !dataSource.formValueField) {
+  if (!dataSource?.formCode || !hasFormDataLabelFields(dataSource) || !dataSource.formValueField) {
     resolve([]);
     return;
   }
@@ -853,24 +1216,22 @@ async function cascaderLazyLoadFn(node: any, resolve: (data: any[]) => void) {
     ...(parentId !== undefined ? { parentId } : {}),
   };
 
+  if (!appendFormDataFiltersToParams(params, dataSource)) {
+    resolve([]);
+    return;
+  }
+
   try {
     const items = await requestClient.get(
       `/api/online_dev/form-data/${dataSource.formCode}/tree/children`,
       { params },
     );
-    const nodeList = dedupeOptionsByValue(
-      (items || [])
-        .map((item: any) => ({
-          label: item[dataSource.formLabelField!] ?? '',
-          value: item[dataSource.formValueField!] ?? '',
-          leaf: !item.has_children,
-          _raw: item,
-        }))
-        .filter(
-          (n: any) =>
-            n.value !== '' && n.value !== null && n.value !== undefined,
-        ),
-    );
+    const nodeList = (items || []).map((item: any) => ({
+      label: formatFormDataRecordLabel(item, dataSource, ''),
+      value: item[dataSource.formValueField!] ?? '',
+      leaf: !item.has_children,
+      _raw: item,
+    })).filter((n: any) => n.value !== '' && n.value !== null && n.value !== undefined);
     resolve(nodeList);
   } catch {
     resolve([]);
@@ -914,7 +1275,7 @@ const isTreeSelectLazy = computed(() => {
 // 树形选择懒加载函数（ElTreeSelect 的 load 回调签名：(node, resolve) => void）
 async function treeSelectLoadFn(node: any, resolve: (data: any[]) => void) {
   const dataSource = props.item.dataSource as DataSourceConfig | undefined;
-  if (!dataSource?.formCode || !dataSource.formLabelField || !dataSource.formValueField) {
+  if (!dataSource?.formCode || !hasFormDataLabelFields(dataSource) || !dataSource.formValueField) {
     resolve([]);
     return;
   }
@@ -926,23 +1287,21 @@ async function treeSelectLoadFn(node: any, resolve: (data: any[]) => void) {
     ...(parentId !== undefined ? { parentId } : {}),
   };
 
+  if (!appendFormDataFiltersToParams(params, dataSource)) {
+    resolve([]);
+    return;
+  }
+
   try {
     const items = await requestClient.get(
       `/api/online_dev/form-data/${dataSource.formCode}/tree/children`,
       { params },
     );
-    const nodeList = dedupeOptionsByValue(
-      (items || [])
-        .map((item: any) => ({
-          label: item[dataSource.formLabelField!] ?? '',
-          value: item[dataSource.formValueField!] ?? '',
-          isLeaf: !item.has_children,
-        }))
-        .filter(
-          (n: any) =>
-            n.value !== '' && n.value !== null && n.value !== undefined,
-        ),
-    );
+    const nodeList = (items || []).map((item: any) => ({
+      label: formatFormDataRecordLabel(item, dataSource, ''),
+      value: item[dataSource.formValueField!] ?? '',
+      isLeaf: !item.has_children,
+    })).filter((n: any) => n.value !== '' && n.value !== null && n.value !== undefined);
     resolve(nodeList);
   } catch {
     resolve([]);
@@ -972,7 +1331,7 @@ async function preloadLazySelectedLabels() {
   const itemType = props.item.type;
   if (!['cascader', 'tree-select'].includes(itemType)) return;
   const dataSource = props.item.dataSource as DataSourceConfig | undefined;
-  if (!dataSource?.formCode || !dataSource.formLabelField || !dataSource.formValueField) return;
+  if (!dataSource?.formCode || !hasFormDataLabelFields(dataSource) || !dataSource.formValueField) return;
   if (dataSource.formLazyLoad !== true) return;
 
   const currentVal = props.modelValue?.[props.item.field];
@@ -983,27 +1342,30 @@ async function preloadLazySelectedLabels() {
   if (validValues.length === 0) return;
 
   const valueField = dataSource.formValueField;
-  const labelField = dataSource.formLabelField;
 
   isPreloadingLabels.value = true;
   try {
+    const preloadParams: Record<string, any> = {
+      page: 1,
+      pageSize: validValues.length,
+      [`filter_${valueField}`]: validValues.join(','),
+    };
+    if (!appendFormDataFiltersToParams(preloadParams, dataSource)) {
+      return;
+    }
     const res = await requestClient.get(
       `/api/online_dev/form-data/${dataSource.formCode}/list`,
-      { params: { page: 1, pageSize: validValues.length, [`filter_${valueField}`]: validValues.join(',') } },
+      { params: preloadParams },
     );
     const items = res?.items || [];
     if (items.length === 0) return;
 
-    const preloadNodes = dedupeOptionsByValue(
-      items
-        .map((item: any) => ({
-          label: item[labelField] ?? '',
-          value: item[valueField] ?? '',
-          leaf: true,
-          isLeaf: true,
-        }))
-        .filter((n: any) => n.value !== '' && n.value !== null),
-    );
+    const preloadNodes = items.map((item: any) => ({
+      label: formatFormDataRecordLabel(item, dataSource, ''),
+      value: item[valueField] ?? '',
+      leaf: true,
+      isLeaf: true,
+    })).filter((n: any) => n.value !== '' && n.value !== null);
 
     dynamicOptions.value = preloadNodes;
   } catch {
@@ -1013,9 +1375,12 @@ async function preloadLazySelectedLabels() {
   }
 }
 
-// 初始化加载选项数据
+// 初始化加载选项数据（设计预览也要加载；清空字段等副作用由 clearSelectFieldValue 自行拦截）
 onMounted(() => {
   nextTick(() => {
+    if (props.item.type === 'transfer') {
+      ensureTransferItem(props.item);
+    }
     if (!isAutoRowsDriverColumn.value) {
       loadOptionsData();
     }
@@ -1029,7 +1394,7 @@ watch(
   () => {
     const ds = props.item.dataSource as DataSourceConfig | undefined;
     return ds
-      ? `${ds.type}-${ds.dictCode || ''}-${ds.dataSourceCode || ''}-${ds.apiUrl || ''}-${ds.formCode || ''}-${ds.formLabelField || ''}-${ds.formValueField || ''}-${ds.formDescField || ''}-${ds.labelField || ''}-${ds.valueField || ''}-${ds.descField || ''}`
+      ? `${ds.type}-${ds.dictCode || ''}-${ds.dataSourceCode || ''}-${ds.apiUrl || ''}-${ds.formCode || ''}-${getFormDataLabelFields(ds).join(',')}-${ds.formLabelSeparator || ''}-${ds.formValueField || ''}-${ds.formDescField || ''}-${ds.labelField || ''}-${ds.valueField || ''}-${ds.descField || ''}`
       : '';
   },
   (newVal, oldVal) => {
@@ -1060,7 +1425,7 @@ watch(
     ) {
       const paramName = dataSource.dependParamName || 'parentId';
       loadApiOptions(dataSource, { [paramName]: newVal });
-      // 清空当前字段值，因为依赖字段变化了
+      // 清空当前字段值，因为依赖字段变化了（预览内 clearSelectFieldValue 会自行跳过）
       clearSelectFieldValue();
     } else if (
       dataSource?.type === 'dependent' &&
@@ -1072,16 +1437,13 @@ watch(
   { immediate: true },
 );
 
-// 监听表单数据过滤条件中的源字段变化
-// 记录上一轮过滤依赖是否已就绪：回填（依赖从「未就绪」变为「就绪」）不应清空字段值，
-// 仅当依赖本就绪且源字段实际发生变化（用户改选）时才清空，避免误清详情/编辑回显值
-let prevFormDataFilterDepsReady: boolean | undefined;
+// 监听表单数据过滤条件变化
 watch(
   () => {
     const dataSource = props.item.dataSource as DataSourceConfig | undefined;
-    if (dataSource?.type === 'formData' && dataSource.formFilters?.length) {
-      return getFormDataFilterDepSignature(
-        dataSource.formFilters,
+    if (dataSource?.type === 'formData' && hasFormDataSourceFilters(dataSource)) {
+      return getFormDataSourceFilterDepSignature(
+        dataSource,
         getOptionsDataModel(),
       );
     }
@@ -1094,30 +1456,16 @@ watch(
     }
 
     const dataModel = getOptionsDataModel();
-    const filters = dataSource.formFilters!;
-    const depsReady = areFormDataFilterDepsReady(filters, dataModel);
-    // 依赖从「未就绪」变为「就绪」属于回填/初次加载，不清空已有值
-    const dependencyTransitionedToReady =
-      prevFormDataFilterDepsReady === false && depsReady;
-    prevFormDataFilterDepsReady = depsReady;
 
-    if (!depsReady) {
+    if (!areFormDataSourceFilterDepsReady(dataSource, dataModel)) {
       dynamicOptions.value = [];
-      if (
-        oldVal !== undefined &&
-        newVal !== oldVal &&
-        !dependencyTransitionedToReady
-      ) {
+      if (oldVal !== undefined && newVal !== oldVal) {
         clearSelectFieldValue();
       }
       return;
     }
 
-    if (
-      oldVal !== undefined &&
-      newVal !== oldVal &&
-      !dependencyTransitionedToReady
-    ) {
+    if (oldVal !== undefined && newVal !== oldVal) {
       clearSelectFieldValue();
     }
     loadFormDataOptions(dataSource);
@@ -1183,6 +1531,7 @@ watch(
     return undefined;
   },
   (newObj, oldObj) => {
+    if (isDesignPreviewMode.value) return;
     const itemProps = props.item.props;
     if (
       !itemProps?.enableValueLink ||
@@ -1264,39 +1613,40 @@ watch(
   { deep: true },
 );
 
-// 表单选择器弹窗过滤：将 formFilters 转为 FormDataList.initialFilters
+// 表单选择器弹窗过滤（字段联动模式兼容 initialFilters）
 const formSelectorInitialFilters = computed(() => {
   if (props.item.type !== 'form-selector') return undefined;
-  const filters = props.item.formSelectorConfig?.formFilters;
-  if (!filters?.length) return undefined;
-  const dataModel = props.rootModel || props.modelValue;
-  return buildFormSelectorInitialFilters(filters, dataModel);
+  const cfg = props.item.formSelectorConfig;
+  if (!cfg?.formFilters?.length) return undefined;
+  if (getEffectiveFormFilterMode(cfg) !== 'fieldMapping') return undefined;
+  return buildFormSelectorInitialFilters(cfg.formFilters, getOptionsDataModel());
 });
 
-// 表单选择器：联动过滤的依赖是否就绪。
-// 未就绪（主表联动字段未填写）时不加载列表，避免全表拉取（大数据表单性能坑）。
+// 表单选择器：联动过滤依赖是否就绪。
+// 未就绪（主表联动字段未填）时不加载列表，避免全表拉取（大数据表单性能坑）。
 const formSelectorFiltersState = computed<{ hint: string; ready: boolean }>(
   () => {
     if (props.item.type !== 'form-selector') return { hint: '', ready: true };
     const filters = props.item.formSelectorConfig?.formFilters;
     if (!filters?.length) return { hint: '', ready: true };
 
-    const dataModel = props.rootModel || props.modelValue;
-    if (areFormDataFilterDepsReady(filters, dataModel))
+    const dataModel = getOptionsDataModel();
+    if (areFormDataFilterDepsReady(filters as any, dataModel)) {
       return { hint: '', ready: true };
+    }
 
     const missing = [
       ...new Set(
         filters
           .filter(
             (f) =>
-              f.valueSource !== 'fixed' &&
-              f.sourceField &&
-              (dataModel?.[f.sourceField] === undefined ||
-                dataModel?.[f.sourceField] === null ||
-                dataModel?.[f.sourceField] === ''),
+              (f as any).valueSource !== 'fixed' &&
+              (f as any).sourceField &&
+              (dataModel?.[(f as any).sourceField] === undefined ||
+                dataModel?.[(f as any).sourceField] === null ||
+                dataModel?.[(f as any).sourceField] === ''),
           )
-          .map((f) => f.sourceField as string),
+          .map((f) => String((f as any).sourceField)),
       ),
     ];
     return {
@@ -1306,6 +1656,143 @@ const formSelectorFiltersState = computed<{ hint: string; ready: boolean }>(
       ready: false,
     };
   },
+);
+
+const formSelectorSourceFilterParams = computed(() => {
+  if (props.item.type !== 'form-selector') return undefined;
+  const cfg = props.item.formSelectorConfig;
+  if (!cfg || !hasFormDataSourceFilters(cfg)) return undefined;
+  if (getEffectiveFormFilterMode(cfg) === 'fieldMapping') return undefined;
+  if (!areFormDataSourceFilterDepsReady(cfg, getOptionsDataModel())) return undefined;
+  return buildFormDataSourceFilterParams(
+    cfg,
+    getOptionsDataModel(),
+    getFilterBuildContext(),
+  );
+});
+
+const formSelectorFiltersBlocked = computed(() => {
+  if (props.item.type !== 'form-selector') return false;
+  const cfg = props.item.formSelectorConfig;
+  if (!cfg || !hasFormDataSourceFilters(cfg)) return false;
+  return !areFormDataSourceFilterDepsReady(cfg, getOptionsDataModel());
+});
+
+// 表格选择器：表单数据过滤参数
+const tableSelectorFilterState = computed(() => {
+  if (props.item.type !== 'table-selector') {
+    return { ready: true, params: {} as Record<string, any>, hasFilters: false };
+  }
+  const ds = props.item.dataSource as DataSourceConfig | undefined;
+  if (ds?.type !== 'formData') {
+    return { ready: true, params: {} as Record<string, any>, hasFilters: false };
+  }
+  return getFormDataFilterState(ds);
+});
+
+const tableSelectorDataSourceExecuteParams = computed(() => {
+  if (props.item.type !== 'table-selector') return undefined;
+  const ds = props.item.dataSource as DataSourceConfig | undefined;
+  if (ds?.type !== 'dataSource' || !ds.dataSourceCode) return undefined;
+  return buildRuntimeDataSourceParams(
+    ds.dataSourceParams?.filter((p) => p.valueSource !== 'search'),
+    getOptionsDataModel(),
+  );
+});
+
+const tableSelectorDataSourceBlocked = computed(() => {
+  if (props.item.type !== 'table-selector') return false;
+  const ds = props.item.dataSource as DataSourceConfig | undefined;
+  if (ds?.type !== 'dataSource' || !ds.dataSourceCode) return false;
+  if (
+    !ds.dataSourceParams?.some(
+      (p) => p.valueSource === 'field' && p.sourceField,
+    )
+  ) {
+    return false;
+  }
+  return !areDataSourceFieldDepsReady(ds, getOptionsDataModel());
+});
+
+const tableSelectorFormModel = computed(() =>
+  props.item.type === 'table-selector' ? getOptionsDataModel() : undefined,
+);
+
+function clearSelectorFieldValue() {
+  if (isDesignPreviewMode.value) return;
+  const field = props.item.field;
+  props.modelValue[field] = emptySelectableFieldValue(props.item);
+  props.modelValue[`${field}_selectedItem`] = undefined;
+  props.modelValue[`${field}_selectedItems`] = [];
+  if (props.item.type === 'form-selector' || props.item.type === 'table-selector') {
+    handleSelectItem(field, undefined);
+  }
+}
+
+// 表单选择器 / 表格选择器：过滤依赖变化时清空已选
+watch(
+  () => {
+    if (!['form-selector', 'table-selector'].includes(props.item.type)) {
+      return undefined;
+    }
+    const settings =
+      props.item.type === 'form-selector'
+        ? props.item.formSelectorConfig
+        : props.item.dataSource;
+    if (!settings || !hasFormDataSourceFilters(settings)) return undefined;
+    return getFormDataSourceFilterDepSignature(settings, getOptionsDataModel());
+  },
+  (newVal, oldVal) => {
+    if (isDesignPreviewMode.value) return;
+    if (!['form-selector', 'table-selector'].includes(props.item.type)) return;
+
+    const settings =
+      props.item.type === 'form-selector'
+        ? props.item.formSelectorConfig
+        : props.item.dataSource;
+    if (!settings || !hasFormDataSourceFilters(settings) || !newVal) return;
+
+    const dataModel = getOptionsDataModel();
+    if (!areFormDataSourceFilterDepsReady(settings, dataModel)) {
+      if (oldVal !== undefined && newVal !== oldVal) {
+        clearSelectorFieldValue();
+      }
+      return;
+    }
+    if (oldVal !== undefined && newVal !== oldVal) {
+      clearSelectorFieldValue();
+    }
+  },
+  { immediate: true },
+);
+
+// 表格选择器：数据源 field 参数依赖变化时清空已选
+watch(
+  () => {
+    if (props.item.type !== 'table-selector') return undefined;
+    const ds = props.item.dataSource as DataSourceConfig | undefined;
+    if (ds?.type !== 'dataSource' || !ds.dataSourceParams?.length) {
+      return undefined;
+    }
+    return getDataSourceFieldDepSignature(ds, getOptionsDataModel());
+  },
+  (newVal, oldVal) => {
+    if (isDesignPreviewMode.value) return;
+    if (props.item.type !== 'table-selector') return;
+    const ds = props.item.dataSource as DataSourceConfig | undefined;
+    if (ds?.type !== 'dataSource' || newVal === undefined) return;
+    const dataModel = getOptionsDataModel();
+    if (!areDataSourceFieldDepsReady(ds, dataModel)) {
+      if (oldVal !== undefined && newVal !== oldVal) {
+        clearSelectorFieldValue();
+      }
+      return;
+    }
+    if (oldVal !== undefined && newVal !== oldVal) {
+      clearSelectorFieldValue();
+    }
+  },
+  { immediate: true },
 );
 
 // 关联自动填充：源字段 B 变化 → 反查关联表单 → 写入 form-selector / select（表单数据源）
@@ -1328,9 +1815,10 @@ watch(
     const dataModel = props.rootModel || props.modelValue;
     const clearWhenEmpty = cfg.clearWhenEmpty !== false;
     const isMultiple = !!props.item.props?.multiple;
+    const expandToRows = !!props.item.props?.expandMultipleToRows;
 
     const clearTargetField = () => {
-      props.modelValue[field] = isMultiple ? [] : null;
+      props.modelValue[field] = emptySelectableFieldValue(props.item);
       props.modelValue[`${field}_selectedItem`] = undefined;
       props.modelValue[`${field}_selectedItems`] = [];
       if (kind === 'form-selector') {
@@ -1383,6 +1871,12 @@ watch(
       }
 
       const values = allItems.map((row) => row[valueField]);
+      if (expandToRows) {
+        // 不把 id 数组写入当前格，交给 expandSelectedItemsToRows 拆行
+        handleSelectItem(field, allItems);
+        return;
+      }
+
       props.modelValue[field] = isMultiple ? values : values[0];
       props.modelValue[`${field}_selectedItems`] = allItems;
       props.modelValue[`${field}_selectedItem`] = allItems[0];
@@ -1391,9 +1885,8 @@ watch(
         handleSelectItem(field, isMultiple ? allItems : allItems[0]);
       } else {
         const dataSource = props.item.dataSource as DataSourceConfig;
-        const labelField = dataSource.formLabelField || 'name';
         const newOpts = allItems.map((item) => ({
-          label: item[labelField] ?? '',
+          label: formatFormDataRecordLabel(item, dataSource, ''),
           value: item[valueField] ?? '',
           desc: dataSource.formDescField
             ? (item[dataSource.formDescField] ?? '')
@@ -1601,6 +2094,7 @@ watch(
     return collectFormulaDeps(itemProps.formula, props.modelValue);
   },
   () => {
+    if (isDesignPreviewMode.value) return;
     const itemProps = props.item.props;
     if (!itemProps?.enableFormula || !itemProps?.formula) return;
     const result = evaluateFormulaExpr(itemProps.formula, props.modelValue);
@@ -1617,6 +2111,9 @@ const FIELD_STATES_KEY = '__fieldStates__';
 
 function getFieldStates(root: any): Record<string, { hidden?: boolean; disabled?: boolean }> {
   if (!root) return {};
+  if (isDesignPreviewMode.value) {
+    return root[FIELD_STATES_KEY] || {};
+  }
   if (!root[FIELD_STATES_KEY]) {
     root[FIELD_STATES_KEY] = {};
   }
@@ -1636,6 +2133,56 @@ const scriptDisabled = computed(() => {
   if (!states || !props.item.field) return false;
   return states[props.item.field]?.disabled === true;
 });
+
+/**
+ * 支持真正 readonly 的组件：只读态用 readonly，保持正常观感且可复制文本。
+ * 其余组件不设 disabled（避免灰态），改用 pointer-events 拦截交互。
+ */
+const NATIVE_READONLY_TYPES = new Set([
+  'input',
+  'textarea',
+  'input-number',
+  'date',
+  'time',
+  'money-input',
+  'scan-input',
+  'code-editor',
+  'json-visual-editor',
+  'rich-text',
+  'zq-mark',
+  'code-generator',
+  'formula-input',
+  'linked-field',
+  'current-user',
+  'current-datetime',
+  'transfer',
+  'signature-pad',
+  'user-selector',
+  'qrcode-generator',
+  'barcode-generator',
+]);
+
+/** 字段只读（含表单只读 / 字段权限），用于交互拦截与展示 */
+const fieldControlReadonly = computed(
+  () => !!(isFieldReadonly.value || effectiveProps.value?.readonly),
+);
+
+/** 仅 schema/脚本禁用或自动行驱动列走 disabled；字段只读不再强制 disabled */
+const fieldControlDisabled = computed(
+  () =>
+    !!(
+      effectiveProps.value?.disabled ||
+      scriptDisabled.value ||
+      isAutoRowsDriverColumn.value
+    ),
+);
+
+/** 无可靠 readonly 的组件：只读态用 pointer-events 拦截，避免灰态 disabled */
+const useReadonlyPointerGuard = computed(
+  () =>
+    !NATIVE_READONLY_TYPES.has(props.item.type) &&
+    (isFieldReadonly.value || !!effectiveProps.value?.readonly),
+);
 
 // 构建安全代理：null 转空字符串，undefined（属性不存在）保持原样
 const createSafeProxy = (obj: any) => {
@@ -1665,6 +2212,7 @@ const buildButtonActionContext = (menuItemId?: string) => ({
   rootModel: props.rootModel || props.modelValue,
   formCode: props.formCode,
   editId: props.editId,
+  formItems: resolveFormItemsList(),
   onGenerateDocument: (config: {
     actionAutoRefresh: boolean;
     actionTemplateIds?: string[];
@@ -1691,6 +2239,7 @@ const handleDropdownMenuClick = (menuItem: any) => {
 // 自定义 JS 代码执行
 let _scriptRunning = false;
 const executeCustomScript = async () => {
+  if (isDesignPreviewMode.value) return;
   if (_scriptRunning) return;
   const itemProps = props.item.props;
   if (!itemProps?.enableCustomScript || !itemProps?.customScript) return;
@@ -1699,40 +2248,63 @@ const executeCustomScript = async () => {
     const safeModel = createSafeProxy(props.modelValue);
     const rootData = props.rootModel || props.modelValue;
     const safeRoot = createSafeProxy(rootData);
-    const fieldCtrl = createFieldControlHelpers(rootData);
+    const fieldCtrl = createFieldControlHelpers(rootData, {
+      formItems: resolveFormItemsList(),
+    });
+    const helpers = createButtonScriptHelpers(rootData, {
+      formItems: resolveFormItemsList(),
+      tableConfigs: resolveTableConfigsList(),
+    });
     const { $runDataSource, $runWorkflow } =
       createDataSourceWorkflowScriptHelpers({
         model: props.modelValue,
         rootModel: rootData,
       });
+    const $request = createScriptRequestHelper();
     let scriptBody = itemProps.customScript.trim();
     const hasReturn = scriptBody.includes('return ') || scriptBody.includes('return;');
     const hasStatement = /\b(if|for|while|switch|try|const|let|var)\b/.test(scriptBody);
     if (!hasReturn && !hasStatement) {
       scriptBody = `return (${scriptBody})`;
     }
-    const fn = new Function(
+    const argNames = [
       'model', 'field', 'value', '$options', '$root', '$rows',
+      '$setValue', '$setValues', '$getValue',
+      '$getSubTable', '$setSubTable', '$addRow', '$removeRow', '$updateRow', '$clearSubTable',
       '$show', '$hide', '$disable', '$enable',
-      '$runDataSource', '$runWorkflow',
-      'ElMessage', 'ElMessageBox',
-      wrapScriptBodyAsAsync(scriptBody),
+    ];
+    const argValues: any[] = [
+      safeModel,
+      props.item.field,
+      props.modelValue[props.item.field] ?? '',
+      effectiveOptions.value,
+      safeRoot,
+      props.subTableRows || [],
+      helpers.$setValue,
+      helpers.$setValues,
+      helpers.$getValue,
+      helpers.$getSubTable,
+      helpers.$setSubTable,
+      helpers.$addRow,
+      helpers.$removeRow,
+      helpers.$updateRow,
+      helpers.$clearSubTable,
+      fieldCtrl.$show,
+      fieldCtrl.$hide,
+      fieldCtrl.$disable,
+      fieldCtrl.$enable,
+    ];
+    appendFieldPropScriptParams(argNames, argValues, fieldCtrl);
+    argNames.push('$runDataSource', '$runWorkflow', '$request', 'ElMessage', 'ElMessageBox');
+    argValues.push(
+      $runDataSource,
+      $runWorkflow,
+      $request,
+      scriptRuntimeElMessage,
+      scriptRuntimeElMessageBox,
     );
-    const result = await resolveScriptResult(
-      fn(
-        safeModel,
-        props.item.field,
-        props.modelValue[props.item.field] ?? '',
-        effectiveOptions.value,
-        safeRoot,
-        props.subTableRows || [],
-        fieldCtrl.$show, fieldCtrl.$hide, fieldCtrl.$disable, fieldCtrl.$enable,
-        $runDataSource,
-        $runWorkflow,
-        scriptRuntimeElMessage,
-        scriptRuntimeElMessageBox,
-      ),
-    );
+    const fn = new Function(...argNames, wrapScriptBodyAsAsync(scriptBody));
+    const result = await resolveScriptResult(fn(...argValues));
     if (result !== undefined) {
       const oldValue = props.modelValue[props.item.field];
       if (JSON.stringify(oldValue) !== JSON.stringify(result)) {
@@ -1750,14 +2322,14 @@ watch(
   () => {
     const itemProps = props.item.props;
     if (!itemProps?.enableCustomScript || !itemProps?.customScript) return undefined;
-    if (itemProps.scriptTrigger === 'deps' && itemProps.scriptDeps?.length) {
-      return itemProps.scriptDeps.map((dep: string) => {
-        if (dep.startsWith('$root.')) {
-          const rootData = props.rootModel || props.modelValue;
-          return rootData[dep.slice(6)];
-        }
-        return props.modelValue[dep];
-      });
+    const triggerMode = itemProps.scriptTrigger === 'any' ? 'any' : 'deps';
+    if (triggerMode === 'deps') {
+      if (!itemProps.scriptDeps?.length) return undefined;
+      return resolveScriptDependencyWatchValues(
+        itemProps.scriptDeps,
+        props.modelValue,
+        props.rootModel || props.modelValue,
+      );
     }
     // "any" 模式：返回 modelValue 本身以触发 deep watch
     return props.modelValue;
@@ -1830,6 +2402,9 @@ const ensureSubTableData = () => {
   if (props.item.type !== 'sub-table') {
     return true;
   }
+  if (isDesignPreviewMode.value) {
+    return true;
+  }
   if (!props.modelValue[props.item.field]) {
     props.modelValue[props.item.field] = [];
   }
@@ -1837,17 +2412,13 @@ const ensureSubTableData = () => {
     return true;
   }
   const initialCount = getSubTableInitialRowCount(props.item.props);
-  // 编辑态只在「子表一行都没有」时补默认行：既有记录的空子表（如批次单子表在
-  // 确认委托后按 §099 被清空）也要有一行才能开始选口；非空记录一行都不动，
-  // 不往既有数据里塞空行。（原判定是 `!props.isEdit`，编辑态永远不补 → 空子表无解）
-  const autoRows = props.modelValue[props.item.field];
   if (
+    !props.isEdit &&
     initialCount > 0 &&
-    autoRows.length < initialCount &&
-    (!props.isEdit || autoRows.length === 0)
+    props.modelValue[props.item.field].length < initialCount
   ) {
-    while (autoRows.length < initialCount) {
-      autoRows.push(createSubTableRow(props.item));
+    while (props.modelValue[props.item.field].length < initialCount) {
+      props.modelValue[props.item.field].push(createSubTableRow(props.item));
     }
   }
   return true;
@@ -1895,6 +2466,7 @@ provide(
 );
 
 function applyAutoRowsDriverSelectState() {
+  if (isDesignPreviewMode.value) return;
   const options = resolvedAutoRowDriverOptions.value;
   if (!isAutoRowsDriverColumn.value || !options.length) return;
 
@@ -1911,6 +2483,7 @@ function applyAutoRowsDriverSelectState() {
 }
 
 async function refreshSubTableAutoRows(force = false) {
+  if (isDesignPreviewMode.value) return;
   if (props.item.type !== 'sub-table' || !autoRowsDriverColumn.value) return;
   const subField = props.item.field;
   if (!subField) return;
@@ -1927,22 +2500,41 @@ async function refreshSubTableAutoRows(force = false) {
   }
 
   const currentRows = props.modelValue[subField] || [];
+  const applyAutoRowsResult = (nextRows: any[]) => {
+    if (nestedChildTables.value.length > 0) {
+      const pkField = getCurrentSubTablePkField();
+      for (const row of nextRows) {
+        ensureSubTableRowAutoUuid(row, pkField);
+      }
+      cascadeNestedChildrenAfterParentReplace(
+        rootFormModel.value,
+        currentRows,
+        nextRows,
+        nestedChildTables.value,
+        pkField,
+      );
+    }
+    props.modelValue[subField] = nextRows;
+  };
+
   if (
     !force &&
     props.isEdit &&
     autoRowsLastDepSig.value === '' &&
     currentRows.length > 0
   ) {
-    const options = await loadSelectColumnOptions(col, dataModel);
+    const options = await loadSelectColumnOptions(col, dataModel, getFilterBuildContext());
     subTableAutoRowOptionsCache.value = options;
     if (subTableRowsNeedAutoRowSync(currentRows, col.field)) {
-      props.modelValue[subField] = syncSubTableRowsFromColumnOptions({
-        subTableItem: props.item,
-        columnField: col.field,
-        options,
-        rows: currentRows,
-        getColumnDefaultValue,
-      });
+      applyAutoRowsResult(
+        syncSubTableRowsFromColumnOptions({
+          subTableItem: props.item,
+          columnField: col.field,
+          options,
+          rows: currentRows,
+          getColumnDefaultValue,
+        }),
+      );
     }
     autoRowsLastDepSig.value = depSig;
     await nextTick();
@@ -1951,15 +2543,17 @@ async function refreshSubTableAutoRows(force = false) {
 
   autoRowsSyncing.value = true;
   try {
-    const options = await loadSelectColumnOptions(col, dataModel);
+    const options = await loadSelectColumnOptions(col, dataModel, getFilterBuildContext());
     subTableAutoRowOptionsCache.value = options;
-    props.modelValue[subField] = syncSubTableRowsFromColumnOptions({
-      subTableItem: props.item,
-      columnField: col.field,
-      options,
-      rows: currentRows,
-      getColumnDefaultValue,
-    });
+    applyAutoRowsResult(
+      syncSubTableRowsFromColumnOptions({
+        subTableItem: props.item,
+        columnField: col.field,
+        options,
+        rows: currentRows,
+        getColumnDefaultValue,
+      }),
+    );
     autoRowsLastDepSig.value = depSig;
     await nextTick();
   } catch (error) {
@@ -1990,8 +2584,34 @@ watch(autoRowsFromField, () => {
   void refreshSubTableAutoRows(true);
 });
 
+function getEffectiveRequired(item: any = props.item) {
+  return resolveEffectiveRequired(
+    item,
+    props.rootModel || props.modelValue,
+    props.modelValue,
+  );
+}
+
+watch(
+  () => getEffectiveRequired(effectiveItem.value),
+  (required, prevRequired) => {
+    if (prevRequired && !required && fieldProp.value) {
+      const formRef =
+        injectedFormRenderRef?.value ?? (injectedFormRenderRef as any);
+      formRef?.clearValidate?.(fieldProp.value);
+    }
+  },
+);
+
+function getEffectiveSubTableMinRows(item: any) {
+  return getSubTableMinRows({
+    ...item.props,
+    required: getEffectiveRequired(item),
+  });
+}
+
 function getSubTableRules(item: any) {
-  if (!item.props?.required) {
+  if (!getEffectiveRequired(item)) {
     return [];
   }
   return [
@@ -2015,12 +2635,15 @@ function getSubTableRules(item: any) {
 const handleAiOcrFillFields = (data: Record<string, any>) => {
   if (!data || typeof data !== 'object') return;
 
-  // 将识别结果填充到表单数据中
   Object.entries(data).forEach(([key, value]) => {
-    if (value !== undefined && value !== null) {
-      props.modelValue[key] = value;
-    }
+    if (value === undefined || value === null) return;
+    props.modelValue[key] = value;
   });
+};
+
+const onComponentFillFields = (data: Record<string, any>) => {
+  if (props.item.type !== 'ai-image-ocr') return;
+  handleAiOcrFillFields(data);
 };
 
 // 处理表格选择器选中项，存储完整数据供关联字段使用
@@ -2056,9 +2679,7 @@ function getExternalSelectedValues(field: string): string[] {
   const values: string[] = [];
   for (const row of props.subTableRows) {
     if (row === currentRow) continue;
-    if (row[field]) {
-      values.push(String(row[field]));
-    }
+    values.push(...collectSubTableCellIds(row[field]));
   }
   return values;
 }
@@ -2095,41 +2716,67 @@ function expandSelectedItemsToRows(
   const subItem = props.subTableItem!;
   const valueField = props.item.formSelectorConfig?.valueField || 'id';
   const currentRow = props.modelValue;
-  const currentIndex = rows.indexOf(currentRow);
+  let currentIndex = rows.indexOf(currentRow);
+  if (currentIndex === -1 && currentRow?._id) {
+    currentIndex = rows.findIndex((row) => row && row._id === currentRow._id);
+  }
   if (currentIndex === -1) return;
+  const targetRow = rows[currentIndex]!;
 
-  // 展开的新行与「新增行」同源：命中「同步主表字段」名单的列取主表当前值（§023），
-  // 否则取列默认值——不能直接 getColumnDefaultValue，否则展开行不继承主表值。
-  const rootData = props.rootModel || props.modelValue;
-  const fillSet = getAutoFillSet(subItem);
+  // 当前单元格若是历史数组 / JSON，先纠正为单个 id
+  const currentScalar = coerceExpandMultipleToRowsCellValue(targetRow[field]);
+  targetRow[field] = currentScalar;
 
-  // 收集子表中所有行已有的值（包括当前行）
   const existingValues = new Set<string>();
   for (const row of rows) {
-    if (row[field]) existingValues.add(String(row[field]));
+    for (const id of collectSubTableCellIds(row[field])) {
+      existingValues.add(id);
+    }
   }
 
-  // 过滤出子表中尚不存在的新选中项
-  const newItems = selectedItems.filter(
-    (item) => !existingValues.has(String(item[valueField])),
-  );
+  const newItems = selectedItems.filter((item) => {
+    const id = item?.[valueField];
+    if (id === undefined || id === null || String(id).trim() === '') {
+      return false;
+    }
+    return !existingValues.has(String(id));
+  });
+
+  if (currentScalar) {
+    const currentItem = selectedItems.find(
+      (item) => String(item?.[valueField]) === currentScalar,
+    );
+    if (currentItem) {
+      targetRow[`${field}_selectedItem`] = currentItem;
+      targetRow[`${field}_selectedItems`] = [currentItem];
+      fillLinkedFieldsFromItem(subItem, field, currentItem, targetRow);
+    }
+  }
 
   if (newItems.length === 0) return;
 
   // 当前行还没有值时，第一个新项赋给当前行
-  const currentHasValue = currentRow[field] && String(currentRow[field]).trim() !== '';
+  const currentHasValue = !!currentScalar;
   let startIndex = 0;
   if (!currentHasValue) {
     const firstItem = newItems[0]!;
-    currentRow[field] = String(firstItem[valueField]);
-    currentRow[`${field}_selectedItem`] = firstItem;
-    currentRow[`${field}_selectedItems`] = [firstItem];
+    targetRow[field] = String(firstItem[valueField]);
+    targetRow[`${field}_selectedItem`] = firstItem;
+    targetRow[`${field}_selectedItems`] = [firstItem];
     // 主动填充当前行的值关联字段
-    fillLinkedFieldsFromItem(subItem, field, firstItem, currentRow);
+    fillLinkedFieldsFromItem(subItem, field, firstItem, targetRow);
     startIndex = 1;
   }
 
   // 剩余新项创建新行，插入到当前行之后
+  const parentCfg = resolveTableConfigsList().find(
+    (t: any) => t?.type === 'sub' && t.tableName === subItem?.field,
+  );
+  const parentPkField = resolveTablePkField(parentCfg, 'id');
+  const parentNested = normalizeNestedChildTables(
+    subItem?.props?.nestedChildTables,
+  );
+  const parentPkStrategy = parentCfg?.pkStrategy || 'auto_uuid';
   const newRows: any[] = [];
   for (let i = startIndex; i < newItems.length; i++) {
     const selectedItem = newItems[i]!;
@@ -2138,6 +2785,8 @@ function expandSelectedItemsToRows(
       _isEditing: true,
     };
     if (subItem.children) {
+      const rootData = props.rootModel || props.modelValue;
+      const fillSet = getAutoFillSet(subItem);
       subItem.children.forEach((col: any) => {
         newRow[col.field] = resolveSubTableRowValue(col, rootData, fillSet);
       });
@@ -2147,11 +2796,14 @@ function expandSelectedItemsToRows(
     newRow[`${field}_selectedItems`] = [selectedItem];
     // 主动填充值关联字段
     fillLinkedFieldsFromItem(subItem, field, selectedItem, newRow);
+    if (parentNested.length > 0 || parentPkStrategy === 'auto_uuid') {
+      ensureSubTableRowAutoUuid(newRow, parentPkField);
+    }
     newRows.push(newRow);
   }
 
   if (newRows.length > 0) {
-    const insertIndex = rows.indexOf(currentRow) + 1;
+    const insertIndex = rows.indexOf(targetRow) + 1;
     rows.splice(insertIndex, 0, ...newRows);
   }
 }
@@ -2179,6 +2831,23 @@ const handleSelectChange = (field: string, value: any) => {
       : [];
   }
 };
+
+function handleInputBlur(item: any) {
+  if (item.type !== 'input' || !item.field) {
+    return;
+  }
+
+  const mode = item.props?.trimSpace;
+  if (!mode || mode === 'none') {
+    return;
+  }
+
+  const current = props.modelValue[item.field];
+  const transformed = transformInputValue(current, item.props, 'blur');
+  if (transformed !== current) {
+    props.modelValue[item.field] = transformed;
+  }
+}
 
 watch(
   () => subTableAutoRowsCtx.value,
@@ -2278,6 +2947,10 @@ const getOperationColumnWidth = (item: any) => {
   if (item.props.showSortButtons) width += 70;
   if (item.props.copyable) width += 50;
   if (item.props.deletable !== false) width += 50;
+  const nestedCount = normalizeNestedChildTables(
+    item.props?.nestedChildTables,
+  ).length;
+  if (nestedCount > 0) width += nestedCount * 56;
   return Math.max(width, 120);
 };
 
@@ -2329,14 +3002,16 @@ const selectorLabelLoading = ref<Set<string>>(new Set());
 
 // 异步加载选择器 label（form-selector / table-selector）
 function loadSelectorLabels(col: any, ids: string[]) {
-  const labelField =
-    col.type === 'form-selector'
-      ? col.formSelectorConfig?.labelField || 'name'
-      : col.dataSource?.formLabelField || 'name';
+  const kind = col.type === 'form-selector' ? 'form-selector' : 'table-selector';
+  const config =
+    col.type === 'form-selector' ? col.formSelectorConfig : col.dataSource;
+  const labelFields = resolveRuntimeLabelFields(kind, config);
+  const labelSeparator = resolveRuntimeLabelSeparator(kind, config);
+  const labelFieldKey = labelFields.join(',');
   const valueField =
     col.type === 'form-selector'
       ? col.formSelectorConfig?.valueField || 'id'
-      : col.dataSource?.formValueField || 'id';
+      : resolveTableSelectorValueField(col.dataSource);
   const formCode =
     col.type === 'form-selector'
       ? col.formSelectorConfig?.formCode
@@ -2346,7 +3021,7 @@ function loadSelectorLabels(col: any, ids: string[]) {
   const dataSourceCode = col.dataSource?.dataSourceCode;
 
   // 生成缓存 key 前缀
-  const cachePrefix = `${col.type}:${formCode || dictCode || dataSourceCode || 'static'}:${valueField}:${labelField}`;
+  const cachePrefix = `${col.type}:${formCode || dictCode || dataSourceCode || 'static'}:${valueField}:${labelFieldKey}:${labelSeparator}`;
 
   // 过滤出未缓存且未在加载中的 id
   const missingIds = ids.filter((id) => {
@@ -2397,16 +3072,21 @@ function loadSelectorLabels(col: any, ids: string[]) {
         dataSourceType === 'dataSource' &&
         dataSourceCode
       ) {
+        const params = buildRuntimeDataSourceParams(
+          col.dataSource?.dataSourceParams?.filter(
+            (p: any) => p.valueSource !== 'search',
+          ),
+          getOptionsDataModel(),
+        );
         const response = await requestClient.get(
           `/api/core/data-source/execute/${dataSourceCode}`,
+          { params },
         );
-        data = Array.isArray(response)
-          ? response
-          : response?.list || response?.data || [];
+        data = extractListRows(response);
       }
       for (const item of data) {
         const value = String(item[valueField] ?? '');
-        const label = String(item[labelField] ?? '');
+        const label = formatRuntimeRecordLabel(kind, item, config, value);
         if (value) {
           selectorLabelCache.value.set(`${cachePrefix}:${value}`, label);
         }
@@ -2424,14 +3104,16 @@ function loadSelectorLabels(col: any, ids: string[]) {
 
 // 从缓存或 _selectedItems 中解析选择器显示值
 function resolveSelectorLabel(val: any, col: any, row?: any): string {
-  const labelField =
-    col.type === 'form-selector'
-      ? col.formSelectorConfig?.labelField || 'name'
-      : col.dataSource?.formLabelField || 'name';
+  const kind = col.type === 'form-selector' ? 'form-selector' : 'table-selector';
+  const config =
+    col.type === 'form-selector' ? col.formSelectorConfig : col.dataSource;
+  const labelFields = resolveRuntimeLabelFields(kind, config);
+  const labelSeparator = resolveRuntimeLabelSeparator(kind, config);
+  const labelFieldKey = labelFields.join(',');
   const valueField =
     col.type === 'form-selector'
       ? col.formSelectorConfig?.valueField || 'id'
-      : col.dataSource?.formValueField || 'id';
+      : resolveTableSelectorValueField(col.dataSource);
   const formCode =
     col.type === 'form-selector'
       ? col.formSelectorConfig?.formCode
@@ -2446,7 +3128,7 @@ function resolveSelectorLabel(val: any, col: any, row?: any): string {
   // 优先从行数据的 _selectedItems 中读取
   const selectedItems = row?.[`${col.field}_selectedItems`] || [];
 
-  const cachePrefix = `${col.type}:${formCode || dictCode || dataSourceCode || 'static'}:${valueField}:${labelField}`;
+  const cachePrefix = `${col.type}:${formCode || dictCode || dataSourceCode || 'static'}:${valueField}:${labelFieldKey}:${labelSeparator}`;
   const uncachedIds: string[] = [];
 
   for (const v of values) {
@@ -2456,7 +3138,7 @@ function resolveSelectorLabel(val: any, col: any, row?: any): string {
       (item: any) => String(item[valueField]) === strVal,
     );
     if (found) {
-      labels.push(String(found[labelField] ?? strVal));
+      labels.push(formatRuntimeRecordLabel(kind, found, config, strVal));
       continue;
     }
     // 2. 从缓存查找
@@ -2483,15 +3165,6 @@ const subTableImageUrlCache = ref<Map<string, string>>(new Map());
 const subTablePreviewImages = ref<string[]>([]);
 const showSubTableImageViewer = ref(false);
 
-/**
- * 子表单元格取文件 ID 列表。
- *
- * ⚠️ 多值字段在库里存的是 **JSON 数组字符串**（`["a", "b"]`），不是真数组。
- * 原实现 `typeof value === 'string' → [value]` 会把整串 JSON 当成一个 id：
- * `getFileUrl` 自然换不来地址，单元格就一直停在骨架占位 —— 连空值 `[]` 也一样（不是显示 `-`）。
- *
- * 用平台自己的 `parseListLikeValue` 统一归一：真数组 / JSON 数组字符串 / 单个 id 三种都能吃。
- */
 function getFileIds(value: any): string[] {
   return parseListLikeValue(value);
 }
@@ -2520,14 +3193,8 @@ async function handleSubTableImagePreview(fileIds: string[]) {
   showSubTableImageViewer.value = true;
 }
 
-/**
- * 子表里「以文件 ID 存图片」的组件类型。
- *
- * 命中后查看态会自动渲染 32×32 缩略图 + 多图「+N」+ 点击弹大图查看器。
- * 前提：值的形态必须是文件 ID（单个字符串或数组），`image-compress-upload` 默认即如此。
- * ⚠️ 注意 `valueType: 'base64'` 的字段值是 `data:` 开头的 dataURL，不能走 getFileUrl，
- * 那种配置暂不支持在此渲染（见本地修改记录 §064）。
- */
+// 子表里「以文件 ID 存图片」的组件类型（本地补丁 §065）
+// 命中后查看态自动渲染缩略图 + 多图「+N」+ 点击弹大图查看器
 const SUB_TABLE_IMAGE_TYPES = new Set([
   'image-compress-upload',
   'image-selector',
@@ -2568,23 +3235,33 @@ async function loadSubTableColumnOptions() {
         const resp = await requestClient.get(
           `/api/core/dict_item/by/dict_code/${ds.dictCode}`,
         );
-        options = dedupeOptionsByValue(
-          (resp || []).map((item: any) => ({
-            label: item.label,
-            value: item.value,
-          })),
-        );
-      } else if (ds.type === 'formData' && ds.formCode && ds.formLabelField && ds.formValueField) {
+        options = (resp || []).map((item: any) => ({
+          label: item.label,
+          value: item.value,
+        }));
+      } else if (
+        ds.type === 'formData' &&
+        ds.formCode &&
+        hasFormDataLabelFields(ds) &&
+        ds.formValueField
+      ) {
         const pageSize = ds.formPageSize || 100;
         const params: Record<string, any> = { page: 1, pageSize };
-        if (ds.formFilters?.length) {
-          const dataModel = getOptionsDataModel();
-          if (!areFormDataFilterDepsReady(ds.formFilters, dataModel)) {
-            continue;
-          }
+        const dataModel = getOptionsDataModel();
+        if (
+          hasFormDataSourceFilters(ds) &&
+          !areFormDataSourceFilterDepsReady(ds, dataModel)
+        ) {
+          continue;
+        }
+        if (hasFormDataSourceFilters(ds)) {
           Object.assign(
             params,
-            buildFormDataFilterParams(ds.formFilters, dataModel),
+            buildFormDataSourceFilterParams(
+              ds,
+              dataModel,
+              getFilterBuildContext(),
+            ),
           );
         }
         const resp = await requestClient.get(
@@ -2592,12 +3269,10 @@ async function loadSubTableColumnOptions() {
           { params },
         );
         const items = resp?.items || [];
-        options = dedupeOptionsByValue(
-          items.map((item: any) => ({
-            label: item[ds.formLabelField!] ?? '',
-            value: item[ds.formValueField!] ?? '',
-          })),
-        );
+        options = items.map((item: any) => ({
+          label: formatFormDataRecordLabel(item, ds, ''),
+          value: item[ds.formValueField!] ?? '',
+        }));
       } else if (ds.type === 'api' && ds.apiUrl) {
         const resp = await (ds.apiMethod === 'POST'
           ? requestClient.post(ds.apiUrl, ds.apiParams || {})
@@ -2664,8 +3339,9 @@ const formatCellContent = (val: any, col: any, row?: any) => {
     const selected = row[`${col.field}_selectedItem`];
     if (selected) {
       const ds = col.dataSource as DataSourceConfig | undefined;
-      if (ds?.formLabelField && selected[ds.formLabelField] !== undefined) {
-        return String(selected[ds.formLabelField]);
+      if (hasFormDataLabelFields(ds)) {
+        const label = formatFormDataRecordLabel(selected, ds, '');
+        if (label) return label;
       }
       if (selected.label !== undefined && selected.label !== '') {
         return String(selected.label);
@@ -2840,18 +3516,24 @@ watch(
 function getColumnDefaultValue(col: any): any {
   const resolved = resolveItemDefaultValue(col, col.options);
   if (resolved !== undefined) {
-    return JSON.parse(JSON.stringify(resolved));
+    const cloned = JSON.parse(JSON.stringify(resolved));
+    if (col.props?.expandMultipleToRows) {
+      return coerceExpandMultipleToRowsCellValue(cloned);
+    }
+    return cloned;
   }
-  // 多选类型默认空数组
-  if (col.props?.multiple) return [];
+  // 多选类型默认空数组；展开为多行按关联单值处理
+  if (col.props?.multiple && !col.props?.expandMultipleToRows) return [];
+  if (col.type === 'json-visual-editor') {
+    return col.props?.rootAsObject === false ? null : {};
+  }
+  if (col.type === 'code-editor' || col.type === 'zq-mark') return '';
   return null;
 }
 
 /**
  * 子表新行的列取值：字段在「同步名单」内则取主表同名字段的当前值，否则取列自身默认值。
  * 只在创建这一行的瞬间读取，之后该行与主表脱钩（主表后续变化由 syncAutoFillCells 负责）。
- * @param rootData 主表（根）表单数据
- * @param fillSet 该子表的同步字段名单（子表列字段名集合）
  */
 function resolveSubTableRowValue(
   col: any,
@@ -2871,7 +3553,7 @@ function resolveSubTableRowValue(
 
 /** 当前子表的同步字段名单（子表列字段名集合；未配置则为空 = 不自动填充） */
 function getAutoFillSet(item: any): Set<string> {
-  return new Set(getAutoFillFields(item).map((m) => m.target));
+  return new Set(getAutoFillFields(item).map((m: any) => m.target));
 }
 
 /** 主表清空时写进子表的归一空值：多选→[]、数字→null、其余→''（避免日期显示 1970） */
@@ -2882,8 +3564,8 @@ function getAutoFillEmptyValue(col: any): any {
 }
 
 /**
- * 覆盖型同步：主表「同步名单」字段 → 子表对应列的**全部行**，无条件写入（含写空值）。
- * 只读 / 查看态不写；名单为空 = 行为与开关关闭时完全一致。
+ * 覆盖型同步：主表「同步名单」字段 → 子表对应列的全部行，无条件写入（含写空值）。
+ * 只读 / 查看态不写；名单为空 = 行为与开关关闭时完全一致。（本地补丁 §023）
  */
 function syncAutoFillCells(item: any): void {
   if (item?.type !== 'sub-table') return;
@@ -2893,7 +3575,7 @@ function syncAutoFillCells(item: any): void {
   const fieldMap = getAutoFillFields(item);
   if (!fieldMap.length) return;
   const rootData = props.rootModel || props.modelValue;
-  fieldMap.forEach(({ target, source }) => {
+  fieldMap.forEach(({ target, source }: any) => {
     const raw = rootData?.[source];
     const isEmpty = raw === undefined || raw === null || raw === '';
     const col = item.children?.find((c: any) => c?.field === target);
@@ -2908,10 +3590,8 @@ function syncAutoFillCells(item: any): void {
 
 /**
  * 回显判别器（必须先于下面的主表 watch 创建，Vue 按创建顺序执行回调）。
- * 编辑页加载详情时，form-page.vue 的 applyFormDetail 在**同一个同步块**里先整批赋值
- * 主表、再整体替换子表数组；子表数组引用变了 = 这次主表变化是「数据灌入」引起的，
- * 不是用户改动 → 只标记不覆盖，否则一打开记录就会被主表值冲掉（V4）。
- * 下一 tick 自动失效，保证回显时主表无变化的记录，用户第一次改动仍会正常同步。
+ * 编辑页加载详情时先整批赋主表、再整体替换子表数组 → 子表数组引用变化
+ * 代表「数据灌入」而不是用户改动 → 只标记不覆盖。
  */
 let rowsPrimed = false;
 let lastRowsRef: any;
@@ -2942,7 +3622,7 @@ watch(
   () => {
     const src = props.rootModel || props.modelValue;
     const snap: Record<string, any> = {};
-    getAutoFillFields(props.item).forEach(({ source }) => {
+    getAutoFillFields(props.item).forEach(({ source }: any) => {
       snap[source] = src?.[source];
     });
     return snap;
@@ -2958,7 +3638,7 @@ watch(
 );
 
 function tryApplyIndexDefaultValue() {
-  if (props.isEdit) return;
+  if (isDesignPreviewMode.value || props.isEdit) return;
 
   const field = props.item.field;
   if (!field) return;
@@ -2999,22 +3679,34 @@ const addRow = (item: any) => {
   if (!props.modelValue[item.field]) {
     props.modelValue[item.field] = [];
   }
-  const rootData = props.rootModel || props.modelValue;
-  const fillSet = getAutoFillSet(item);
   const newRow: any = {
     _id: `${Date.now()}_${Math.random()}`,
     _isEditing: true,
   };
+  const rootData = props.rootModel || props.modelValue;
+  const fillSet = getAutoFillSet(item);
   if (item.children) {
     item.children.forEach((col: any) => {
       newRow[col.field] = resolveSubTableRowValue(col, rootData, fillSet);
     });
+  }
+  // 嵌套孙表或 auto_uuid：新增行立即写入稳定主键
+  const itemNestedCount = normalizeNestedChildTables(
+    item?.props?.nestedChildTables,
+  ).length;
+  if (
+    item.type === 'sub-table' &&
+    (itemNestedCount > 0 || getCurrentSubTablePkStrategy() === 'auto_uuid')
+  ) {
+    ensureSubTableRowAutoUuid(newRow, getCurrentSubTablePkField());
   }
   props.modelValue[item.field].push(newRow);
 };
 
 const removeRow = (field: string, index: number) => {
   if (props.modelValue[field]) {
+    const row = props.modelValue[field][index];
+    cascadeRemoveNestedChildrenForRow(row);
     props.modelValue[field].splice(index, 1);
   }
 };
@@ -3024,6 +3716,20 @@ const copyRow = (item: any, index: number) => {
   if (list && list[index]) {
     const clone = JSON.parse(JSON.stringify(list[index]));
     clone._id = `${Date.now()}_${Math.random()}`; // 确保唯一键
+    // 复制行需新主键，避免孙表外键冲突（不复制孙表行）
+    const pkField = getCurrentSubTablePkField();
+    if (pkField && clone[pkField] !== undefined) {
+      delete clone[pkField];
+    }
+    const itemNestedCount = normalizeNestedChildTables(
+      item?.props?.nestedChildTables,
+    ).length;
+    if (
+      itemNestedCount > 0 ||
+      getCurrentSubTablePkStrategy() === 'auto_uuid'
+    ) {
+      ensureSubTableRowAutoUuid(clone, pkField);
+    }
     list.splice(index + 1, 0, clone);
   }
 };
@@ -3044,6 +3750,25 @@ const moveRow = (field: string, index: number, step: number) => {
 const activeCollapse = ref<any>([]);
 const activeTab = ref<string>('');
 const activeStep = ref<number>(0);
+const zqCollapseExpanded = ref(
+  props.item.type === 'zq-collapse'
+    ? isZqCollapseDefaultExpanded(props.item.props)
+    : true,
+);
+
+watch(
+  () => [props.item.id, props.item.type, props.item.props?.defaultExpanded] as const,
+  () => {
+    if (props.item.type === 'zq-collapse') {
+      zqCollapseExpanded.value = isZqCollapseDefaultExpanded(props.item.props);
+    }
+  },
+);
+
+const zqTabItems = computed(() => {
+  if (props.item.type !== 'zq-tabs') return [];
+  return buildZqTabItems(props.item.items || []);
+});
 
 const stepsItemCount = computed(() =>
   props.item.type === 'steps' ? props.item.items?.length || 0 : 0,
@@ -3104,27 +3829,43 @@ watchEffect(() => {
       ? props.item.items[0].name
       : props.item.items.map((i: any) => i.name);
   } else if (props.item.type === 'tabs' && props.item.items?.length) {
-    activeTab.value = props.item.items[0].name;
+    const tabItems = props.item.items;
+    if (
+      !activeTab.value ||
+      !tabItems.some((i: any) => i.name === activeTab.value)
+    ) {
+      activeTab.value = tabItems[0].name;
+    }
+  } else if (props.item.type === 'zq-tabs' && props.item.items?.length) {
+    const tabItems = props.item.items;
+    const currentValid = tabItems.some((i: any) =>
+      isZqTabActive(activeTab.value, i.name),
+    );
+    if (!activeTab.value || !currentValid) {
+      activeTab.value = normalizeZqTabKey(tabItems[0].name);
+    }
   }
 });
 
-// 修正旧格式的条件表达式：将 model.field-name 转为 model['field-name']
-function fixConditionExpr(expr: string): string {
-  if (!expr) return expr;
-  return expr.replace(/model\.([a-zA-Z_]\w*(?:-[a-zA-Z0-9_]+)+)/g, "model['$1']");
-}
-
 const visible = computed(() => {
+  // 仅作嵌套列定义的子表：不渲染任何运行时节点（避免落入普通字段分支）
+  if (props.item?.type === 'sub-table' && props.item.props?.nestHostOnly) {
+    return false;
+  }
   // JS 脚本控制隐藏优先
   if (scriptHidden.value) return false;
   // 直接隐藏开关优先
   if (props.item.isHidden) return false;
+  const evalModel = createConditionEvalModel(
+    props.rootModel || props.modelValue,
+    props.modelValue,
+  );
   // 隐藏条件：如果 hideCondition 为真，则隐藏
   if (props.item.hideCondition) {
     try {
-      const hideExpr = fixConditionExpr(props.item.hideCondition);
-      const hideFunc = new Function('model', `return ${hideExpr}`);
-      if (hideFunc(props.modelValue)) return false;
+      if (evaluateFormCondition(props.item.hideCondition, evalModel)) {
+        return false;
+      }
     } catch (error) {
       console.warn(`Hide condition error for field ${props.item.field}:`, error);
     }
@@ -3132,9 +3873,7 @@ const visible = computed(() => {
   // 显示条件
   if (!props.item.showCondition) return true;
   try {
-    const showExpr = fixConditionExpr(props.item.showCondition);
-    const func = new Function('model', `return ${showExpr}`);
-    return func(props.modelValue);
+    return evaluateFormCondition(props.item.showCondition, evalModel);
   } catch (error) {
     console.warn(`Show condition error for field ${props.item.field}:`, error);
     return true;
@@ -3166,6 +3905,7 @@ const COMPONENT_MAP: Record<string, any> = {
   'image-selector': ImageSelector,
   'file-selector': FileSelector,
   'rich-text': RichTextEditor,
+  'zq-mark': ZqMarkEditorForm,
   'current-user': CurrentUser,
   'current-datetime': CurrentDatetime,
   'code-generator': CodeGenerator,
@@ -3175,16 +3915,42 @@ const COMPONENT_MAP: Record<string, any> = {
   'region-selector': RegionSelector,
   'ai-image-ocr': AiImageOcr,
   'table-selector': TableSelector,
+  transfer: Transfer,
   'form-selector': FormSelector,
-  'weld-joint-picker': WeldJointPicker,
   'signature-pad': SignaturePad,
   'qrcode-generator': QRCodeGenerator,
   'barcode-generator': BarcodeGenerator,
   'scan-input': ScanInput,
+  'code-editor': CodeEditor,
+  'json-visual-editor': JsonVisualEditor,
 };
 
 function getComponentMap(type: string) {
   return COMPONENT_MAP[type] || ElInput;
+}
+
+/**
+ * 固有尺寸组件：不要写 CSS width。
+ * 例如 switch 的 props.width 是 ElSwitch 轨道宽度，不是样式宽度；
+ * 若再套 width:100% 会被拉成整行。
+ */
+const INTRINSIC_WIDTH_COMPONENT_TYPES = new Set([
+  'switch',
+  'rate',
+  'color',
+]);
+
+function getComponentWidthStyle(item: {
+  type?: string;
+  props?: { width?: number | string };
+}) {
+  if (item.type === 'code-editor' || item.type === 'json-visual-editor' || item.type === 'zq-mark') {
+    return { width: '100%' };
+  }
+  if (INTRINSIC_WIDTH_COMPONENT_TYPES.has(String(item.type || ''))) {
+    return undefined;
+  }
+  return { width: item.props?.width || '100%' };
 }
 
 // 日期关联：根据配置动态生成 disabledDate 函数
@@ -3227,18 +3993,108 @@ const dateDisabledDate = computed(() => {
 function getRules(item: any) {
   const itemRules: any[] = [];
 
+  const schemaRules = normalizeSchemaRules(item.rules, item);
+  const effectivelyRequired = getEffectiveRequired(item);
+  const hasRequiredInSchemaRules = schemaRules.some((rule) => rule.required);
+
   // 必填校验
-  if (item.props.required) {
-    // 输入类组件使用 blur 触发，选择类组件同时使用 change 和 blur 触发
-    const inputTypes = ['input', 'input-number', 'textarea', 'money-input'];
+  if (effectivelyRequired && !hasRequiredInSchemaRules) {
+    const inputTypes = [
+      'input',
+      'input-number',
+      'textarea',
+      'money-input',
+      'code-editor',
+      'zq-mark',
+    ];
     const trigger = inputTypes.includes(item.type)
       ? 'blur'
       : ['change', 'blur'];
-    itemRules.push({
-      required: true,
-      message: `${item.label}${$t('form-design.attribute.requiredTip')}`,
-      trigger,
-    });
+    if (item.type === 'transfer') {
+      itemRules.push({
+        type: 'array',
+        required: true,
+        min: 1,
+        message: `${item.label}${$t('form-design.attribute.requiredTip')}`,
+        trigger: 'change',
+      });
+    } else if (item.type === 'json-visual-editor') {
+      itemRules.push({
+        validator: (_rule: any, value: any, callback: any) => {
+          const emptyObject =
+            item.props?.rootAsObject !== false &&
+            value &&
+            typeof value === 'object' &&
+            !Array.isArray(value) &&
+            Object.keys(value).length === 0;
+          const emptyArray = Array.isArray(value) && value.length === 0;
+          if (
+            value === undefined ||
+            value === null ||
+            value === '' ||
+            emptyObject ||
+            emptyArray
+          ) {
+            callback(
+              new Error(
+                `${item.label}${$t('form-design.attribute.requiredTip')}`,
+              ),
+            );
+            return;
+          }
+          callback();
+        },
+        trigger: 'change',
+      });
+    } else {
+      itemRules.push({
+        required: true,
+        message: `${item.label}${$t('form-design.attribute.requiredTip')}`,
+        trigger,
+      });
+    }
+  }
+
+  if (item.type === 'transfer') {
+    const minSelected = item.transferConfig?.minSelected;
+    const maxSelected = item.transferConfig?.maxSelected;
+    if (minSelected !== undefined && minSelected > 0) {
+      itemRules.push({
+        validator: (_rule: any, value: any, callback: any) => {
+          if (parseListLikeValue(value).length < minSelected) {
+            callback(
+              new Error(
+                $t('form-design.message.transferMinSelected', {
+                  min: minSelected,
+                  label: item.label,
+                }),
+              ),
+            );
+            return;
+          }
+          callback();
+        },
+        trigger: 'change',
+      });
+    }
+    if (maxSelected !== undefined && maxSelected > 0) {
+      itemRules.push({
+        validator: (_rule: any, value: any, callback: any) => {
+          if (parseListLikeValue(value).length > maxSelected) {
+            callback(
+              new Error(
+                $t('form-design.message.transferMaxSelected', {
+                  max: maxSelected,
+                }),
+              ),
+            );
+            return;
+          }
+          callback();
+        },
+        trigger: 'change',
+      });
+    }
   }
 
   // 正则校验
@@ -3392,13 +4248,34 @@ function getRules(item: any) {
     });
   }
 
+  if (schemaRules.length) {
+    itemRules.push(
+      ...(effectivelyRequired
+        ? schemaRules
+        : schemaRules.map((rule) =>
+            rule.required ? { ...rule, required: false } : rule,
+          )),
+    );
+  }
+
   return itemRules;
 }
 </script>
 
 <template>
   <!-- 栅格布局渲染 -->
-  <ElRow v-if="item.type === 'grid' && visible" :gutter="item.props.gutter">
+  <ElRow
+    v-if="item.type === 'grid' && visible"
+    :gutter="normalizeGridGutter(item.props?.gutter)"
+    :style="
+      normalizeGridRowGap(item.props?.gutter)
+        ? { rowGap: `${normalizeGridRowGap(item.props?.gutter)}px` }
+        : undefined
+    "
+    :justify="item.props?.justify"
+    :align="item.props?.align"
+    class="w-full"
+  >
     <ElCol v-for="(col, index) in item.columns" :key="index" :span="col.span">
       <PreviewItem
         v-for="child in col.children"
@@ -3408,6 +4285,7 @@ function getRules(item: any) {
         :is-edit="isEdit"
         :form-readonly="formReadonly"
         :field-permissions="fieldPermissions"
+        :preview-mode="previewMode"
         :form-code="formCode"
         :edit-id="editId"
       />
@@ -3475,11 +4353,35 @@ function getRules(item: any) {
           :is-edit="isEdit"
           :form-readonly="formReadonly"
           :field-permissions="fieldPermissions"
-          :form-code="formCode"
+          :preview-mode="previewMode"
+        :form-code="formCode"
           :edit-id="editId"
         />
       </ElCollapseItem>
     </ElCollapse>
+  </div>
+
+  <!-- ZQ 折叠面板 -->
+  <div v-else-if="item.type === 'zq-collapse' && visible" class="mb-4">
+    <ZqCollapsePanel
+      v-model="zqCollapseExpanded"
+      :title="item.props?.title || $t('form-design.material.components.zqCollapse')"
+      :variant="item.props?.variant || 'border'"
+      :arrow-position="item.props?.arrowPosition || 'left'"
+    >
+      <PreviewItem
+        v-for="child in item.children || []"
+        :key="child.id"
+        :item="child"
+        :model-value="modelValue"
+        :is-edit="isEdit"
+        :form-readonly="formReadonly"
+        :field-permissions="fieldPermissions"
+        :preview-mode="previewMode"
+        :form-code="formCode"
+        :edit-id="editId"
+      />
+    </ZqCollapsePanel>
   </div>
 
   <!-- 标签页 -->
@@ -3499,11 +4401,49 @@ function getRules(item: any) {
           :is-edit="isEdit"
           :form-readonly="formReadonly"
           :field-permissions="fieldPermissions"
-          :form-code="formCode"
+          :preview-mode="previewMode"
+        :form-code="formCode"
           :edit-id="editId"
         />
       </ElTabPane>
     </ElTabs>
+  </div>
+
+  <!-- ZQ 标签页 -->
+  <div
+    v-else-if="item.type === 'zq-tabs' && visible"
+    class="mb-4"
+    :class="item.props?.vertical ? 'flex items-start gap-4' : ''"
+  >
+    <ZqTabs
+      v-model="activeTab"
+      :items="zqTabItems"
+      :vertical="item.props?.vertical"
+      :width="item.props?.width"
+      :item-width="item.props?.itemWidth"
+      class="flex-shrink-0"
+      :class="item.props?.vertical ? '' : 'mb-3'"
+    />
+    <div class="min-w-0 flex-1">
+      <div
+        v-for="(subItem, index) in item.items"
+        v-show="isZqTabActive(activeTab, subItem.name)"
+        :key="index"
+      >
+        <PreviewItem
+          v-for="child in subItem.children"
+          :key="child.id"
+          :item="child"
+          :model-value="modelValue"
+          :is-edit="isEdit"
+          :form-readonly="formReadonly"
+          :field-permissions="fieldPermissions"
+          :preview-mode="previewMode"
+          :form-code="formCode"
+          :edit-id="editId"
+        />
+      </div>
+    </div>
   </div>
 
   <!-- 步骤组件 -->
@@ -3564,7 +4504,8 @@ function getRules(item: any) {
           :is-edit="isEdit"
           :form-readonly="formReadonly"
           :field-permissions="fieldPermissions"
-          :form-code="formCode"
+          :preview-mode="previewMode"
+        :form-code="formCode"
           :edit-id="editId"
         />
       </div>
@@ -3584,6 +4525,21 @@ function getRules(item: any) {
     <ElAlert v-bind="item.props" />
   </div>
 
+  <!-- 自定义区块 -->
+  <div v-else-if="item.type === 'custom-block' && visible" class="mb-4">
+    <CustomBlockHost
+      :item="item"
+      :model-value="modelValue"
+      :root-model="rootModel"
+      :form-code="formCode"
+      :edit-id="editId"
+      :form-readonly="formReadonly"
+      :preview-mode="previewMode"
+      :field-permissions="fieldPermissions"
+      :is-edit="isEdit"
+    />
+  </div>
+
   <!-- 下拉按钮 -->
   <div
     v-else-if="item.type === 'button-dropdown' && visible"
@@ -3593,14 +4549,18 @@ function getRules(item: any) {
     <ElDropdown
       :trigger="item.props.trigger || 'click'"
       :placement="item.props.placement || 'bottom-start'"
-      :disabled="item.props.disabled"
+      :disabled="
+        item.props.disabled || isDropdownDisabledInReadonly(item.items)
+      "
       class="form-button-dropdown__dropdown"
     >
       <ElButton
         :type="item.props.buttonType || 'primary'"
         :size="item.props.size || 'default'"
         :plain="item.props.plain"
-        :disabled="item.props.disabled"
+        :disabled="
+          item.props.disabled || isDropdownDisabledInReadonly(item.items)
+        "
         class="form-button-dropdown__trigger"
       >
         {{ item.props.triggerText || item.label }}
@@ -3613,6 +4573,7 @@ function getRules(item: any) {
             :divided="menuItem.divided"
             :disabled="
               menuItem.disabled ||
+              isButtonDisabledInReadonly(menuItem.actionType) ||
               (menuItem.actionType === 'workflow' &&
                 isDropdownMenuItemLoading(menuItem.id))
             "
@@ -3637,7 +4598,11 @@ function getRules(item: any) {
       :plain="item.props.plain"
       :round="item.props.round"
       :circle="item.props.circle"
-      :disabled="item.props.disabled || scriptDisabled"
+      :disabled="
+        item.props.disabled ||
+        scriptDisabled ||
+        isButtonDisabledInReadonly(item.props.actionType)
+      "
       :loading="
         item.props.actionType === 'workflow' ? buttonWorkflowLoading : false
       "
@@ -3711,23 +4676,24 @@ function getRules(item: any) {
           v-for="col in visibleSubTableColumns"
           :key="col.field"
           :prop="col.field"
-          :label="item.hideLabel ? '' : col.label"
+          :label="col.label"
           :width="col.props.columnWidth"
           :min-width="150"
           :align="col.props.columnAlign || 'left'"
           :fixed="col.props.columnFixed"
         >
           <template #default="scope">
-            <!-- 编辑模式：显示组件 -->
+            <!-- 编辑模式：显示组件（须可写，避免仅 _isEditing 绕过字段只读） -->
             <PreviewItem
-              v-if="scope.row._isEditing"
+              v-if="scope.row._isEditing && isSubTableMutable"
               :item="col"
               :model-value="scope.row"
               :is-table="true"
               :is-edit="isEdit"
               :form-readonly="formReadonly"
               :field-permissions="fieldPermissions"
-              :form-code="formCode"
+              :preview-mode="previewMode"
+        :form-code="formCode"
               :edit-id="editId"
               :prop-prefix="`${item.field}.${getRealIndex(scope.$index)}.`"
               :root-model="rootModel || modelValue"
@@ -3810,7 +4776,7 @@ function getRules(item: any) {
         </ElTableColumn>
 
         <ElTableColumn
-          v-if="isSubTableMutable"
+          v-if="isSubTableMutable || nestedChildTables.length > 0"
           :label="$t('common.action')"
           :width="getOperationColumnWidth(item)"
           fixed="right"
@@ -3819,7 +4785,7 @@ function getRules(item: any) {
           <template #default="scope">
             <div class="flex items-center justify-center gap-1">
               <!-- 编辑模式下显示保存和取消 -->
-              <template v-if="scope.row._isEditing">
+              <template v-if="isSubTableMutable && scope.row._isEditing">
                 <ElButton
                   type="success"
                   link
@@ -3845,7 +4811,7 @@ function getRules(item: any) {
               </template>
 
               <!-- 查看模式下显示编辑和其他操作 -->
-              <template v-else>
+              <template v-else-if="isSubTableMutable">
                 <ElButton
                   type="primary"
                   link
@@ -3894,13 +4860,27 @@ function getRules(item: any) {
                   v-if="item.props.deletable !== false"
                   :disabled="
                     (modelValue[item.field] || []).length <=
-                    getSubTableMinRows(item.props)
+                    getEffectiveSubTableMinRows(item)
                   "
                   @click="removeRow(item.field, getRealIndex(scope.$index))"
                 >
                   {{ $t('common.delete') }}
                 </ElButton>
               </template>
+
+              <ElButton
+                v-for="nested in nestedChildTables"
+                :key="nested.id"
+                type="primary"
+                link
+                size="small"
+                @click="openNestedChildDialog(nested, scope.row)"
+              >
+                {{
+                  nested.buttonText ||
+                  $t('form-design.attribute.subTable.nestedDialogTitle')
+                }}
+              </ElButton>
             </div>
           </template>
         </ElTableColumn>
@@ -3954,12 +4934,12 @@ function getRules(item: any) {
                 >
               </div>
               <div
-                v-if="isSubTableMutable"
+                v-if="isSubTableMutable || nestedChildTables.length > 0"
                 class="flex gap-2"
                 @click.stop
               >
                   <!-- 编辑模式下显示保存和取消 -->
-                  <template v-if="row._isEditing">
+                  <template v-if="isSubTableMutable && row._isEditing">
                     <ElButton
                       type="success"
                       link
@@ -3981,7 +4961,7 @@ function getRules(item: any) {
                   </template>
 
                   <!-- 查看模式下显示编辑和其他操作 -->
-                  <template v-else>
+                  <template v-else-if="isSubTableMutable">
                     <ElButton
                       type="primary"
                       link
@@ -4007,13 +4987,27 @@ function getRules(item: any) {
                       v-if="item.props.deletable !== false"
                       :disabled="
                         (modelValue[item.field] || []).length <=
-                        getSubTableMinRows(item.props)
+                        getEffectiveSubTableMinRows(item)
                       "
                       @click="removeRow(item.field, getRealIndex(index))"
                     >
                       {{ $t('common.delete') }}
                     </ElButton>
                   </template>
+
+                  <ElButton
+                    v-for="nested in nestedChildTables"
+                    :key="nested.id"
+                    type="primary"
+                    link
+                    size="small"
+                    @click="openNestedChildDialog(nested, row)"
+                  >
+                    {{
+                      nested.buttonText ||
+                      $t('form-design.attribute.subTable.nestedDialogTitle')
+                    }}
+                  </ElButton>
               </div>
             </div>
 
@@ -4030,20 +5024,21 @@ function getRules(item: any) {
                 <div class="flex flex-col">
                   <!-- 查看模式由外层展示标题；编辑模式由 PreviewItem 自带 label -->
                   <span
-                    v-if="!item.hideLabel && !row._isEditing"
+                    v-if="!(row._isEditing && isSubTableMutable)"
                     class="mb-1 text-sm text-gray-500"
                     >{{ col.label }}</span
                   >
                   <!-- 编辑模式 -->
                   <PreviewItem
-                    v-if="row._isEditing"
+                    v-if="row._isEditing && isSubTableMutable"
                     :item="col"
                     :model-value="row"
                     :is-table="true"
                     :is-edit="isEdit"
                     :form-readonly="formReadonly"
                     :field-permissions="fieldPermissions"
-                    :form-code="formCode"
+                    :preview-mode="previewMode"
+        :form-code="formCode"
                     :edit-id="editId"
                     :prop-prefix="`${item.field}.${getRealIndex(index)}.`"
                     :root-model="rootModel || modelValue"
@@ -4174,9 +5169,10 @@ function getRules(item: any) {
                       :model-value="row"
                       :is-table="true"
                       :is-edit="isEdit"
-                      :form-readonly="formReadonly"
+                      :form-readonly="formReadonly || !isSubTableMutable"
                       :field-permissions="fieldPermissions"
-                      :form-code="formCode"
+                      :preview-mode="previewMode"
+        :form-code="formCode"
                       :edit-id="editId"
                       :prop-prefix="`${item.field}.${getRealIndex(index)}.`"
                       :root-model="rootModel || modelValue"
@@ -4193,16 +5189,30 @@ function getRules(item: any) {
               </div>
 
               <div
-                class="ml-2 flex flex-shrink-0 gap-2"
+                class="ml-2 flex flex-shrink-0 flex-wrap items-center gap-2"
                 v-if="
-                  isSubTableMutable &&
-                  (item.props.deletable !== false || item.props.copyable)
+                  (isSubTableMutable &&
+                    (item.props.deletable !== false || item.props.copyable)) ||
+                  nestedChildTables.length > 0
                 "
               >
                 <ElButton
+                  v-for="nested in nestedChildTables"
+                  :key="nested.id"
+                  type="primary"
+                  link
+                  size="small"
+                  @click="openNestedChildDialog(nested, row)"
+                >
+                  {{
+                    nested.buttonText ||
+                    $t('form-design.attribute.subTable.nestedDialogTitle')
+                  }}
+                </ElButton>
+                <ElButton
                   circle
                   size="small"
-                  v-if="item.props.copyable"
+                  v-if="isSubTableMutable && item.props.copyable"
                   @click="copyRow(item, getRealIndex(index))"
                   :title="$t('common.copy')"
                 >
@@ -4212,10 +5222,10 @@ function getRules(item: any) {
                   type="danger"
                   circle
                   size="small"
-                  v-if="item.props.deletable !== false"
+                  v-if="isSubTableMutable && item.props.deletable !== false"
                   :disabled="
                     (modelValue[item.field] || []).length <=
-                    getSubTableMinRows(item.props)
+                    getEffectiveSubTableMinRows(item)
                   "
                   @click="removeRow(item.field, getRealIndex(index))"
                   :title="$t('common.delete')"
@@ -4232,13 +5242,13 @@ function getRules(item: any) {
     <div
       class="mt-2 flex items-center justify-between"
       v-if="
-        isSubTableMutable &&
-        (item.props.addable !== false || hasPagination)
+        (isSubTableMutable && item.props.addable !== false) || hasPagination
       "
     >
       <div class="flex gap-2">
         <ElButton
           v-if="
+            isSubTableMutable &&
             item.props.addable !== false &&
             !isSubTableAutoRows &&
             (!item.props.maxRows ||
@@ -4255,7 +5265,10 @@ function getRules(item: any) {
           }}
         </ElButton>
         <ElButton
-          v-if="(modelValue[item.field] || []).some((r: any) => r._isEditing)"
+          v-if="
+            isSubTableMutable &&
+            (modelValue[item.field] || []).some((r: any) => r._isEditing)
+          "
           type="success"
           plain
           size="small"
@@ -4266,7 +5279,7 @@ function getRules(item: any) {
         </ElButton>
       </div>
 
-      <!-- 分页组件 -->
+      <!-- 分页组件：只读/字段只读时仍需可翻页以打开嵌套孙表 -->
       <ElPagination
         v-if="hasPagination"
         v-model:current-page="currentPage"
@@ -4279,6 +5292,20 @@ function getRules(item: any) {
         @current-change="handleCurrentChange"
       />
     </div>
+
+    <NestedSubTableDialog
+      v-model="nestedDialogVisible"
+      :nested-config="nestedDialogConfig"
+      :child-schema="nestedDialogChildSchema"
+      :root-model="rootFormModel"
+      :parent-row-key="nestedDialogParentKey"
+      :form-code="formCode"
+      :edit-id="editId"
+      :form-readonly="nestedDialogReadonly"
+      :field-permissions="fieldPermissions"
+      :preview-mode="previewMode"
+      :is-edit="isEdit"
+    />
   </div>
   </ElFormItem>
 
@@ -4314,7 +5341,8 @@ function getRules(item: any) {
     :label-width="shouldHideLabel ? '0px' : undefined"
     :label-position="item.labelPosition || undefined"
     :prop="fieldProp"
-    :rules="getRules(item)"
+    :required="getEffectiveRequired(effectiveItem)"
+    :rules="fieldRules"
     :class="{ '!mb-0': isTable }"
   >
     <template
@@ -4347,17 +5375,40 @@ function getRules(item: any) {
     >
       {{ autoRowsDriverDisplayLabel || '-' }}
     </span>
-    <component
+    <div
       v-else
+      class="min-w-0"
+      :class="{
+        'w-full': !INTRINSIC_WIDTH_COMPONENT_TYPES.has(String(item.type || '')),
+        'field-readonly-guard': useReadonlyPointerGuard,
+      }"
+    >
+    <component
       :is="getComponentMap(item.type)"
       :model-value="
-        (item.type === 'qrcode-generator' || item.type === 'barcode-generator') &&
-        item.props?.dataSource === 'static'
-          ? modelValue[item.field] || item.defaultValue
-          : modelValue[item.field]
+        item.type === 'transfer'
+          ? parseListLikeValue(modelValue[item.field])
+          : item.type === 'select' && item.props?.multiple
+            ? normalizeSelectModelValue(modelValue[item.field], true)
+            : item.type === 'code-editor' || item.type === 'zq-mark'
+              ? modelValue[item.field] ?? ''
+              : item.type === 'json-visual-editor'
+                ? modelValue[item.field] ?? (item.props?.rootAsObject === false ? null : {})
+                : (item.type === 'qrcode-generator' || item.type === 'barcode-generator') &&
+                    item.props?.dataSource === 'static'
+                  ? modelValue[item.field] || item.defaultValue
+                  : modelValue[item.field]
       "
       @update:model-value="
         (val: any) => {
+          if (isFieldReadonly) return;
+          // 工作流等场景写入的 props.readonly：对无原生 readonly 的组件拦截写入
+          if (
+            effectiveProps.value?.readonly &&
+            !NATIVE_READONLY_TYPES.has(item.type)
+          ) {
+            return;
+          }
           // expandMultipleToRows 模式：拦截数组赋值，由 select-item 事件展开为多行
           if (
             item.type === 'form-selector' &&
@@ -4366,21 +5417,25 @@ function getRules(item: any) {
           ) {
             return;
           }
+          if (item.type === 'transfer') {
+            handleTransferChange(item.field, val);
+            return;
+          }
           let finalVal = val;
-          if (item.type === 'input' && typeof val === 'string') {
-            if (item.props?.autoUppercase) {
-              finalVal = val.toUpperCase();
-            } else if (item.props?.autoLowercase) {
-              finalVal = val.toLowerCase();
-            }
+          if (item.type === 'input') {
+            finalVal = transformInputValue(val, item.props, 'update');
+          }
+          if (item.type === 'select' && item.props?.multiple) {
+            finalVal = normalizeSelectModelValue(val, true);
           }
           modelValue[item.field] = finalVal;
           if (item.type === 'select') {
-            handleSelectChange(item.field, val);
+            handleSelectChange(item.field, finalVal);
           }
         }
       "
-      v-bind="item.props"
+      @blur="item.type === 'input' ? handleInputBlur(item) : undefined"
+      v-bind="getComponentBindProps(item.type, effectiveProps)"
       :options="
         ['cascader'].includes(item.type)
           ? effectiveOptions
@@ -4389,22 +5444,25 @@ function getRules(item: any) {
             : undefined
       "
       :props="item.type === 'cascader' && cascaderElProps ? cascaderElProps : undefined"
-      :data="item.type === 'tree-select' ? effectiveOptions : undefined"
+      :data="
+        item.type === 'transfer'
+          ? transferData
+          : item.type === 'tree-select'
+            ? effectiveOptions
+            : undefined
+      "
       :lazy="item.type === 'tree-select' && isTreeSelectLazy ? true : undefined"
       :load="item.type === 'tree-select' && isTreeSelectLazy ? treeSelectLoadFn : undefined"
       :node-key="item.type === 'tree-select' ? 'value' : undefined"
       :loading="isLoadingOptions || isPreloadingLabels"
-      :filterable="item.type === 'select' ? ((hasSearchParam || hasFormDataSearch) ? true : item.props?.filterable) : item.props?.filterable"
+      :filterable="item.type === 'select' ? ((hasSearchParam || hasFormDataSearch) ? true : effectiveProps?.filterable) : effectiveProps?.filterable"
       :remote="item.type === 'select' && (hasSearchParam || hasFormDataSearch) ? true : undefined"
       :remote-method="item.type === 'select' ? (hasSearchParam ? handleRemoteSearch : (hasFormDataSearch ? handleFormDataRemoteSearch : undefined)) : undefined"
       :is-edit="item.type === 'code-generator' ? isEdit : undefined"
-      :disabled="item.props?.disabled || isFieldReadonly || scriptDisabled || isAutoRowsDriverColumn"
-      :readonly="
-        item.type === 'date' || item.type === 'time'
-          ? item.props?.readonly || isFieldReadonly
-          : item.props?.readonly
-      "
-      :style="{ width: item.props?.width || '100%' }"
+      :preview-mode="item.type === 'code-generator' ? isCodeGeneratorPreviewMode : undefined"
+      :disabled="fieldControlDisabled"
+      :readonly="fieldControlReadonly"
+      :style="getComponentWidthStyle(item)"
       :ai-ocr-config="
         item.type === 'ai-image-ocr' ? item.aiOcrConfig : undefined
       "
@@ -4417,8 +5475,34 @@ function getRules(item: any) {
           'barcode-generator',
           'dept-selector',
           'user-selector',
+          'code-generator',
         ].includes(item.type)
           ? modelValue
+          : undefined
+      "
+      :form-code="
+        [
+          'file-selector',
+          'image-selector',
+          'signature-pad',
+          'ai-image-ocr',
+          'code-generator',
+        ].includes(item.type)
+          ? formCode
+          : item.type === 'table-selector'
+            ? item.dataSource?.formCode
+            : item.type === 'form-selector'
+              ? item.formSelectorConfig?.formCode
+              : undefined
+      "
+      :record-pk="
+        [
+          'file-selector',
+          'image-selector',
+          'signature-pad',
+          'ai-image-ocr',
+        ].includes(item.type)
+          ? editId
           : undefined
       "
       :vcard-info="
@@ -4437,6 +5521,9 @@ function getRules(item: any) {
       :auto-current-user="
         item.type === 'user-selector' ? item.props?.autoCurrentUser : undefined
       "
+      :allowed-user-ids="
+        item.type === 'user-selector' ? userSelectorAllowedUserIds : undefined
+      "
       :auto-current-dept="
         item.type === 'dept-selector' ? item.props?.autoCurrentDept : undefined
       "
@@ -4452,23 +5539,61 @@ function getRules(item: any) {
           ? item.dataSource?.dataSourceCode
           : undefined
       "
-      :form-code="
-        item.type === 'table-selector'
-          ? item.dataSource?.formCode
-          : item.type === 'form-selector'
-            ? item.formSelectorConfig?.formCode
-            : undefined
+      :api-url="
+        item.type === 'table-selector' ? item.dataSource?.apiUrl : undefined
       "
+      :api-method="
+        item.type === 'table-selector' ? item.dataSource?.apiMethod : undefined
+      "
+      :api-params="
+        item.type === 'table-selector' ? item.dataSource?.apiParams : undefined
+      "
+      :data-source-execute-params="
+        item.type === 'table-selector'
+          ? tableSelectorDataSourceExecuteParams
+          : undefined
+      "
+      :data-source-param-configs="
+        item.type === 'table-selector'
+          ? item.dataSource?.dataSourceParams
+          : undefined
+      "
+      :form-model="tableSelectorFormModel"
+      :data-source-blocked="
+        item.type === 'table-selector' ? tableSelectorDataSourceBlocked : undefined
+      "
+      :view-id="
+        item.type === 'form-selector'
+          ? item.formSelectorConfig?.viewId
+          : undefined
+      "
+      :field-code="item.type === 'code-generator' ? item.field : undefined"
       :label-field="
         item.type === 'table-selector'
-          ? item.dataSource?.formLabelField
+          ? getFormDataLabelFields(item.dataSource)[0] ||
+            resolveTableSelectorLabelField(item.dataSource)
           : item.type === 'form-selector'
-            ? item.formSelectorConfig?.labelField
+            ? getSelectorLabelFields(item.formSelectorConfig)[0] ||
+              item.formSelectorConfig?.labelField
+            : undefined
+      "
+      :label-fields="
+        item.type === 'table-selector'
+          ? getFormDataLabelFields(item.dataSource)
+          : item.type === 'form-selector'
+            ? getSelectorLabelFields(item.formSelectorConfig)
+            : undefined
+      "
+      :label-separator="
+        item.type === 'table-selector'
+          ? getFormDataLabelSeparator(item.dataSource)
+          : item.type === 'form-selector'
+            ? getSelectorLabelSeparator(item.formSelectorConfig)
             : undefined
       "
       :value-field="
         item.type === 'table-selector'
-          ? item.dataSource?.formValueField
+          ? resolveTableSelectorValueField(item.dataSource)
           : item.type === 'form-selector'
             ? item.formSelectorConfig?.valueField
             : undefined
@@ -4507,22 +5632,45 @@ function getRules(item: any) {
           : undefined
       "
       :expand-multiple-to-rows="
-        ['form-selector', 'weld-joint-picker'].includes(item.type) &&
-        !!item.props?.expandMultipleToRows
+        item.type === 'form-selector' && !!item.props?.expandMultipleToRows
       "
       :external-selected-values="
-        ['form-selector', 'weld-joint-picker'].includes(item.type) &&
-        item.props?.expandMultipleToRows &&
-        subTableRows
+        item.type === 'form-selector' && item.props?.expandMultipleToRows && subTableRows
           ? getExternalSelectedValues(item.field)
           : undefined
       "
-      :root-model="
-        item.type === 'weld-joint-picker' ? rootModel || modelValue : undefined
-      "
-      :weld-row="item.type === 'weld-joint-picker' ? modelValue : undefined"
       :initial-filters="
         item.type === 'form-selector' ? formSelectorInitialFilters : undefined
+      "
+      :source-filter-params="
+        item.type === 'form-selector' ? formSelectorSourceFilterParams : undefined
+      "
+      :source-filters-blocked="
+        item.type === 'form-selector' ? formSelectorFiltersBlocked : undefined
+      "
+      :display-mode="
+        item.type === 'form-selector' ? item.props?.displayMode : undefined
+      "
+      :grid-columns="
+        item.type === 'form-selector' ? item.props?.gridColumns : undefined
+      "
+      :appearance-scheme="
+        item.type === 'form-selector' ? item.props?.appearanceScheme : undefined
+      "
+      :card-title-field="
+        item.type === 'form-selector' ? item.props?.cardTitleField : undefined
+      "
+      :card-fields="
+        item.type === 'form-selector' ? item.props?.cardFields : undefined
+      "
+      :selectable-field="
+        item.type === 'form-selector' ? item.props?.selectableField : undefined
+      "
+      :selectable-values="
+        item.type === 'form-selector' ? item.props?.selectableValues : undefined
+      "
+      :empty-selectable="
+        item.type === 'form-selector' ? item.props?.emptySelectable : undefined
       "
       :filters-ready="
         item.type === 'form-selector'
@@ -4534,12 +5682,20 @@ function getRules(item: any) {
           ? formSelectorFiltersState.hint
           : undefined
       "
-      class="w-full"
-      @fill-fields="
-        item.type === 'ai-image-ocr' ? handleAiOcrFillFields($event) : undefined
+      :filter-params="
+        item.type === 'table-selector'
+          ? tableSelectorFilterState.params
+          : undefined
       "
+      :filters-blocked="
+        item.type === 'table-selector' &&
+        tableSelectorFilterState.hasFilters &&
+        !tableSelectorFilterState.ready
+      "
+      class="w-full"
+      @fill-fields="onComponentFillFields"
       @select-item="
-        ['dept-selector', 'form-selector', 'post-selector', 'role-selector', 'table-selector', 'user-selector', 'weld-joint-picker'].includes(item.type)
+        ['dept-selector', 'form-selector', 'post-selector', 'role-selector', 'table-selector', 'user-selector'].includes(item.type)
           ? handleSelectItem(item.field, $event)
           : undefined
       "
@@ -4638,6 +5794,7 @@ function getRules(item: any) {
         </template>
       </template>
     </component>
+    </div>
     <div
       v-if="
         item.props?.showHelp &&
@@ -4655,6 +5812,7 @@ function getRules(item: any) {
     <ElImageViewer
       v-if="showSubTableImageViewer"
       :url-list="subTablePreviewImages"
+      :z-index="IMAGE_PREVIEW_Z_INDEX"
       @close="showSubTableImageViewer = false"
     />
   </Teleport>
@@ -4687,6 +5845,15 @@ function getRules(item: any) {
 
 .form-button-dropdown--block .form-button-dropdown__trigger {
   width: 100%;
+}
+
+/* 无原生 readonly 的组件：只读态拦截交互，保持正常（非灰）观感 */
+.field-readonly-guard {
+  cursor: default;
+}
+
+.field-readonly-guard :deep(*) {
+  pointer-events: none !important;
 }
 
 .sub-table-card-grid,

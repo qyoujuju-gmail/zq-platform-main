@@ -1,0 +1,7 @@
+{
+  "extends": "@vben/tsconfig/web.json",
+  "compilerOptions": {
+    "rootDir": "src"
+  },
+  "include": ["src/**/*"]
+}

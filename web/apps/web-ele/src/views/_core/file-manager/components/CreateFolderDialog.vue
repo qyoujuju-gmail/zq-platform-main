@@ -1,32 +1,28 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { ref, watch } from 'vue';
 
 import { $t } from '@vben/locales';
 
-import {
-  ElButton,
-  ElDialog,
-  ElForm,
-  ElFormItem,
-  ElInput,
-  ElMessage,
-} from 'element-plus';
+import { ElForm, ElFormItem, ElInput, ElMessage } from 'element-plus';
 
 import { createFolder } from '#/api/core/file';
 
 import { useFileManager } from '../composables/useFileManager';
 
-const { createFolderDialogVisible, currentFolderId, fetchFiles } =
-  useFileManager();
+const {
+  createFolderDialogVisible,
+  currentFolderId,
+  fetchFiles,
+  bumpTree,
+  canUploadHere,
+} = useFileManager();
 
 const form = ref({
   name: '',
 });
-
-const formRef = ref<any>(null);
 const loading = ref(false);
 
-// 监听对话框打开，重置表单
 watch(createFolderDialogVisible, (val) => {
   if (val) {
     form.value.name = '';
@@ -42,6 +38,10 @@ const handleSubmit = async () => {
     ElMessage.warning($t('file-manager.pleaseEnterFolderName'));
     return;
   }
+  if (!canUploadHere.value) {
+    ElMessage.warning($t('file-manager.dragUploadDisabled'));
+    return;
+  }
 
   loading.value = true;
   try {
@@ -51,7 +51,7 @@ const handleSubmit = async () => {
     });
     ElMessage.success($t('file-manager.createSuccess'));
     createFolderDialogVisible.value = false;
-    // 刷新列表
+    bumpTree();
     fetchFiles();
   } catch (error) {
     console.error(error);
@@ -62,14 +62,18 @@ const handleSubmit = async () => {
 </script>
 
 <template>
-  <ElDialog
+  <ZqDialog
     v-model="createFolderDialogVisible"
     :title="$t('file-manager.newFolder')"
     width="400px"
-    :close-on-click-modal="false"
-    @close="handleClose"
+    :confirm-loading="loading"
+    :confirm-text="$t('file-manager.confirm')"
+    :cancel-text="$t('file-manager.cancel')"
+    :show-fullscreen-button="false"
+    @confirm="handleSubmit"
+    @cancel="handleClose"
   >
-    <ElForm ref="formRef" :model="form" @submit.prevent="handleSubmit">
+    <ElForm :model="form" @submit.prevent="handleSubmit">
       <ElFormItem :label="$t('file-manager.folderName')">
         <ElInput
           v-model="form.name"
@@ -79,15 +83,5 @@ const handleSubmit = async () => {
         />
       </ElFormItem>
     </ElForm>
-    <template #footer>
-      <div class="dialog-footer">
-        <ElButton @click="handleClose">
-          {{ $t('file-manager.cancel') }}
-        </ElButton>
-        <ElButton type="primary" :loading="loading" @click="handleSubmit">
-          {{ $t('file-manager.confirm') }}
-        </ElButton>
-      </div>
-    </template>
-  </ElDialog>
+  </ZqDialog>
 </template>

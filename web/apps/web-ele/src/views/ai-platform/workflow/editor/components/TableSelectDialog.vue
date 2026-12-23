@@ -227,7 +227,14 @@ async function loadNode(node: any, resolve: any) {
 
     if (type === 'database' && meta.dbName && meta.database) {
       const dbType = meta.dbType?.toLowerCase();
-      if (dbType === 'postgresql' || dbType === 'sqlserver') {
+      if (
+        dbType === 'postgresql' ||
+        dbType === 'sqlserver' ||
+        dbType === 'mssql' ||
+        dbType === 'azure_sql' ||
+        dbType === 'azuresql' ||
+        dbType === 'azure sql'
+      ) {
         const nodes = await loadSchemas(
           meta.dbName,
           meta.database,

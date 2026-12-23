@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { $t } from '@vben/locales';
-import { onMounted, onUnmounted, ref } from 'vue';
-import { CircleHelp, PanelLeft } from '@vben/icons';
 import { ZqDialog } from '#/components/zq-dialog';
+import { $t } from '@vben/locales';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { CircleHelp, PanelLeft, Sparkles } from '@vben/icons';
 
 import {
   Back,
@@ -33,6 +33,17 @@ import { storeToRefs } from 'pinia';
 import draggable from 'vuedraggable';
 
 import { useFormDesignStore } from '../store/formDesignStore';
+import {
+  useFormDesignActiveId,
+  useFormDesignConf,
+  useFormDesignHistory,
+  useFormDesignPanelState,
+  useIsolatedFormDesignContext,
+} from '../composables/formDesignContext';
+import { resolveFormContainerStyle } from '#/utils/form-container-style';
+
+import { deleteItemFromList } from '../utils/formDesignItemUtils';
+import { normalizeCustomBlocksInItems } from '../custom-blocks/normalize';
 import CodeModal from './CodeModal.vue';
 import FormItemWrapper from './FormItemWrapper.vue';
 import MobileFormPreview from './MobileFormPreview.vue';
@@ -40,9 +51,19 @@ import PreviewModal from './PreviewModal.vue';
 
 const props = withDefaults(
   defineProps<{
+    /** 当前表单编码，预览时编码生成组件需要 */
+    formCode?: string;
+    /** 当前表单名称 */
+    formName?: string;
+    /** 是否启用 AI 生成表单 */
+    enableAiGenerate?: boolean;
+    /** 嵌入模式（AI 预览等场景，不注册全局快捷键） */
+    embedded?: boolean;
     toolbars?: string[];
   }>(),
   {
+    enableAiGenerate: false,
+    embedded: false,
     toolbars: () => [
       'undo',
       'redo',
@@ -55,15 +76,49 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  openAiPanel: [];
+}>();
+
 const store = useFormDesignStore();
-const {
-  formConf,
-  activeId,
-  isDragging,
-  previewMode,
-  leftPanelCollapsed,
-  rightPanelCollapsed,
-} = storeToRefs(store);
+const formConf = useFormDesignConf();
+const activeId = useFormDesignActiveId();
+const isIsolatedContext = useIsolatedFormDesignContext();
+const isolatedHistory = useFormDesignHistory();
+const panelState = useFormDesignPanelState();
+const { leftPanelCollapsed, rightPanelCollapsed, previewMode } = panelState;
+const { isDragging } = storeToRefs(store);
+
+const canUndo = computed(() =>
+  isolatedHistory ? isolatedHistory.canUndo.value : store.canUndo,
+);
+const canRedo = computed(() =>
+  isolatedHistory ? isolatedHistory.canRedo.value : store.canRedo,
+);
+
+const formContainerStyle = computed(() =>
+  resolveFormContainerStyle(formConf.value, {
+    defaultPadding: 20,
+    defaultMaxWidth: false,
+    minHeight: '100%',
+  }),
+);
+
+function handleUndo() {
+  if (isolatedHistory) {
+    isolatedHistory.undo();
+    return;
+  }
+  store.undo();
+}
+
+function handleRedo() {
+  if (isolatedHistory) {
+    isolatedHistory.redo();
+    return;
+  }
+  store.redo();
+}
 const previewRef = ref();
 const codeModalRef = ref();
 
@@ -73,15 +128,42 @@ const jsonVisible = ref(false);
 const saveTemplateVisible = ref(false);
 const templateName = ref('');
 
-const handleSelect = (item: any) => store.setActive(item.id);
-const handleDelete = (id: string) => store.deleteItem(id);
-const handleCanvasClick = () => store.setActive(null);
+const handleSelect = (item: any) => {
+  if (isIsolatedContext) {
+    activeId.value = item.id;
+    return;
+  }
+  store.setActive(item.id);
+};
+const handleDelete = (id: string) => {
+  if (isIsolatedContext) {
+    if (
+      deleteItemFromList(formConf.value.items, id) &&
+      activeId.value === id
+    ) {
+      activeId.value = null;
+    }
+    return;
+  }
+  store.deleteItem(id);
+};
+const handleCanvasClick = () => {
+  if (isIsolatedContext) {
+    activeId.value = null;
+    return;
+  }
+  store.setActive(null);
+};
 
 const handleAdd = (evt: any) => {
   const newIndex = evt.newIndex;
   const newItem = formConf.value.items[newIndex];
   if (newItem) {
-    store.setActive(newItem.id);
+    if (isIsolatedContext) {
+      activeId.value = newItem.id;
+    } else {
+      store.setActive(newItem.id);
+    }
   }
 };
 
@@ -128,9 +210,14 @@ const confirmImport = () => {
       ElMessage.error($t('form-design.message.importError'));
       return;
     }
+    normalizeCustomBlocksInItems(parsed.items);
     // 简单的校验通过
     formConf.value = parsed;
-    store.setActive(null);
+    if (isIsolatedContext) {
+      activeId.value = null;
+    } else {
+      store.setActive(null);
+    }
     importVisible.value = false;
     ElMessage.success($t('form-design.message.importSuccess'));
   } catch {
@@ -143,13 +230,56 @@ const handleClear = () => {
     type: 'warning',
   }).then(() => {
     formConf.value.items = [];
-    store.setActive(null);
+    if (isIsolatedContext) {
+      activeId.value = null;
+    } else {
+      store.setActive(null);
+    }
   });
 };
 
 const handlePreview = () => {
   previewRef.value?.open();
 };
+
+function buildTableConfigsFromStore() {
+  const { mainTable, subTables } = store.dataSource;
+  const configs = [];
+  if (mainTable) {
+    configs.push({
+      id: mainTable.id,
+      type: 'main' as const,
+      tableName: mainTable.tableName,
+      alias: mainTable.alias,
+      fields: mainTable.fields,
+      meta: mainTable.meta,
+    });
+  }
+  for (const sub of subTables || []) {
+    configs.push({
+      id: sub.id,
+      type: 'sub' as const,
+      tableName: sub.tableName,
+      alias: sub.alias,
+      foreignKey: sub.foreignKey,
+      relatedField: sub.relatedField,
+      relationType: sub.relationType,
+      fields: sub.fields,
+      meta: sub.meta,
+    });
+  }
+  return configs;
+}
+
+async function handleOpenAiPanel() {
+  const tableConfigs = buildTableConfigsFromStore();
+  const mainTable = tableConfigs.find((t) => t.type === 'main');
+  if (!mainTable) {
+    ElMessage.warning($t('form-manager.ai.noTableConfigs'));
+    return;
+  }
+  emit('openAiPanel');
+}
 
 const handleSave = () => {
   ElMessage.success($t('form-design.message.exportSuccess'));
@@ -236,11 +366,15 @@ const handleKeydown = (event: KeyboardEvent) => {
 };
 
 onMounted(() => {
-  document.addEventListener('keydown', handleKeydown);
+  if (!props.embedded) {
+    document.addEventListener('keydown', handleKeydown);
+  }
 });
 
 onUnmounted(() => {
-  document.removeEventListener('keydown', handleKeydown);
+  if (!props.embedded) {
+    document.removeEventListener('keydown', handleKeydown);
+  }
 });
 
 const mobileHelpVisible = ref(false);
@@ -261,7 +395,7 @@ const mobileHelpVisible = ref(false);
         "
         placement="bottom"
       >
-        <ElButton size="small" link @click="store.toggleLeftPanel">
+        <ElButton size="small" link @click="panelState.toggleLeftPanel">
           <PanelLeft
             class="h-4 w-4 transition-transform duration-300"
             :class="leftPanelCollapsed ? 'rotate-180' : ''"
@@ -279,8 +413,8 @@ const mobileHelpVisible = ref(false);
           <ElButton
             size="small"
             link
-            :disabled="!store.canUndo"
-            @click="store.undo"
+            :disabled="!canUndo"
+            @click="handleUndo"
           >
             <ElIcon :size="16"><Back /></ElIcon>
           </ElButton>
@@ -293,8 +427,8 @@ const mobileHelpVisible = ref(false);
           <ElButton
             size="small"
             link
-            :disabled="!store.canRedo"
-            @click="store.redo"
+            :disabled="!canRedo"
+            @click="handleRedo"
           >
             <ElIcon :size="16"><Right /></ElIcon>
           </ElButton>
@@ -304,7 +438,7 @@ const mobileHelpVisible = ref(false);
           :content="previewMode === 'pc' ? $t('form-design.mobilePreview') : $t('form-design.pcPreview')"
           placement="bottom"
         >
-          <ElButton size="small" link @click="store.togglePreviewMode">
+          <ElButton size="small" link @click="panelState.togglePreviewMode">
             <ElIcon :size="16">
               <Monitor v-if="previewMode === 'mobile'" />
               <!-- 手机轮廓 SVG -->
@@ -325,6 +459,18 @@ const mobileHelpVisible = ref(false);
         </template>
       </div>
       <div class="flex items-center space-x-1">
+        <ElTooltip
+          :content="$t('form-manager.ai.openFormPanel')"
+          placement="bottom"
+          v-if="enableAiGenerate"
+        >
+          <ElButton size="small" text @click="handleOpenAiPanel">
+            <span class="flex items-center gap-1">
+              <span class="text-xs font-medium">AI</span>
+              <Sparkles class="size-4" />
+            </span>
+          </ElButton>
+        </ElTooltip>
         <ElTooltip
           :content="$t('form-design.import')"
           placement="bottom"
@@ -399,7 +545,7 @@ const mobileHelpVisible = ref(false);
         "
         placement="bottom"
       >
-        <ElButton size="small" link @click="store.toggleRightPanel">
+        <ElButton size="small" link @click="panelState.toggleRightPanel">
           <PanelLeft
             class="h-4 w-4 transition-transform duration-300"
             :class="rightPanelCollapsed ? '' : 'rotate-180'"
@@ -470,19 +616,7 @@ const mobileHelpVisible = ref(false);
 
         <!-- PC 模式（原有画布） -->
         <div v-else class="canvas-wrapper min-h-full w-full rounded-b p-8">
-          <div
-            :style="{
-              padding: `${formConf.formPaddingTop ?? formConf.formPadding ?? 20}px ${formConf.formPaddingRight ?? formConf.formPadding ?? 20}px ${formConf.formPaddingBottom ?? formConf.formPadding ?? 20}px ${formConf.formPaddingLeft ?? formConf.formPadding ?? 20}px`,
-              margin: `${formConf.formMarginTop ?? formConf.formMargin ?? 0}px ${formConf.formMarginRight ?? formConf.formMargin ?? 0}px ${formConf.formMarginBottom ?? formConf.formMargin ?? 0}px ${formConf.formMarginLeft ?? formConf.formMargin ?? 0}px`,
-              width: formConf.formWidth || '100%',
-              maxWidth: formConf.formMaxWidth || 'none',
-              backgroundColor: formConf.formBackground || 'var(--el-bg-color)',
-              border: formConf.formBorder ? '1px solid var(--el-border-color)' : 'none',
-              borderRadius: formConf.formBorder ? `${formConf.formBorderRadius || 4}px` : '0',
-              boxShadow: formConf.formShadow ? '0 2px 12px 0 rgba(0, 0, 0, 0.1)' : 'none',
-              minHeight: '100%',
-            }"
-          >
+          <div :style="formContainerStyle">
             <ElForm
               :label-width="`${formConf.labelWidth}px`"
               :label-position="formConf.labelPosition"
@@ -538,7 +672,7 @@ const mobileHelpVisible = ref(false);
     </ElScrollbar>
 
     <!-- 预览弹窗 -->
-    <PreviewModal ref="previewRef" :conf="formConf" />
+    <PreviewModal ref="previewRef" :conf="formConf" :form-code="formCode" />
 
     <!-- 代码生成弹窗 -->
     <CodeModal ref="codeModalRef" />
@@ -626,6 +760,8 @@ const mobileHelpVisible = ref(false);
             { title: $t('form-design.mobileHelp.numberTitle'), desc: $t('form-design.mobileHelp.numberDesc'), tag: 'info' },
             { title: $t('form-design.mobileHelp.radioCheckboxTitle'), desc: $t('form-design.mobileHelp.radioCheckboxDesc'), tag: 'info' },
             { title: $t('form-design.mobileHelp.richTextTitle'), desc: $t('form-design.mobileHelp.richTextDesc'), tag: 'warning' },
+            { title: $t('form-design.mobileHelp.zqMarkTitle'), desc: $t('form-design.mobileHelp.zqMarkDesc'), tag: 'warning' },
+            { title: $t('form-design.mobileHelp.codeEditorTitle'), desc: $t('form-design.mobileHelp.codeEditorDesc'), tag: 'warning' },
             { title: $t('form-design.mobileHelp.layoutDecorTitle'), desc: $t('form-design.mobileHelp.layoutDecorDesc'), tag: 'danger' },
             { title: $t('form-design.mobileHelp.subTableTitle'), desc: $t('form-design.mobileHelp.subTableDesc'), tag: 'info' },
             { title: $t('form-design.mobileHelp.selectorTitle'), desc: $t('form-design.mobileHelp.selectorDesc'), tag: 'success' },

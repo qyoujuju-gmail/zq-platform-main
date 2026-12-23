@@ -3,12 +3,11 @@ import type { DictItem } from '#/api/core/dict';
 
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
-import { IconifyIcon, Plus, Search } from '@vben/icons';
+import { IconifyIcon } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
   ElButton,
-  ElCard,
   ElEmpty,
   ElInput,
   ElMessage,
@@ -29,12 +28,19 @@ import {
 const props = defineProps<{
   dictId?: string;
 }>();
+
+const emit = defineEmits<{
+  pendingChanges: [value: boolean];
+  savingAllChanges: [value: boolean];
+}>();
+
+const searchKeyword = defineModel<string>('searchKeyword', { default: '' });
 const dictItemList = ref<DictItem[]>([]);
 const loading = ref(false);
 const isLoadingMore = ref(false);
 const savingNewItemId = ref<null | string>(null);
-const savingEditItem = ref(false);
-const searchKeyword = ref<string>('');
+const savingEditItemId = ref<null | string>(null);
+const savingAll = ref(false);
 const newItemList = ref<
   Array<{
     icon: string;
@@ -46,13 +52,50 @@ const newItemList = ref<
     value: string;
   }>
 >([]);
-const editingItemId = ref<null | string>(null);
+const editingItems = ref<Record<string, Partial<DictItem>>>({});
+
+type NewDictItem = {
+  icon: string;
+  id: string;
+  label: string;
+  remark: string;
+  sort: number;
+  status: boolean;
+  value: string;
+};
+
 const currentPage = ref(1);
 const pageSize = ref(20);
 const totalItems = ref(0);
 const hasLoadedMore = ref(false);
 let newItemCounter = 0;
-const editingFormData = ref<Partial<DictItem>>({});
+
+function isEditing(itemId: string) {
+  return Boolean(editingItems.value[itemId]);
+}
+
+const hasPendingChanges = computed(() => {
+  if (newItemList.value.length > 0) {
+    return true;
+  }
+  return Object.keys(editingItems.value).length > 0;
+});
+
+watch(
+  hasPendingChanges,
+  (value) => {
+    emit('pendingChanges', value);
+  },
+  { immediate: true },
+);
+
+watch(
+  savingAll,
+  (value) => {
+    emit('savingAllChanges', value);
+  },
+  { immediate: true },
+);
 
 // 是否还有更多数据
 const hasMoreData = computed(() => {
@@ -120,6 +163,101 @@ function reload() {
   fetchDictItemList();
 }
 
+function resetPendingState() {
+  newItemList.value = [];
+  editingItems.value = {};
+}
+
+function validateItemFields(label?: string, value?: string) {
+  return Boolean(label?.trim() && value?.trim());
+}
+
+async function saveAll() {
+  if (!props.dictId || !hasPendingChanges.value || savingAll.value) {
+    return;
+  }
+
+  for (const item of newItemList.value) {
+    if (!validateItemFields(item.label, item.value)) {
+      ElMessage.warning(
+        $t('ui.formRules.required', [
+          `${$t('dict.itemLabel')}/${$t('dict.itemValue')}`,
+        ]),
+      );
+      return;
+    }
+  }
+
+  for (const formData of Object.values(editingItems.value)) {
+    if (!validateItemFields(formData.label, formData.value)) {
+      ElMessage.warning(
+        $t('ui.formRules.required', [
+          `${$t('dict.itemLabel')}/${$t('dict.itemValue')}`,
+        ]),
+      );
+      return;
+    }
+  }
+
+  savingAll.value = true;
+  let successCount = 0;
+  let failCount = 0;
+
+  try {
+    const pendingNewItems = [...newItemList.value];
+    for (const item of pendingNewItems) {
+      try {
+        await createDictItemApi({
+          dict_id: props.dictId,
+          label: item.label.trim(),
+          value: item.value.trim(),
+          icon: item.icon,
+          sort: item.sort,
+          status: item.status,
+          remark: item.remark,
+        });
+        newItemList.value = newItemList.value.filter((i) => i.id !== item.id);
+        successCount += 1;
+      } catch {
+        failCount += 1;
+      }
+    }
+
+    const pendingEdits = { ...editingItems.value };
+    for (const [itemId, formData] of Object.entries(pendingEdits)) {
+      try {
+        await updateDictItemApi(itemId, formData);
+        delete editingItems.value[itemId];
+        successCount += 1;
+      } catch {
+        failCount += 1;
+      }
+    }
+
+    await reload();
+
+    if (failCount === 0) {
+      ElMessage.success($t('dict.saveAllSuccess', [successCount]));
+      return;
+    }
+
+    if (successCount > 0) {
+      ElMessage.warning($t('dict.saveAllPartial', [successCount, failCount]));
+      return;
+    }
+
+    ElMessage.error($t('dict.saveAllFailed'));
+  } finally {
+    savingAll.value = false;
+  }
+}
+
+defineExpose({
+  onAddDictItem,
+  reload,
+  saveAll,
+});
+
 /**
  * 处理滚动到底部
  */
@@ -169,16 +307,8 @@ function onAddDictItem() {
 /**
  * 保存新字典项
  */
-async function onSaveNewItem(newItem: {
-  icon: string;
-  id: string;
-  label: string;
-  remark: string;
-  sort: number;
-  status: boolean;
-  value: string;
-}) {
-  if (!newItem.label || !newItem.value) {
+async function onSaveNewItem(newItem: NewDictItem) {
+  if (!validateItemFields(newItem.label, newItem.value)) {
     ElMessage.warning(
       $t('ui.formRules.required', [
         `${$t('dict.itemLabel')}/${$t('dict.itemValue')}`,
@@ -218,18 +348,28 @@ function onCancelNewItem(newItemId: string) {
 }
 
 /**
- * 打开编辑字典项（在当前行编辑）
+ * 打开编辑字典项（支持多行同时编辑）
  */
 function onEditDictItem(item: DictItem) {
-  editingItemId.value = item.id;
-  editingFormData.value = { ...item };
+  if (isEditing(item.id)) {
+    return;
+  }
+  editingItems.value = {
+    ...editingItems.value,
+    [item.id]: { ...item },
+  };
 }
 
 /**
  * 保存编辑的字典项
  */
-async function onSaveEditItem() {
-  if (!editingFormData.value.label || !editingFormData.value.value) {
+async function onSaveEditItem(itemId: string) {
+  const formData = editingItems.value[itemId];
+  if (!formData) {
+    return;
+  }
+
+  if (!validateItemFields(formData.label, formData.value)) {
     ElMessage.warning(
       $t('ui.formRules.required', [
         `${$t('dict.itemLabel')}/${$t('dict.itemValue')}`,
@@ -239,27 +379,29 @@ async function onSaveEditItem() {
   }
 
   try {
-    savingEditItem.value = true;
-    await updateDictItemApi(editingItemId.value!, editingFormData.value);
+    savingEditItemId.value = itemId;
+    await updateDictItemApi(itemId, formData);
     ElMessage.success(
       $t('ui.actionMessage.updateSuccess', [$t('dict.itemName')]),
     );
-    editingItemId.value = null;
-    editingFormData.value = {};
+    const nextEditingItems = { ...editingItems.value };
+    delete nextEditingItems[itemId];
+    editingItems.value = nextEditingItems;
     await reload();
   } catch {
     ElMessage.error($t('ui.actionMessage.updateError'));
   } finally {
-    savingEditItem.value = false;
+    savingEditItemId.value = null;
   }
 }
 
 /**
  * 取消编辑
  */
-function onCancelEdit() {
-  editingItemId.value = null;
-  editingFormData.value = {};
+function onCancelEdit(itemId: string) {
+  const nextEditingItems = { ...editingItems.value };
+  delete nextEditingItems[itemId];
+  editingItems.value = nextEditingItems;
 }
 
 /**
@@ -279,6 +421,7 @@ async function onDeleteDictItem(item: DictItem) {
     .then(async () => {
       try {
         await deleteDictItemApi(item.id);
+        onCancelEdit(item.id);
         ElMessage.success(
           $t('ui.actionMessage.deleteSuccess', [item.label || item.value]),
         );
@@ -296,6 +439,7 @@ async function onDeleteDictItem(item: DictItem) {
 watch(
   () => props.dictId,
   () => {
+    resetPendingState();
     reload();
   },
 );
@@ -311,38 +455,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <ElCard
-    shadow="never"
-    style="border: none"
-    class="flex h-full flex-col"
-    :body-style="{
-      display: 'flex',
-      flexDirection: 'column',
-      flex: 1,
-      padding: '0',
-      overflow: 'hidden',
-      minHeight: 0,
-    }"
-  >
-    <template #header>
-      <div class="flex w-full items-center justify-between">
-        <span>{{ $t('dict.itemName') }}</span>
-        <div class="flex items-center gap-2">
-          <ElInput
-            v-model="searchKeyword"
-            :placeholder="$t('common.search')"
-            clearable
-            :prefix-icon="Search"
-            :disabled="!dictId"
-            class="w-40"
-          />
-          <ElTooltip :content="$t('common.add')" placement="top">
-            <ElButton :icon="Plus" :disabled="!dictId" @click="onAddDictItem" />
-          </ElTooltip>
-        </div>
-      </div>
-    </template>
-
+  <div class="flex h-full min-h-0 flex-col">
     <!-- 骨架屏加载状态 -->
     <div v-if="dictId && loading" class="p-4">
       <ElSkeleton :rows="10" animated>
@@ -506,7 +619,7 @@ onMounted(() => {
             :key="item.id"
             class="rounded-lg border bg-white p-4 transition-all"
             :class="[
-              editingItemId === item.id
+              isEditing(item.id)
                 ? 'border-primary bg-blue-50'
                 : 'hover:border-primary border-gray-200 hover:shadow-md',
             ]"
@@ -519,8 +632,8 @@ onMounted(() => {
                   {{ $t('dict.itemLabel') }}
                 </label>
                 <ElInput
-                  v-if="editingItemId === item.id"
-                  v-model="editingFormData.label"
+                  v-if="isEditing(item.id)"
+                  v-model="editingItems[item.id]!.label"
                   :placeholder="$t('dict.itemLabel')"
                   class="text-sm"
                 />
@@ -539,8 +652,8 @@ onMounted(() => {
                   {{ $t('dict.itemValue') }}
                 </label>
                 <ElInput
-                  v-if="editingItemId === item.id"
-                  v-model="editingFormData.value"
+                  v-if="isEditing(item.id)"
+                  v-model="editingItems[item.id]!.value"
                   :placeholder="$t('dict.itemValue')"
                   class="text-sm"
                 />
@@ -559,8 +672,8 @@ onMounted(() => {
                   {{ $t('dict.sort') }}
                 </label>
                 <ElInput
-                  v-if="editingItemId === item.id"
-                  v-model.number="editingFormData.sort"
+                  v-if="isEditing(item.id)"
+                  v-model.number="editingItems[item.id]!.sort"
                   type="number"
                   class="text-sm"
                 />
@@ -575,18 +688,18 @@ onMounted(() => {
 
               <!-- 操作按钮 -->
               <div class="flex flex-shrink-0 items-center justify-end">
-                <template v-if="editingItemId === item.id">
+                <template v-if="isEditing(item.id)">
                   <!-- 编辑状态下的保存和取消 -->
                   <ElTooltip :content="$t('common.save')" placement="top">
                     <ElButton
                       type="success"
                       text
                       size="small"
-                      :loading="savingEditItem"
-                      @click="onSaveEditItem"
+                      :loading="savingEditItemId === item.id"
+                      @click="onSaveEditItem(item.id)"
                     >
                       <IconifyIcon
-                        v-if="!savingEditItem"
+                        v-if="savingEditItemId !== item.id"
                         icon="ep:check"
                         class="size-4"
                       />
@@ -597,8 +710,8 @@ onMounted(() => {
                       type="warning"
                       text
                       size="small"
-                      :disabled="savingEditItem"
-                      @click="onCancelEdit"
+                      :disabled="savingEditItemId === item.id"
+                      @click="onCancelEdit(item.id)"
                     >
                       <IconifyIcon icon="ep:close" class="size-4" />
                     </ElButton>
@@ -656,7 +769,7 @@ onMounted(() => {
     <div v-else class="flex h-full items-center justify-center">
       <ElEmpty :description="$t('dict.selectDictFirst')" />
     </div>
-  </ElCard>
+  </div>
 </template>
 
 <style scoped>

@@ -224,7 +224,7 @@ onUnmounted(() => {
 <template>
   <div class="contract-design flex h-full w-full overflow-hidden">
     <!-- 主体区域 -->
-    <div class="bg-background-deep flex flex-1 gap-3 overflow-hidden p-3">
+    <div class="bg-background-deep flex flex-1 gap-3 overflow-hidden">
       <!-- 左侧：元素面板 -->
       <div class="h-full flex-shrink-0">
         <MaterialPanel />

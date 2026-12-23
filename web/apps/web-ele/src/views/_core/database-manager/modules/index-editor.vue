@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
-import { Plus, Trash } from '@vben/icons';
+import { Trash } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
@@ -44,8 +44,17 @@ const emit = defineEmits<{
 
 function normalizeDbType(dbType: string): string {
   const db = (dbType || 'postgresql').toLowerCase();
-  if (db === 'sql server' || db === 'mssql') {
+  if (
+    db === 'sql server' ||
+    db === 'mssql' ||
+    db === 'azure_sql' ||
+    db === 'azuresql' ||
+    db === 'azure sql'
+  ) {
     return 'sqlserver';
+  }
+  if (db === 'dm' || db === 'dameng' || db === 'dm8') {
+    return 'dameng';
   }
   return db;
 }
@@ -80,6 +89,10 @@ const indexTypeOptions = computed(() => {
       { label: $t('database-manager.indexTypes.normal'), value: 'normal' },
       { label: $t('database-manager.indexTypes.bitmap'), value: 'bitmap' },
     ],
+    dameng: [
+      { label: $t('database-manager.indexTypes.normal'), value: 'normal' },
+      { label: $t('database-manager.indexTypes.bitmap'), value: 'bitmap' },
+    ],
   };
 
   return optionsByDb[db] || optionsByDb.postgresql;
@@ -110,25 +123,14 @@ function deleteIndex(index: number) {
   localIndexes.value = localIndexes.value.filter((_, i) => i !== index);
   ElMessage.success($t('database-manager.indexDeleted'));
 }
+
+defineExpose({
+  addIndex,
+});
 </script>
 
 <template>
   <div class="index-editor">
-    <div class="mb-3 flex items-center justify-between">
-      <div class="text-sm font-semibold">
-        {{ $t('database-manager.indexList') }}
-      </div>
-      <ElButton
-        type="primary"
-        size="small"
-        @click="addIndex"
-        :disabled="disabled"
-      >
-        <Plus :size="14" />
-        <span class="ml-1">{{ $t('database-manager.addIndex') }}</span>
-      </ElButton>
-    </div>
-
     <ElTable :data="localIndexes" border stripe max-height="400">
       <ElTableColumn
         :label="$t('database-manager.serialNumber')"

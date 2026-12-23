@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { Permission, PermissionCreateInput } from '#/api/core/permission';
 
 import { computed, ref } from 'vue';
@@ -12,7 +13,6 @@ import {
   createPermissionApi,
   updatePermissionApi,
 } from '#/api/core/permission';
-import { ZqDialog } from '#/components/zq-dialog';
 
 import { getFormSchema } from '../data';
 

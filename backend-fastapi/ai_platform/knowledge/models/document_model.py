@@ -1,7 +1,7 @@
 """
 知识库文档模型
 """
-from sqlalchemy import Column, String, Text, Integer, Boolean, DateTime, BigInteger
+from sqlalchemy import Column, String, Text, Integer, Boolean, DateTime, BigInteger, JSON
 
 from app.base_model import BaseModel
 
@@ -17,12 +17,15 @@ class KnowledgeDocument(BaseModel):
     knowledge_base_id = Column(String(21), nullable=False, index=True, comment="所属知识库ID（逻辑外键关联ai_knowledge_base）")
     file_id = Column(String(21), nullable=True, comment="关联文件ID（逻辑外键关联core_file_manager）")
     name = Column(String(255), nullable=False, comment="文档名称")
-    file_type = Column(String(20), nullable=True, comment="文件类型: pdf/docx/txt/md/xlsx/csv/html/pptx")
+    file_type = Column(String(20), nullable=True, comment="文件类型: pdf/docx/txt/md/xlsx/csv/html/pptx/web/zip")
+    source_type = Column(String(20), default="file", comment="来源类型: file/web/qa/table")
+    source_meta = Column(JSON, nullable=True, comment="来源元数据（source_url/selector等）")
     file_size = Column(BigInteger, default=0, comment="文件大小（字节）")
     content_hash = Column(String(64), nullable=True, index=True, comment="内容MD5（用于去重）")
 
     # 处理结果
-    segment_count = Column(Integer, default=0, comment="分段数量")
+    segment_count = Column(Integer, default=0, comment="检索块数量")
+    paragraph_count = Column(Integer, default=0, comment="逻辑段数量")
     token_count = Column(Integer, default=0, comment="Token 总数")
     char_count = Column(Integer, default=0, comment="字符总数")
 

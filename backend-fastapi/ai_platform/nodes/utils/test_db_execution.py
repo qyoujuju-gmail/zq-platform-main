@@ -3,15 +3,18 @@ import unittest
 
 from ai_platform.nodes.utils.db_execution import (
     DbTarget,
+    build_manager_sql_exec_kwargs,
     build_sql_param_dict,
     build_where_clause_platform,
     build_where_clause_raw,
     convert_sql_param_type,
     default_connection_write_warnings,
+    enrich_db_target,
     format_select_sql,
     format_limit_clause,
     merge_result_metadata,
     normalize_return_fields,
+    prepare_db_target,
     resolve_db_target,
     resolve_handler_schema_name,
     resolve_schema_for_handler,
@@ -44,6 +47,32 @@ class DbExecutionTestCase(unittest.TestCase):
             ["default_connection_write"],
         )
         self.assertEqual(default_connection_write_warnings("select", target), [])
+
+    def test_enrich_db_target_syncs_db_type(self):
+        service = type("Svc", (), {"db_type": "dameng", "database": "ZQ_PLATFORM"})()
+        target = DbTarget(db_name="default", db_type="postgresql", database="", schema="")
+        enriched = enrich_db_target(service, target)
+        self.assertEqual(enriched.db_type, "dameng")
+        self.assertEqual(enriched.database, "ZQ_PLATFORM")
+
+    def test_prepare_db_target_fills_default_schema(self):
+        async def run():
+            service = type(
+                "Svc",
+                (),
+                {
+                    "db_type": "dameng",
+                    "database": "ZQ_PLATFORM",
+                    "_default_schema": lambda self: "TEST_USER",
+                },
+            )()
+            target = DbTarget(db_name="default", db_type="postgresql", database="", schema="")
+            prepared = await prepare_db_target(service, target)
+            self.assertEqual(prepared.db_type, "dameng")
+            self.assertEqual(prepared.schema, "TEST_USER")
+
+        import asyncio
+        asyncio.run(run())
 
     def test_build_where_clause_raw_postgresql(self):
         where = build_where_clause_raw(
@@ -113,9 +142,7 @@ class DbExecutionTestCase(unittest.TestCase):
                 return "fallback"
 
         target = DbTarget(db_name="erp", db_type="mysql", database="sales_db", schema="")
-        import asyncio
-
-        schema = asyncio.run(resolve_handler_schema_name(FakeService(), target))
+        schema = resolve_handler_schema_name(FakeService(), target)
         self.assertEqual(schema, "sales_db")
 
     def test_convert_sql_param_type(self):
@@ -140,6 +167,41 @@ class DbExecutionTestCase(unittest.TestCase):
         self.assertEqual(params["status"], "active")
         self.assertEqual(params["limit"], 10)
         self.assertEqual(params["user_id"], 99)
+
+    def test_build_manager_sql_exec_kwargs_postgresql_multi_db(self):
+        service = type(
+            "Svc",
+            (),
+            {
+                "db_type": "postgresql",
+                "database": "platform_db",
+                "_default_schema": lambda self: "public",
+            },
+        )()
+        target = DbTarget(
+            db_name="erp_pg",
+            db_type="postgresql",
+            database="sales_db",
+            schema="app",
+        )
+        kwargs = build_manager_sql_exec_kwargs(service, target)
+        self.assertEqual(kwargs["database"], "sales_db")
+        self.assertEqual(kwargs["schema_name"], "app")
+
+    def test_build_manager_sql_exec_kwargs_postgresql_default_database(self):
+        service = type(
+            "Svc",
+            (),
+            {
+                "db_type": "postgresql",
+                "database": "platform_db",
+                "_default_schema": lambda self: "public",
+            },
+        )()
+        target = DbTarget(db_name="default", db_type="postgresql", database="", schema="")
+        kwargs = build_manager_sql_exec_kwargs(service, target)
+        self.assertEqual(kwargs["database"], "platform_db")
+        self.assertEqual(kwargs["schema_name"], "public")
 
     def test_build_sql_param_dict_required_missing(self):
         class FakeContext:

@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router';
 
 import {
   ArrowLeft,
+  Bell,
   BookOpen,
   Bot,
   Brain,
@@ -28,6 +29,7 @@ import {
   DatabaseBackup,
   DatabaseZap,
   FilePlus,
+  FileSpreadsheet,
   FileText,
   Fullscreen,
   GitBranch,
@@ -79,6 +81,10 @@ import { AiChatPanel } from '#/components/ai-chat-panel';
 import { useAppContextStore } from '#/store/app-context';
 import { useWorkflowEditorStore } from '#/store/workflow-editor';
 
+import { buildRagWorkflowTemplate } from '../shared/ragWorkflowTemplate';
+import { detectChatOutputConflicts } from '../shared/chatOutputValidation';
+import { isValidWorkflowPythonCode } from './utils/workflowPythonCodeValidation';
+
 import RunDialog from './components/RunDialog.vue';
 import ContextMenu from './components/ContextMenu.vue';
 import Panel from './components/Panel.vue';
@@ -117,6 +123,9 @@ import LLMNode from './nodes/LLMNode.vue';
 import LoopNode from './nodes/LoopNode.vue';
 import MergeNode from './nodes/MergeNode.vue';
 import MessageNode from './nodes/MessageNode.vue';
+import MessagePushNode from './nodes/MessagePushNode.vue';
+import ExcelParseNode from './nodes/ExcelParseNode.vue';
+import WordGenerateNode from './nodes/WordGenerateNode.vue';
 import ParallelNode from './nodes/ParallelNode.vue';
 import QuestionNode from './nodes/QuestionNode.vue';
 import SnowflakeCortexAnalystNode from './nodes/SnowflakeCortexAnalystNode.vue';
@@ -176,6 +185,9 @@ const nodeTypes = {
   question: markRaw(QuestionNode),
   choice: markRaw(ChoiceNode),
   message: markRaw(MessageNode),
+  message_push: markRaw(MessagePushNode),
+  excel_parse: markRaw(ExcelParseNode),
+  word_generate: markRaw(WordGenerateNode),
   confirm: markRaw(ConfirmNode),
   // 意图识别节点
   intent: markRaw(IntentNode),
@@ -390,6 +402,7 @@ const nodeCategories = computed(() => [
       },
     ],
   },
+  /* 暂时隐藏：表单设计
   {
     name: $t('ai-platform.workflow.editor.categories.formDesign'),
     nodes: [
@@ -437,6 +450,7 @@ const nodeCategories = computed(() => [
       },
     ],
   },
+  */
   {
     name: $t('ai-platform.workflow.editor.categories.formData'),
     nodes: [
@@ -612,6 +626,7 @@ const nodeCategories = computed(() => [
       },
     ],
   },
+  /* 暂时隐藏：应用管理
   {
     name: $t('ai-platform.workflow.editor.categories.appManage'),
     nodes: [
@@ -641,6 +656,8 @@ const nodeCategories = computed(() => [
       },
     ],
   },
+  */
+  /* 暂时隐藏：仪表盘
   {
     name: $t('ai-platform.workflow.editor.categories.dashboard'),
     icon: 'LayoutDashboard',
@@ -675,6 +692,37 @@ const nodeCategories = computed(() => [
         label: getNodeLabel('system_summary'),
         icon: 'ClipboardCheck',
         color: 'cyan',
+      },
+    ],
+  },
+  */
+  {
+    name: $t('ai-platform.workflow.editor.categories.dataProcess'),
+    icon: 'FileSpreadsheet',
+    color: 'emerald',
+    nodes: [
+      {
+        type: 'excel_parse',
+        label: getNodeLabel('excel_parse'),
+        icon: 'FileSpreadsheet',
+        color: 'emerald',
+      },
+      {
+        type: 'word_generate',
+        label: getNodeLabel('word_generate'),
+        icon: 'FileText',
+        color: 'blue',
+      },
+    ],
+  },
+  {
+    name: $t('ai-platform.workflow.editor.categories.notification'),
+    nodes: [
+      {
+        type: 'message_push',
+        label: getNodeLabel('message_push'),
+        icon: 'Bell',
+        color: 'orange',
       },
     ],
   },
@@ -737,6 +785,10 @@ const iconComponents: Record<string, any> = {
   Workflow,
   // 知识库节点图标
   BookOpen,
+  // 消息推送节点图标
+  Bell,
+  // Excel 解析节点图标
+  FileSpreadsheet,
 };
 
 // 过滤后的节点分类
@@ -1590,18 +1642,25 @@ const loadDefinitionToCanvas = async (definition: any) => {
 
   if (definition.nodes && definition.nodes.length > 0) {
     // 清除节点的执行状态，并确保 position 格式正确
-    const cleanedNodes = definition.nodes.map((node: any) => ({
-      ...node,
-      position: {
-        x: Number(node.position?.x) || 0,
-        y: Number(node.position?.y) || 0,
-      },
-      data: {
-        ...node.data,
-        executionStatus: undefined,
-        executionResult: undefined,
-      },
-    }));
+    const cleanedNodes = definition.nodes.map((node: any) => {
+      const resolvedLabel = String(
+        node.data?.label || node.label || '',
+      ).trim();
+      return {
+        ...node,
+        label: resolvedLabel,
+        position: {
+          x: Number(node.position?.x) || 0,
+          y: Number(node.position?.y) || 0,
+        },
+        data: {
+          ...node.data,
+          label: resolvedLabel,
+          executionStatus: undefined,
+          executionResult: undefined,
+        },
+      };
+    });
     addNodes(cleanedNodes);
   }
 
@@ -1644,6 +1703,26 @@ const loadDefinitionToCanvas = async (definition: any) => {
   // 最后调用 fitView 确保视图正确
   await nextTick();
   fitView();
+};
+
+const applyRagWorkflowTemplate = async () => {
+  try {
+    await ElMessageBox.confirm(
+      $t('ai-platform.workflow.editor.ragTemplate.confirm'),
+      $t('ai-platform.workflow.editor.ragTemplate.title'),
+      { type: 'info' },
+    );
+    const definition = buildRagWorkflowTemplate({
+      start: getNodeLabel('start'),
+      knowledgeRetrieval: getNodeLabel('knowledge_retrieval'),
+      llm: getNodeLabel('llm'),
+      end: getNodeLabel('end'),
+    });
+    await loadDefinitionToCanvas(definition);
+    ElMessage.success($t('ai-platform.workflow.editor.ragTemplate.applied'));
+  } catch {
+    // user cancelled
+  }
 };
 
 onMounted(async () => {
@@ -1748,6 +1827,190 @@ const validateWorkflow = (): ValidationError[] => {
       });
     }
 
+    if (node.type === 'http') {
+      const bodyType = node.data?.body_type || 'json';
+      const method = (node.data?.method || 'GET').toUpperCase();
+      if (
+        ['POST', 'PUT', 'PATCH'].includes(method) &&
+        bodyType === 'json' &&
+        typeof node.data?.body === 'string' &&
+        node.data.body.trim() &&
+        !node.data.body.includes('{{')
+      ) {
+        try {
+          JSON.parse(node.data.body);
+        } catch {
+          errors.push({
+            nodeId: node.id,
+            nodeLabel,
+            message: $t('ai-platform.workflow.editor.validation.httpInvalidJson'),
+          });
+        }
+      }
+      if (node.data?.auth_type === 'basic_auth' && !node.data?.auth_config?.username) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.httpBasicAuthNoUser'),
+        });
+      }
+      if (
+        node.data?.auth_type === 'api_key' &&
+        !node.data?.auth_config?.key_name &&
+        !node.data?.auth_key
+      ) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.httpApiKeyNoName'),
+        });
+      }
+    }
+
+    if (node.type === 'message_push') {
+      const recipientType = node.data?.recipientType;
+
+      if (!node.data?.title?.trim()) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.messagePushNoTitle'),
+        });
+      }
+      if (!node.data?.content?.trim()) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t(
+            'ai-platform.workflow.editor.validation.messagePushNoContent',
+          ),
+        });
+      }
+      if (
+        ['user', 'role', 'department'].includes(recipientType) &&
+        (!node.data?.recipients || node.data.recipients.length === 0)
+      ) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t(
+            'ai-platform.workflow.editor.validation.messagePushNoRecipients',
+          ),
+        });
+      }
+      if (recipientType === 'variable' && !node.data?.recipientVariable?.trim()) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t(
+            'ai-platform.workflow.editor.validation.messagePushNoVariable',
+          ),
+        });
+      }
+      if (recipientType === 'form_field') {
+        const hasLegacyField =
+          node.data?.recipientFields?.length ||
+          node.data?.recipientField?.trim() ||
+          node.data?.recipientVariable?.trim();
+        if (!hasLegacyField) {
+          errors.push({
+            nodeId: node.id,
+            nodeLabel,
+            message: $t(
+              'ai-platform.workflow.editor.validation.messagePushNoVariable',
+            ),
+          });
+        }
+      }
+    }
+
+    if (node.type === 'excel_parse') {
+      const fileSource = node.data?.file_source || 'file_id';
+      if (fileSource === 'file_id' && !node.data?.file_id?.trim()) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.excelParseNoFileId'),
+        });
+      }
+      if (fileSource === 'file_url' && !node.data?.file_url?.trim()) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.excelParseNoFileUrl'),
+        });
+      }
+      if (fileSource === 'bytes' && !node.data?.file_variable?.trim()) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.excelParseNoFileVariable'),
+        });
+      }
+      if (
+        node.data?.parse_mode === 'column_mapping' &&
+        (!node.data?.column_mappings || node.data.column_mappings.length === 0)
+      ) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.excelParseNoMappings'),
+        });
+      }
+      if (
+        node.data?.parse_mode === 'range' &&
+        (!node.data?.ranges || node.data.ranges.length === 0)
+      ) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.excelParseNoRanges'),
+        });
+      }
+      const maxRows = node.data?.max_rows;
+      if (maxRows != null && maxRows > 100000) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.excelParseMaxRowsExceeded'),
+        });
+      }
+    }
+
+    if (node.type === 'word_generate') {
+      const mode = node.data?.generate_mode || 'markdown';
+      // filename 后端有默认值 document.docx，新建节点未打开面板时可不强制
+      if (mode === 'template_fill') {
+        if (!(node.data?.template_file_id || '').trim()) {
+          errors.push({
+            nodeId: node.id,
+            nodeLabel,
+            message: $t(
+              'ai-platform.workflow.editor.validation.wordGenerateNoTemplate',
+            ),
+          });
+        }
+      } else {
+        const contentSource = node.data?.content_source || 'variable';
+        const hasContent =
+          contentSource === 'template_string'
+            ? !!(node.data?.content_template || '').trim()
+            : !!(
+                (node.data?.content_variable || '').trim() ||
+                (node.data?.content_template || '').trim()
+              );
+        if (!hasContent) {
+          errors.push({
+            nodeId: node.id,
+            nodeLabel,
+            message: $t(
+              'ai-platform.workflow.editor.validation.wordGenerateNoContent',
+            ),
+          });
+        }
+      }
+    }
+
     // 并行节点必须有多个出边
     if (node.type === 'parallel') {
       const outEdges = edgeList.filter((e) => e.source === node.id);
@@ -1839,6 +2102,55 @@ const validateWorkflow = (): ValidationError[] => {
       }
     }
 
+    if (node.type === 'code') {
+      if (!node.data?.code?.trim()) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t('ai-platform.workflow.editor.validation.codeNoCode'),
+          severity: 'error',
+        });
+      } else if (!isValidWorkflowPythonCode(String(node.data.code))) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t(
+            'ai-platform.workflow.editor.validation.codeInvalidSandbox',
+          ),
+          severity: 'error',
+        });
+      }
+      if (
+        !String(node.data?.output_variable || '').trim() &&
+        !String(node.data?.outputs?.[0]?.variable || '').trim()
+      ) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t(
+            'ai-platform.workflow.editor.validation.codeNoOutputVariable',
+          ),
+          severity: 'error',
+        });
+      }
+      const timeout = Number(node.data?.timeout);
+      if (
+        node.data?.timeout === null ||
+        node.data?.timeout === '' ||
+        (node.data?.timeout !== undefined &&
+          (!Number.isFinite(timeout) || timeout < 1 || timeout > 300))
+      ) {
+        errors.push({
+          nodeId: node.id,
+          nodeLabel,
+          message: $t(
+            'ai-platform.workflow.editor.validation.codeInvalidTimeout',
+          ),
+          severity: 'warning',
+        });
+      }
+    }
+
     if (node.type === 'text_to_sql') {
       if (!node.data?.model_id) {
         errors.push({
@@ -1882,6 +2194,10 @@ const handleSave = async (showMessage = true) => {
   autoSaveStatus.value = 'saving';
 
   const flow = toObject();
+  const chatOutputWarnings = detectChatOutputConflicts(
+    flow.nodes || [],
+    flow.edges || [],
+  );
   try {
     await updateWorkflowApi(workflowId, {
       name: workflow.value.name,
@@ -1892,6 +2208,12 @@ const handleSave = async (showMessage = true) => {
     autoSaveStatus.value = 'saved';
     if (showMessage) {
       ElMessage.success($t('ai-platform.workflow.saveSuccess'));
+      if (chatOutputWarnings.length > 0) {
+        ElMessage.warning({
+          message: chatOutputWarnings[0],
+          duration: 6000,
+        });
+      }
     }
   } catch (error) {
     autoSaveStatus.value = 'unsaved';
@@ -2288,7 +2610,7 @@ const handleNodeComplete = (event: {
 };
 
 const handleBack = () => {
-  router.push(appContextStore.getContextPath('/ai-platform/workflow'));
+  router.push(appContextStore.getContextPath('/logic-engine/workflow'));
 };
 
 // 键盘快捷键
@@ -2362,7 +2684,7 @@ onUnmounted(() => {
             }}</span>
             <span class="text-border">|</span>
             <span class="rounded bg-blue-100 px-1.5 py-0.5 text-blue-600">
-              {{ $t('ai-platform.workflow.editing') }} v{{ workflow.version }}
+              {{ $t('ai-platform.workflow.editing') }}
             </span>
           </div>
         </div>
@@ -2381,6 +2703,9 @@ onUnmounted(() => {
         </span>
         <ElButton type="primary" plain :icon="Upload" @click="handlePublish">
           {{ $t('ai-platform.workflow.editor.toolbar.publish') }}
+        </ElButton>
+        <ElButton :icon="BookOpen" @click="applyRagWorkflowTemplate">
+          {{ $t('ai-platform.workflow.editor.ragTemplate.apply') }}
         </ElButton>
         <ElButton :icon="Clock" @click="showVersionHistory = true">
           {{ $t('ai-platform.workflow.editor.toolbar.versions') }}

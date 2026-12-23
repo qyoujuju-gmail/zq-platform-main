@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""数据库连接信息类型"""
+"""数据库连接信息类型（社区版仅支持平台默认库）"""
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 

@@ -20,7 +20,7 @@ EXPORT_FIELD_KEYS = [
     "api_auth_type", "api_auth_config", "api_retry_count", "api_retry_interval",
     "api_success_condition", "api_proxy", "api_follow_redirects", "api_verify_ssl",
     "sql_content", "db_connection", "db_database", "db_schema", "static_data", "params",
-    "result_type", "list_config", "tree_config", "field_mapping", "chart_config",
+    "result_type", "list_config", "tree_config", "page_config", "field_mapping", "chart_config",
     "cache_enabled", "cache_ttl",
 ]
 
@@ -68,6 +68,7 @@ def _source_to_export_dict(source: DataSource) -> Dict[str, Any]:
         "result_type": source.result_type or "list",
         "list_config": source.list_config or {},
         "tree_config": source.tree_config or {},
+        "page_config": source.page_config or {},
         "field_mapping": source.field_mapping or {},
         "chart_config": source.chart_config or {},
         "cache_enabled": source.cache_enabled or False,
@@ -107,6 +108,7 @@ def _build_import_payload(data: Dict[str, Any]) -> Dict[str, Any]:
         "result_type": "list",
         "list_config": {},
         "tree_config": {},
+        "page_config": {},
         "field_mapping": {},
         "chart_config": {},
         "cache_enabled": False,

@@ -1,6 +1,7 @@
 import type { TableConfig } from '../modules/data-source-config.vue';
 
 import { getDatabaseConfigsApi } from '#/api/core/database-manager';
+import { normalizeDbType as normalizeEngineDbType } from '#/views/_core/database-manager/utils/db-type-capabilities';
 
 /** 将 FormMeta.db_config 同步到 tableConfigs 主表 meta，避免编辑保存落回 default */
 export async function applyFormDbConfigToTableConfigs(
@@ -21,7 +22,7 @@ export async function applyFormDbConfigToTableConfigs(
     const configs = await getDatabaseConfigsApi();
     const conn = configs.find((c) => c.db_name === code);
     if (conn?.db_type) {
-      dbType = conn.db_type;
+      dbType = normalizeEngineDbType(conn.db_type);
     }
   } catch {
     /* 连接列表加载失败时保留默认 PG 类型展示 */

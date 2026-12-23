@@ -5,6 +5,8 @@ import { $t } from '@vben/locales';
 import { defineStore } from 'pinia';
 import { v4 as uuidv4 } from 'uuid';
 
+import { normalizeCustomBlockItem } from '../custom-blocks/normalize';
+
 // 数据来源类型
 export type DataSourceType =
   | 'api'
@@ -14,13 +16,14 @@ export type DataSourceType =
   | 'formData'
   | 'static';
 
-// 表单数据过滤条件的取值来源
-export type FormDataFilterValueSource = 'fixed' | 'field';
-
-// 表单数据过滤条件
+// 表单数据过滤条件（字段联动：本表字段 → 目标表字段）
 export interface FormDataFilter {
   targetField: string; // 目标表单的过滤字段（如 customer_id）
-  sourceField: string; // 当前表单的依赖字段（如 customer）；valueSource='fixed' 时可留空
+  sourceField: string; // 当前表单的依赖字段（如 customer）
+  /** 值来源：field=当前表单字段（缺省），fixed=固定值（本地补丁 §003） */
+  valueSource?: 'field' | 'fixed';
+  /** valueSource='fixed' 时使用的固定值 */
+  fixedValue?: any;
   filterType:
     | 'eq'
     | 'gt'
@@ -32,10 +35,36 @@ export interface FormDataFilter {
     | 'ne'
     | 'not_null' // 过滤类型
     | 'null';
-  /** 取值来源，缺省视为 'field'（兼容旧配置） */
-  valueSource?: FormDataFilterValueSource;
-  /** valueSource='fixed' 时使用的固定值 */
-  fixedValue?: any;
+}
+
+/** 表单数据源过滤模式（对齐列表默认过滤） */
+export type FormDataFilterMode = 'conditions' | 'fieldMapping' | 'sql';
+
+export type FormDataFilterLogic = 'and' | 'or';
+
+export type FormDataFilterValueSource = 'field' | 'fixed' | 'variable';
+
+export type FormDataFilterVariable = 'currentDeptId' | 'currentUserId';
+
+/** 条件模式：目标表字段 + 运算符 + 固定值/变量/本表字段 */
+export interface FormDataFilterCondition {
+  field: string;
+  operator: FormDataFilter['filterType'];
+  valueSource: FormDataFilterValueSource;
+  value?: string;
+  valueVariable?: FormDataFilterVariable;
+  /** valueSource=field 时：本表字段 */
+  sourceField?: string;
+}
+
+/** 表单数据源过滤配置（DataSourceConfig / formSelectorConfig 共用字段） */
+export interface FormDataSourceFilterSettings {
+  formFilterMode?: FormDataFilterMode;
+  formFilterLogic?: FormDataFilterLogic;
+  formFilterSql?: string;
+  formFilterConditions?: FormDataFilterCondition[];
+  /** @legacy 字段联动模式 */
+  formFilters?: FormDataFilter[];
 }
 
 /** 表单选择器 / 下拉选择（表单数据源）关联自动填充配置 */
@@ -146,10 +175,19 @@ export interface DataSourceConfig {
   dataSourceParams?: DataSourceParamConfig[]; // 数据源参数配置
   // 表单数据模式
   formCode?: string; // 表单编码
-  formLabelField?: string; // 显示字段
+  /** @deprecated 兼容旧配置；请优先使用 formLabelFields */
+  formLabelField?: string; // 显示字段（单字段遗留）
+  /** 显示字段（支持多选，按顺序用 formLabelSeparator 拼接） */
+  formLabelFields?: string[];
+  /** 多显示字段拼接符，默认 '-' */
+  formLabelSeparator?: string;
   formValueField?: string; // 值字段
   formDescField?: string; // 描述字段
-  formFilters?: FormDataFilter[]; // 过滤条件列表
+  formFilters?: FormDataFilter[]; // 过滤条件列表（字段联动模式）
+  formFilterMode?: FormDataFilterMode;
+  formFilterLogic?: FormDataFilterLogic;
+  formFilterSql?: string;
+  formFilterConditions?: FormDataFilterCondition[];
   formPageSize?: number; // 分页大小（默认100）
   formEnableSearch?: boolean; // 是否启用远程搜索
   formParentField?: string; // 父节点字段（级联组件使用，默认 parent_id）
@@ -233,6 +271,8 @@ export interface FormItemSchema {
   showCondition?: string;
   // 隐藏条件表达式，例如: model.field_abc === '1'
   hideCondition?: string;
+  // 必填条件表达式：开启必填后，仅在表达式为真时必填
+  requiredCondition?: string;
   // 是否隐藏（直接隐藏开关）
   isHidden?: boolean;
   // 是否隐藏Label
@@ -255,11 +295,27 @@ export interface FormItemSchema {
   formSelectorConfig?: {
     columns?: any[];
     formCode?: string;
+    /** 选择弹窗使用的 list 视图 ID */
+    viewId?: string;
     formFilters?: FormDataFilter[];
+    formFilterMode?: FormDataFilterMode;
+    formFilterLogic?: FormDataFilterLogic;
+    formFilterSql?: string;
+    formFilterConditions?: FormDataFilterCondition[];
+    /** @deprecated 兼容旧配置；请优先使用 labelFields */
     labelField?: string;
+    /** 显示字段（支持多选，按顺序用 labelSeparator 拼接） */
+    labelFields?: string[];
+    /** 多显示字段拼接符，默认 '-' */
+    labelSeparator?: string;
     reverseAutoFill?: ReverseAutoFillConfig;
     searchFields?: any[];
     valueField?: string;
+  };
+  /** 穿梭框最少/最多选中数配置 */
+  transferConfig?: {
+    maxSelected?: number;
+    minSelected?: number;
   };
   // 直接子项，用于 sub-table 等容器组件
   children?: FormItemSchema[];
@@ -300,7 +356,10 @@ export interface TableConfig {
   foreignKey?: string;
   relatedField?: string;
   relationType?: 'one-to-many' | 'one-to-one';
+  /** 主键生成策略：auto_uuid | db_default | form_field */
+  pkStrategy?: 'auto_uuid' | 'db_default' | 'form_field';
   fields: TableField[];
+  meta?: Record<string, any>;
 }
 
 export const useFormDesignStore = defineStore('form-design', () => {
@@ -314,6 +373,9 @@ export const useFormDesignStore = defineStore('form-design', () => {
   const togglePreviewMode = () => {
     previewMode.value = previewMode.value === 'pc' ? 'mobile' : 'pc';
   };
+
+  /** AI 表单设计辅助抽屉打开中（预览画布禁止运行时副作用） */
+  const aiFormPreviewActive = ref(false);
 
   /** 左侧物料面板 / 右侧属性面板收起状态 */
   const leftPanelCollapsed = ref(false);
@@ -487,7 +549,14 @@ export const useFormDesignStore = defineStore('form-design', () => {
       }
       activeId.value = id;
     } else {
-      // 普通点击：单选
+      // 普通点击：单选（选中项未变时不重复触发，避免 DatePicker 等弹层更新冲突）
+      if (
+        activeId.value === id &&
+        selectedIds.value.size === 1 &&
+        selectedIds.value.has(id)
+      ) {
+        return;
+      }
       activeId.value = id;
       selectedIds.value.clear();
       selectedIds.value.add(id);
@@ -650,11 +719,14 @@ export const useFormDesignStore = defineStore('form-design', () => {
   /** 纯布局容器：不自动生成 field，避免脚本编辑器误识别为表单字段 */
   const CONTAINER_NO_AUTO_FIELD_TYPES = new Set([
     'collapse',
+    'custom-block',
     'divider',
     'grid',
     'spacer',
     'steps',
     'tabs',
+    'zq-collapse',
+    'zq-tabs',
     'title',
   ]);
 
@@ -693,6 +765,9 @@ export const useFormDesignStore = defineStore('form-design', () => {
       }
       if (item.children) {
         item.children = item.children.map((child: any) => generateIds(child));
+      }
+      if (item.type === 'custom-block') {
+        normalizeCustomBlockItem(item);
       }
       return item;
     }
@@ -897,6 +972,7 @@ export const useFormDesignStore = defineStore('form-design', () => {
     addTemplate,
     previewMode,
     togglePreviewMode,
+    aiFormPreviewActive,
     leftPanelCollapsed,
     rightPanelCollapsed,
     toggleLeftPanel,

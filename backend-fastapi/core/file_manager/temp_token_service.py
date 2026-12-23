@@ -30,6 +30,9 @@ class FileAccessTokenService:
         user_id: Optional[str] = None,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
+        purpose: str = 'stream',
+        share_link_id: Optional[str] = None,
+        commit: bool = True,
     ) -> FileAccessToken:
         """
         创建临时访问令牌
@@ -41,6 +44,9 @@ class FileAccessTokenService:
             user_id: 用户ID
             ip_address: IP地址
             user_agent: User Agent
+            purpose: 用途 stream / onlyoffice / share
+            share_link_id: 分享链接ID（purpose=share 时）
+            commit: 是否立即提交（False 时仅 flush，便于外层事务）
         
         Returns:
             FileAccessToken: 临时访问令牌对象
@@ -55,10 +61,16 @@ class FileAccessTokenService:
             user_id=user_id,
             ip_address=ip_address,
             user_agent=user_agent,
+            purpose=purpose or 'stream',
+            share_link_id=share_link_id,
         )
         db.add(token_obj)
-        await db.commit()
-        await db.refresh(token_obj)
+        if commit:
+            await db.commit()
+            await db.refresh(token_obj)
+        else:
+            await db.flush()
+            await db.refresh(token_obj)
         return token_obj
 
     @classmethod
@@ -66,6 +78,7 @@ class FileAccessTokenService:
         cls,
         db: AsyncSession,
         token: str,
+        purpose: Optional[str] = None,
     ) -> Optional[FileAccessToken]:
         """
         验证令牌并返回令牌对象
@@ -73,15 +86,19 @@ class FileAccessTokenService:
         Args:
             db: 数据库会话
             token: 令牌字符串
+            purpose: 若指定则校验用途
         
         Returns:
             Optional[FileAccessToken]: 如果令牌有效返回令牌对象，否则返回None
         """
-        query = select(FileAccessToken).where(
+        conditions = [
             FileAccessToken.token == token,
             FileAccessToken.is_deleted == False,  # noqa: E712
             FileAccessToken.expires_at > datetime.utcnow(),
-        )
+        ]
+        if purpose is not None:
+            conditions.append(FileAccessToken.purpose == purpose)
+        query = select(FileAccessToken).where(*conditions)
         result = await db.execute(query)
         return result.scalar_one_or_none()
 
@@ -194,4 +211,29 @@ class FileAccessTokenService:
             count += 1
         
         await db.commit()
+        return count
+
+    @classmethod
+    async def revoke_share_link_tokens(
+        cls,
+        db: AsyncSession,
+        share_link_id: str,
+        *,
+        commit: bool = True,
+    ) -> int:
+        """撤销某分享链接签发的全部临时令牌"""
+        if not share_link_id:
+            return 0
+        query = select(FileAccessToken).where(
+            FileAccessToken.share_link_id == share_link_id,
+            FileAccessToken.is_deleted == False,  # noqa: E712
+        )
+        result = await db.execute(query)
+        tokens = result.scalars().all()
+        count = 0
+        for token in tokens:
+            token.is_deleted = True
+            count += 1
+        if commit and count:
+            await db.commit()
         return count

@@ -13,7 +13,7 @@ import {
   LanguageToggle,
   PreferencesButton,
   ThemeToggle,
-  TimezoneButton,
+  // TimezoneButton,
 } from '../../widgets';
 
 interface Props {
@@ -67,12 +67,13 @@ const rightSlots = computed(() => {
       name: 'language-toggle',
     });
   }
-  if (preferences.widget.timezone) {
-    list.push({
-      index: REFERENCE_VALUE + 40,
-      name: 'timezone',
-    });
-  }
+  // 暂时不需要 header 时区切换
+  // if (preferences.widget.timezone) {
+  //   list.push({
+  //     index: REFERENCE_VALUE + 40,
+  //     name: 'timezone',
+  //   });
+  // }
   if (preferences.widget.fullscreen) {
     list.push({
       index: REFERENCE_VALUE + 50,
@@ -173,9 +174,11 @@ function clearPreferencesAndLogout() {
         <template v-else-if="slot.name === 'fullscreen'">
           <VbenFullScreen class="mr-1" />
         </template>
+        <!-- 暂时不需要 header 时区切换
         <template v-else-if="slot.name === 'timezone'">
           <TimezoneButton class="mr-1 mt-[2px]" />
         </template>
+        -->
       </slot>
     </template>
   </div>

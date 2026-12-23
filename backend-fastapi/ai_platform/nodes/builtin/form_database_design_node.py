@@ -485,7 +485,7 @@ class FormDatabaseDesignNode(BaseNode):
                     'title': '数据库类型',
                     'description': '由数据库连接自动解析，一般无需手动修改',
                     'default': 'postgresql',
-                    'enum': ['postgresql', 'mysql', 'oracle', 'sqlserver'],
+                    'enum': ['postgresql', 'mysql', 'oracle', 'sqlserver', 'dameng'],
                     'x-component': 'Select',
                 },
                 'auto_add_system_fields': {

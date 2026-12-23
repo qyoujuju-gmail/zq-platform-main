@@ -65,26 +65,58 @@ class PreferenceManager {
     }
     // 初始化存储管理器
     this.cache = new StorageManager({ prefix: namespace });
-    // 合并初始偏好设置：overrides 优先级最高
+    const mergedPreference = this.buildMergedPreferences(overrides);
+
+    // 更新偏好设置
+    this.updatePreferences(mergedPreference);
+
+    this.setupWatcher();
+
+    this.initPlatform();
+    // 标记为已初始化
+    this.isInitialized = true;
+  }
+
+  /**
+   * SPA 内切换主应用 / 子应用时，重绑 namespace 并全量替换偏好状态。
+   * 与 initPreferences 使用相同的合并与品牌强制规则，避免残留上一应用主题。
+   */
+  public async switchPreferencesContext({
+    namespace,
+    overrides,
+  }: InitialOptions) {
+    if (!this.isInitialized) {
+      await this.initPreferences({ namespace, overrides });
+      return;
+    }
+
+    this.cache = new StorageManager({ prefix: namespace });
+    const mergedPreference = this.buildMergedPreferences(overrides);
+
+    // 全量替换顶层偏好对象，避免 updatePreferences 与旧状态深合并残留
+    Object.assign(this.state, mergedPreference);
+    updateCSSVariables(this.state);
+    this.updateColorMode(this.state);
+    this.savePreferences(this.state);
+  }
+
+  /**
+   * 合并 defaults / overrides / localStorage，并强制品牌相关字段以后端为准。
+   */
+  private buildMergedPreferences(
+    overrides?: DeepPartial<Preferences>,
+  ): Preferences {
     this.initialPreferences = merge({}, overrides, defaultPreferences);
 
-    // 加载并合并当前存储的偏好设置
-    // 优先级规则：
-    // - 应用名称(app.name)和logo：后端配置优先（确保品牌一致性）
-    // - 其他配置：localStorage缓存优先（保留用户个性化设置）
     const cachedPreferences = this.loadCachedPreferences() || {};
-    
-    // 先合并：localStorage > overrides > defaults
+    // localStorage > overrides > defaults
     const mergedPreference = merge(
       {},
       cachedPreferences,
       overrides,
       defaultPreferences,
     );
-    
-    // 特殊处理：以下配置始终使用后端配置（如果有）
-    // - 应用名称、默认首页路径、启用偏好设置：确保应用行为一致性
-    // - Logo：确保品牌一致性
+
     if (overrides?.app?.name) {
       mergedPreference.app.name = overrides.app.name;
     }
@@ -101,14 +133,7 @@ class PreferenceManager {
       mergedPreference.logo.enable = overrides.logo.enable;
     }
 
-    // 更新偏好设置
-    this.updatePreferences(mergedPreference);
-
-    this.setupWatcher();
-
-    this.initPlatform();
-    // 标记为已初始化
-    this.isInitialized = true;
+    return mergedPreference;
   }
 
   /**

@@ -1,0 +1,608 @@
+/* Video.js 官方风格控制条：悬浮圆角条 + SVG 图标 */
+.zq-videojs-player {
+  position: relative;
+  width: 100%;
+}
+
+.zq-videojs-player.is-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  height: auto;
+  max-height: min(70vh, 540px);
+  /* max-height 生效时同步收窄宽度，避免撑破 16:9 */
+  max-width: min(100%, calc(min(70vh, 540px) * 16 / 9));
+  margin-inline: auto;
+  background-color: #000;
+}
+
+.zq-videojs-player.is-audio {
+  width: 100%;
+  height: 3.75rem;
+  max-width: none;
+  background: transparent;
+}
+
+.zq-videojs-player .video-js {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    Arial,
+    sans-serif;
+  color: #fff;
+  background-color: #000;
+}
+
+/* 音频：透明底 + 深色控制条，适配律动卡片 */
+.zq-videojs-player.is-audio .video-js {
+  color: #fff;
+  background: transparent !important;
+}
+
+.zq-videojs-player.is-audio .video-js .vjs-tech {
+  display: none;
+}
+
+.zq-videojs-player.is-audio .video-js .vjs-poster,
+.zq-videojs-player.is-audio .video-js .vjs-loading-spinner,
+.zq-videojs-player.is-audio .video-js .vjs-big-play-button,
+.zq-videojs-player.is-audio .video-js .vjs-text-track-display,
+.zq-videojs-player.is-audio .video-js .vjs-modal-dialog {
+  display: none !important;
+}
+
+.zq-videojs-player .video-js .vjs-tech {
+  object-fit: contain;
+}
+
+/* —— 大播放按钮 —— */
+.zq-videojs-player .video-js .vjs-big-play-button {
+  top: 50%;
+  left: 50%;
+  width: 2.2em;
+  height: 2.2em;
+  margin: 0;
+  line-height: 2.2em;
+  border: 0;
+  border-radius: 50%;
+  background-color: rgb(0 0 0 / 55%);
+  opacity: 0.92;
+  transform: translate(-50%, -50%);
+}
+
+.zq-videojs-player .video-js:hover .vjs-big-play-button,
+.zq-videojs-player .video-js .vjs-big-play-button:focus {
+  background-color: rgb(0 0 0 / 72%);
+  opacity: 1;
+}
+
+.zq-videojs-player .video-js .vjs-big-play-button .vjs-icon-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* —— 悬浮圆角控制条（官方风格） —— */
+.zq-videojs-player .video-js .vjs-control-bar {
+  display: flex !important;
+  gap: 0.15em;
+  align-items: center;
+  height: 3.25em;
+  padding: 0 0.65em;
+  font-size: 13px;
+  background-color: rgb(28 28 28 / 72%);
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 35%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  /* 悬浮：不贴底；允许音量/倍速向上弹出 */
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: auto;
+  overflow: visible;
+}
+
+.zq-videojs-player.is-audio .video-js .vjs-control-bar {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3.25em;
+  color: #fff;
+  background-color: rgb(20 20 22 / 92%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 28%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.zq-videojs-player.is-audio .video-js .vjs-playback-rate-value {
+  color: #fff !important;
+}
+
+.zq-videojs-player.is-audio .video-js .vjs-play-progress {
+  background-color: var(--el-color-primary);
+}
+
+.zq-videojs-player.is-audio .video-js .vjs-progress-holder {
+  background-color: rgb(255 255 255 / 22%);
+}
+
+.zq-videojs-player.is-audio .video-js .vjs-volume-level {
+  background-color: var(--el-color-primary);
+}
+
+.zq-videojs-player.is-audio
+  .video-js
+  .vjs-slider-vertical
+  .vjs-volume-level::before {
+  background-color: var(--el-color-primary);
+}
+
+.zq-videojs-player.is-audio
+  .video-js
+  .vjs-volume-panel
+  .vjs-volume-control.vjs-volume-vertical,
+.zq-videojs-player.is-audio
+  .video-js
+  .vjs-playback-rate
+  .vjs-menu
+  .vjs-menu-content {
+  background-color: rgb(22 22 22 / 96%) !important;
+}
+
+/* 控制按钮：图标在热区内水平/垂直居中 */
+.zq-videojs-player .video-js .vjs-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.4em;
+  height: 100%;
+  text-align: center;
+}
+
+.zq-videojs-player .video-js .vjs-control.vjs-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.zq-videojs-player .video-js .vjs-button > .vjs-icon-placeholder,
+.zq-videojs-player .video-js .vjs-button > .vjs-svg-icon {
+  position: static !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  line-height: 1;
+}
+
+.zq-videojs-player .video-js .vjs-button > .vjs-icon-placeholder::before {
+  position: static !important;
+  display: block;
+  width: auto;
+  height: auto;
+  font-size: 1.35em;
+  line-height: 1;
+}
+
+.zq-videojs-player .video-js.vjs-svg-icons-enabled .vjs-svg-icon {
+  width: 1.35em;
+  height: 1.35em;
+  fill: currentcolor;
+}
+
+.zq-videojs-player .video-js.vjs-svg-icons-enabled .vjs-button > .vjs-svg-icon {
+  width: 100%;
+  height: 100%;
+}
+
+.zq-videojs-player .video-js.vjs-svg-icons-enabled .vjs-button > .vjs-svg-icon svg {
+  display: block;
+  width: 1.35em;
+  height: 1.35em;
+  margin: auto;
+}
+
+.zq-videojs-player .video-js .vjs-control:hover,
+.zq-videojs-player .video-js .vjs-control:focus {
+  text-shadow: none;
+}
+
+/* 时间：当前 / 剩余 */
+.zq-videojs-player .video-js .vjs-time-control {
+  display: block;
+  flex: none;
+  min-width: 0;
+  width: auto;
+  padding: 0 0.4em;
+  font-size: 1em;
+  font-variant-numeric: tabular-nums;
+  line-height: 3.25em;
+}
+
+.zq-videojs-player .video-js .vjs-current-time,
+.zq-videojs-player .video-js .vjs-remaining-time {
+  display: block;
+}
+
+.zq-videojs-player .video-js .vjs-duration,
+.zq-videojs-player .video-js .vjs-time-divider {
+  display: none;
+}
+
+/* 进度条居中拉伸 */
+.zq-videojs-player .video-js .vjs-progress-control {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  width: auto;
+  min-width: 3em;
+  height: 100%;
+}
+
+.zq-videojs-player .video-js .vjs-progress-holder {
+  height: 0.22em;
+  margin: 0 0.35em;
+  background-color: rgb(255 255 255 / 28%);
+  border-radius: 999px;
+}
+
+.zq-videojs-player .video-js .vjs-play-progress,
+.zq-videojs-player .video-js .vjs-load-progress,
+.zq-videojs-player .video-js .vjs-load-progress div {
+  border-radius: 999px;
+}
+
+.zq-videojs-player .video-js .vjs-play-progress {
+  background-color: #fff;
+}
+
+.zq-videojs-player .video-js .vjs-load-progress {
+  background: rgb(255 255 255 / 22%);
+}
+
+.zq-videojs-player .video-js .vjs-load-progress div {
+  background: rgb(255 255 255 / 28%);
+}
+
+/* SVG 模式下隐藏进度条圆点图标，贴近官方细线条 */
+.zq-videojs-player .video-js.vjs-svg-icons-enabled .vjs-play-progress::before,
+.zq-videojs-player .video-js .vjs-play-progress .vjs-svg-icon,
+.zq-videojs-player .video-js .vjs-play-progress .vjs-icon-placeholder {
+  display: none !important;
+}
+
+.zq-videojs-player .video-js .vjs-progress-control:hover .vjs-progress-holder {
+  font-size: 1.05em;
+  height: 0.28em;
+}
+
+/* 音量 / 倍速：统一弹出层表面 */
+.zq-videojs-player .video-js .vjs-volume-panel,
+.zq-videojs-player .video-js .vjs-volume-panel.vjs-volume-panel-vertical {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.4em;
+  overflow: visible;
+}
+
+.zq-videojs-player .video-js .vjs-volume-panel .vjs-mute-control {
+  width: 100%;
+  height: 100%;
+}
+
+/* 播放模式：与倍速同宽同位、同图标尺度 */
+.zq-videojs-player .video-js .vjs-playback-mode-control {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.5em;
+  height: 100%;
+  margin-left: -0.15em;
+  overflow: visible;
+  color: #fff;
+}
+
+.zq-videojs-player .video-js .vjs-playback-mode-control .media-play-mode-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+}
+
+.zq-videojs-player
+  .video-js
+  .vjs-playback-mode-control
+  .media-play-mode-trigger:hover,
+.zq-videojs-player
+  .video-js
+  .vjs-playback-mode-control
+  .media-play-mode-trigger:focus {
+  color: #fff;
+  background: transparent;
+  text-shadow: none;
+}
+
+.zq-videojs-player
+  .video-js
+  .vjs-playback-mode-control
+  .media-play-mode-trigger__icon {
+  display: block;
+  width: 1.35em;
+  height: 1.35em;
+  flex-shrink: 0;
+}
+
+.zq-videojs-player .video-js .vjs-playback-rate {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5em;
+  margin-left: -0.15em;
+  overflow: visible;
+}
+
+.zq-videojs-player .video-js .vjs-playback-rate > .vjs-menu-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.zq-videojs-player .video-js .vjs-playback-rate .vjs-playback-rate-value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.82em !important;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1 !important;
+  color: #fff;
+  pointer-events: none;
+}
+
+.zq-videojs-player .video-js .vjs-playback-rate .vjs-svg-icon {
+  display: none;
+}
+
+/* 倍速弹出卡片表面（与音量一致） */
+.zq-videojs-player
+  .video-js
+  .vjs-playback-rate
+  .vjs-menu
+  .vjs-menu-content {
+  width: 3.25em;
+  background-color: rgb(22 22 22 / 96%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* 去掉 Video.js 默认竖向音量背景，避免双层叠色/顶部分割线 */
+.zq-videojs-player .video-js .vjs-volume-vertical,
+.zq-videojs-player .video-js .vjs-volume-control.vjs-volume-vertical {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* 音量竖向滑块：单一卡片背景 + 底部透明桥接 */
+.zq-videojs-player
+  .video-js
+  .vjs-volume-panel
+  .vjs-volume-control.vjs-volume-vertical {
+  position: absolute !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: calc(100% + 0.45em) !important;
+  left: 50% !important;
+  z-index: 3;
+  box-sizing: border-box;
+  width: 3.25em !important;
+  height: 8.25em !important;
+  padding: 0.75em 0;
+  margin: 0 !important;
+  background-color: rgb(22 22 22 / 96%) !important;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transform: translateX(-50%);
+}
+
+/* 底部透明桥接：视觉有间距，鼠标可连续移动 */
+.zq-videojs-player
+  .video-js
+  .vjs-volume-panel
+  .vjs-volume-control.vjs-volume-vertical::after {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
+  height: 0.5em;
+  content: '';
+}
+
+.zq-videojs-player
+  .video-js
+  .vjs-volume-panel.vjs-hover
+  .vjs-volume-control.vjs-volume-vertical,
+.zq-videojs-player
+  .video-js
+  .vjs-volume-panel:active
+  .vjs-volume-control.vjs-volume-vertical,
+.zq-videojs-player
+  .video-js
+  .vjs-volume-panel:focus
+  .vjs-volume-control.vjs-volume-vertical,
+.zq-videojs-player
+  .video-js
+  .vjs-volume-panel
+  .vjs-mute-control:hover
+  ~ .vjs-volume-control.vjs-volume-vertical,
+.zq-videojs-player
+  .video-js
+  .vjs-volume-panel
+  .vjs-volume-control.vjs-volume-vertical.vjs-slider-active {
+  position: absolute !important;
+  bottom: calc(100% + 0.45em) !important;
+  left: 50% !important;
+  background-color: rgb(22 22 22 / 96%) !important;
+  transform: translateX(-50%);
+}
+
+/* 主流竖向音量条：较粗轨道 + 填充 + 圆形滑块 */
+.zq-videojs-player .video-js .vjs-volume-bar.vjs-slider-vertical {
+  position: relative;
+  z-index: 1;
+  width: 4px;
+  height: 5.75em;
+  margin: 0.85em auto;
+  background-color: rgb(255 255 255 / 22%);
+  border-radius: 999px;
+  box-shadow: none;
+}
+
+.zq-videojs-player .video-js .vjs-slider-vertical .vjs-volume-level {
+  width: 4px;
+  background-color: #fff;
+  border-radius: 999px;
+}
+
+.zq-videojs-player
+  .video-js.vjs-svg-icons-enabled
+  .vjs-volume-level
+  .vjs-svg-icon {
+  display: none !important;
+}
+
+.zq-videojs-player
+  .video-js.vjs-svg-icons-enabled
+  .vjs-slider-vertical
+  .vjs-volume-level::before,
+.zq-videojs-player .video-js .vjs-slider-vertical .vjs-volume-level::before {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  z-index: 2;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  content: '' !important;
+  background-color: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 40%);
+  transform: translateX(-50%);
+  font-size: 0;
+  line-height: 0;
+}
+
+/* 倍速菜单：贴住按钮上方，底部透明桥接避免空隙丢 hover */
+.zq-videojs-player .video-js .vjs-playback-rate .vjs-menu {
+  bottom: 100%;
+  left: 50%;
+  width: 3.25em;
+  height: 0;
+  margin-bottom: 0;
+  transform: translateX(-50%);
+}
+
+.zq-videojs-player
+  .video-js
+  .vjs-playback-rate
+  .vjs-menu
+  .vjs-menu-content {
+  bottom: 0.55em;
+  max-height: none;
+  padding: 0.35em 0;
+  overflow: visible;
+}
+
+.zq-videojs-player
+  .video-js
+  .vjs-playback-rate
+  .vjs-menu
+  .vjs-menu-content::after {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
+  height: 0.55em;
+  content: '';
+}
+
+.zq-videojs-player .video-js .vjs-menu li {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.1em 0;
+  font-size: 0.8em;
+  line-height: 1.75em;
+  text-align: center;
+  text-transform: none;
+}
+
+.zq-videojs-player .video-js .vjs-playback-rate .vjs-menu li {
+  font-size: 0.8em;
+}
+
+.zq-videojs-player .video-js .vjs-playback-rate .vjs-menu .vjs-menu-item-text {
+  flex: none;
+  text-align: center;
+}
+
+.zq-videojs-player .video-js .vjs-menu li.vjs-menu-item:focus,
+.zq-videojs-player .video-js .vjs-menu li.vjs-menu-item:hover {
+  background-color: rgb(255 255 255 / 12%);
+}
+
+.zq-videojs-player .video-js .vjs-menu li.vjs-selected,
+.zq-videojs-player .video-js .vjs-menu li.vjs-selected:focus,
+.zq-videojs-player .video-js .vjs-menu li.vjs-selected:hover {
+  background-color: rgb(255 255 255 / 18%);
+  color: #fff;
+}
+
+/* 快进 / 快退 */
+.zq-videojs-player .video-js .vjs-skip-backward-10,
+.zq-videojs-player .video-js .vjs-skip-forward-10 {
+  cursor: pointer;
+}
+
+/* 隐藏无关默认控件 */
+.zq-videojs-player .video-js .vjs-custom-control-spacer {
+  display: none;
+}

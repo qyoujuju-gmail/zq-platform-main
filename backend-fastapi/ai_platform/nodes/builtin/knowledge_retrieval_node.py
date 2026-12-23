@@ -70,8 +70,11 @@ class KnowledgeRetrievalNode(BaseNode):
             retrieval_mode = self.config.get('retrieval_mode', None)
             rerank_enabled = self.config.get('rerank_enabled', None)
             rerank_model_id = self.config.get('rerank_model_id', None)
-            output_variable = self.config.get('output_variable', 'knowledge_results')
-            context_variable = self.config.get('context_variable', 'knowledge_context')
+            re_chat = bool(self.config.get('re_chat') or context.get_variable('re_chat', False))
+            exclude_segment_ids = list(self.config.get('exclude_segment_ids') or [])
+            exclude_paragraph_ids = list(self.config.get('exclude_paragraph_ids') or [])
+            output_variable = (self.config.get('output_variable') or '').strip() or 'knowledge_results'
+            context_variable = (self.config.get('context_variable') or '').strip() or 'knowledge_context'
             context_template = self.config.get('context_template', '')
 
             if not knowledge_base_ids:
@@ -90,7 +93,6 @@ class KnowledgeRetrievalNode(BaseNode):
                     elapsed_time=int((time.time() - start_time) * 1000),
                 )
 
-            # 调用检索服务
             db = context.db_session
             if not db:
                 return NodeResult(
@@ -99,6 +101,21 @@ class KnowledgeRetrievalNode(BaseNode):
                     elapsed_time=int((time.time() - start_time) * 1000),
                 )
 
+            conversation_id = context.metadata.get('conversation_id')
+            if re_chat and conversation_id:
+                from ai_platform.knowledge.services.rechat_service import collect_exclude_ids_from_conversation
+                history_segment_ids, history_paragraph_ids = await collect_exclude_ids_from_conversation(
+                    db,
+                    str(conversation_id),
+                    query,
+                )
+                exclude_segment_ids = list({*exclude_segment_ids, *history_segment_ids})
+                exclude_paragraph_ids = list({*exclude_paragraph_ids, *history_paragraph_ids})
+
+            from ai_platform.knowledge.services.rag_context_service import (
+                build_knowledge_retrieval_output,
+                log_retrieval,
+            )
             from ai_platform.knowledge.services.retrieval_service import RetrievalService
 
             service = RetrievalService(db)
@@ -110,49 +127,46 @@ class KnowledgeRetrievalNode(BaseNode):
                 retrieval_mode=retrieval_mode,
                 rerank_enabled=rerank_enabled,
                 rerank_model_id=rerank_model_id,
+                exclude_segment_ids=exclude_segment_ids or None,
+                exclude_paragraph_ids=exclude_paragraph_ids or None,
             )
 
-            # 构建结果列表
-            result_list = []
-            for r in results:
-                result_list.append({
-                    'segment_id': r.segment_id,
-                    'document_id': r.document_id,
-                    'document_name': r.document_name,
-                    'knowledge_base_id': r.knowledge_base_id,
-                    'knowledge_base_name': r.knowledge_base_name,
-                    'content': r.content,
-                    'score': r.score,
-                    'token_count': r.token_count,
-                })
+            elapsed_ms = int((time.time() - start_time) * 1000)
+            try:
+                await log_retrieval(
+                    db,
+                    query=query,
+                    knowledge_base_ids=knowledge_base_ids,
+                    results=results,
+                    retrieval_mode=retrieval_mode,
+                    top_k=top_k,
+                    score_threshold=score_threshold,
+                    rerank_enabled=rerank_enabled,
+                    elapsed_time=elapsed_ms,
+                    source='workflow',
+                )
+            except Exception as log_error:
+                logger.warning('记录工作流检索日志失败: %s', log_error)
 
-            # 构建上下文文本
             if context_template:
-                # 自定义模板
                 context_text = context.resolve_template(context_template)
+                output_payload = build_knowledge_retrieval_output(
+                    query,
+                    results,
+                    context_text=context_text,
+                )
             else:
-                # 默认：拼接所有检索结果内容
-                context_parts = []
-                for i, r in enumerate(result_list, 1):
-                    context_parts.append(
-                        f"[{i}] (来源: {r['document_name']}, 相似度: {r['score']:.2f})\n{r['content']}"
-                    )
-                context_text = '\n\n'.join(context_parts)
+                output_payload = build_knowledge_retrieval_output(query, results)
 
-            elapsed_time = int((time.time() - start_time) * 1000)
+            elapsed_time = elapsed_ms
 
             return NodeResult(
                 success=True,
-                output={
-                    'results': result_list,
-                    'context': context_text,
-                    'total': len(result_list),
-                    'query': query,
-                },
+                output=output_payload,
                 output_variables={
-                    output_variable: result_list,
-                    context_variable: context_text,
-                    f'{output_variable}_total': len(result_list),
+                    output_variable: output_payload['results'],
+                    context_variable: output_payload['context'],
+                    f'{output_variable}_total': output_payload['total'],
                 },
                 elapsed_time=elapsed_time,
                 metadata={
@@ -162,7 +176,7 @@ class KnowledgeRetrievalNode(BaseNode):
                     'score_threshold': score_threshold,
                     'retrieval_mode': retrieval_mode,
                     'rerank_enabled': rerank_enabled,
-                    'result_count': len(result_list),
+                    'result_count': output_payload['total'],
                 },
             )
 

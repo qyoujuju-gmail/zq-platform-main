@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { ZqDialog } from '#/components/zq-dialog';
+import type { CodeEditorExpose } from '#/components/zq-form/code-editor/types';
+
+import { computed, nextTick, ref, watch } from 'vue';
 
 import { $t } from '@vben/locales';
 
@@ -7,8 +10,8 @@ import { ElScrollbar, ElTag, ElTooltip } from 'element-plus';
 
 import ScriptEditorDocItems from '#/components/form-design/components/ScriptEditorDocItems.vue';
 import ScriptEditorDocSection from '#/components/form-design/components/ScriptEditorDocSection.vue';
-import { ZqDialog } from '#/components/zq-dialog';
-import { CodeEditor } from '#/components/zq-form/code-editor';
+
+import { CodeEditor, CodeEditorToolbar } from '#/components/zq-form/code-editor';
 
 interface FieldInfo {
   field: string;
@@ -28,10 +31,18 @@ const emit = defineEmits<{
 
 const visible = ref(false);
 const localCode = ref('');
+const codeEditorRef = ref<CodeEditorExpose | null>(null);
+const codeEditorToolbarRef = ref<InstanceType<typeof CodeEditorToolbar> | null>(
+  null,
+);
 
 const open = () => {
   localCode.value = props.modelValue || '';
   visible.value = true;
+  nextTick(() => {
+    codeEditorToolbarRef.value?.resetHistoryState();
+    codeEditorRef.value?.refreshLayout();
+  });
 };
 
 const handleConfirm = () => {
@@ -56,6 +67,14 @@ const insertFieldRef = (field: string) => {
 const insertVariable = (name: string) => {
   localCode.value += `:${name}`;
 };
+
+function handleHistoryChange(state: { canRedo: boolean; canUndo: boolean }) {
+  codeEditorToolbarRef.value?.handleHistoryChange(state);
+}
+
+function handleClearCode() {
+  localCode.value = '';
+}
 
 const variableItems = computed(() => [
   {
@@ -172,9 +191,22 @@ defineExpose({ open });
         </ElScrollbar>
       </div>
 
-      <div class="flex flex-1 flex-col overflow-hidden">
-        <div class="flex-1 overflow-auto p-2">
+      <div class="my-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[8px] border border-[var(--el-border-color-lighter)]">
+        <div
+          class="bg-background flex flex-shrink-0 items-center gap-1 border-b border-[var(--el-border-color-lighter)] px-2 py-1"
+        >
+          <CodeEditorToolbar
+            ref="codeEditorToolbarRef"
+            :editor-ref="codeEditorRef"
+            :code="localCode"
+            :show-leading-divider="false"
+            @clear="handleClearCode"
+          />
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-hidden p-2">
           <CodeEditor
+            ref="codeEditorRef"
             v-model="localCode"
             language="sql"
             :line-numbers="false"
@@ -183,6 +215,7 @@ defineExpose({ open });
             height="100%"
             min-height="100%"
             :placeholder="$t('form-manager.listDesign.defaultFilterSqlPlaceholder')"
+            @history-change="handleHistoryChange"
           />
         </div>
       </div>

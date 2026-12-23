@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { Dict } from '#/api/core/dict';
 
 import { computed, ref } from 'vue';
@@ -9,7 +10,7 @@ import { ElButton, ElSwitch } from 'element-plus';
 
 import { useVbenForm } from '#/adapter/form';
 import { createDictApi, updateDictApi } from '#/api/core/dict';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 import { useDictFormSchema } from '../data';

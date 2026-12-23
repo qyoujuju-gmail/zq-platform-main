@@ -1,7 +1,8 @@
 <script lang="ts" setup>
 import type { DataSource } from '#/api/core/data-source';
 
-import { onMounted, reactive, ref } from 'vue';
+import { onActivated, onMounted, reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
 import { Copy, Database, Download, Edit, Play, Plus, Trash2, Upload } from '@vben/icons';
@@ -27,12 +28,12 @@ import {
 } from '#/api/core/data-source';
 import { useAppContextStore } from '#/store/app-context';
 
-import DataSourceEditorModal from './modules/data-source-editor-modal.vue';
 import ImportDialog from './modules/import-dialog.vue';
 import TestDialog from './modules/test-dialog.vue';
 
 defineOptions({ name: 'DataSourceManagement' });
 
+const router = useRouter();
 const appContextStore = useAppContextStore();
 
 // 搜索关键词
@@ -50,11 +51,13 @@ const pagination = reactive({
 });
 
 // 弹窗状态
-const showFormModal = ref(false);
-const editingId = ref<null | string>(null);
 const showTestDialog = ref(false);
 const testingDataSource = ref<DataSource | null>(null);
 const showImportDialog = ref(false);
+
+function getEditorPath(id: string) {
+  return appContextStore.getContextPath(`/_core/data-source/editor/${id}`);
+}
 
 // 获取列表
 async function fetchList() {
@@ -96,14 +99,12 @@ function handleSizeChange(size: number) {
 
 // 创建
 function handleCreate() {
-  editingId.value = null;
-  showFormModal.value = true;
+  router.push(getEditorPath('create'));
 }
 
 // 编辑
 function handleEdit(item: DataSource) {
-  editingId.value = item.id;
-  showFormModal.value = true;
+  router.push(getEditorPath(item.id));
 }
 
 // 测试
@@ -182,12 +183,6 @@ async function handleCopy(item: DataSource) {
   }
 }
 
-// 保存成功回调
-function handleFormSave() {
-  ElMessage.success($t('data-source.saveSuccess'));
-  fetchList();
-}
-
 // 获取类型标签
 function getTypeTag(type: string) {
   const map: Record<
@@ -202,6 +197,10 @@ function getTypeTag(type: string) {
 }
 
 onMounted(() => {
+  fetchList();
+});
+
+onActivated(() => {
   fetchList();
 });
 </script>
@@ -392,13 +391,6 @@ onMounted(() => {
     </Page>
 
     <ImportDialog v-model="showImportDialog" @imported="handleImported" />
-
-    <!-- 数据源编辑器弹窗 -->
-    <DataSourceEditorModal
-      v-model="showFormModal"
-      :data-source-id="editingId"
-      @save="handleFormSave"
-    />
 
     <!-- 测试弹窗 -->
     <TestDialog

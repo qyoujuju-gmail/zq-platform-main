@@ -27,8 +27,9 @@ class KnowledgeBase(BaseModel):
 
     # 分块策略
     chunk_strategy = Column(String(20), default="recursive", comment="分块策略: recursive/semantic/markdown/fixed")
-    chunk_size = Column(Integer, default=500, comment="分块大小（字符数）")
-    chunk_overlap = Column(Integer, default=50, comment="分块重叠大小（字符数）")
+    chunk_size = Column(Integer, default=500, comment="检索块大小（字符数）")
+    chunk_overlap = Column(Integer, default=50, comment="检索块重叠大小（字符数）")
+    paragraph_size = Column(Integer, default=4096, comment="逻辑段大小（字符数）")
     separator = Column(String(50), nullable=True, comment="自定义分隔符")
 
     # 检索配置
@@ -47,9 +48,13 @@ class KnowledgeBase(BaseModel):
 
     # 统计
     document_count = Column(Integer, default=0, comment="文档数量")
-    segment_count = Column(Integer, default=0, comment="分段数量")
+    segment_count = Column(Integer, default=0, comment="检索块数量")
+    paragraph_count = Column(Integer, default=0, comment="逻辑段数量")
     total_token_count = Column(Integer, default=0, comment="总 Token 数")
     total_char_count = Column(Integer, default=0, comment="总字符数")
+
+    # 知识库类型
+    knowledge_type = Column(String(20), default="general", comment="知识库类型: general/web")
 
     # 状态
     status = Column(String(20), default="active", comment="状态: active/disabled")

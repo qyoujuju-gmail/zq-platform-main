@@ -21,25 +21,39 @@ defineProps(['selected', 'data', 'id']);
     <template #icon><Code class="size-5" /></template>
     <template #desc>{{ $t('ai-platform.workflow.nodes.code.desc') }}</template>
 
-    <div class="space-y-2">
-      <div class="flex items-center justify-between">
-        <span class="text-muted-foreground">{{
-          $t('ai-platform.workflow.nodes.code.language')
-        }}</span>
+    <div class="flex min-w-0 items-center justify-between gap-2">
+      <div class="flex min-w-0 items-center gap-2">
         <span
-          class="text-primary bg-primary/10 rounded px-2 font-mono text-[10px]"
+          class="text-primary bg-primary/10 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold"
         >
-          {{ data.language || 'python3' }}
+          PYTHON
+        </span>
+        <span
+          v-if="data.timeout"
+          class="text-muted-foreground shrink-0 text-[10px]"
+        >
+          {{ data.timeout }}s
         </span>
       </div>
 
-      <div
-        v-if="data.inputs && data.inputs.length > 0"
-        class="text-muted-foreground"
+      <span
+        class="truncate text-[10px] font-medium"
+        :class="data.code?.trim() ? 'text-foreground' : 'text-muted-foreground'"
       >
-        {{ $t('ai-platform.workflow.nodes.code.input') }}
-        {{ data.inputs.map((i: any) => i.variable).join(', ') }}
-      </div>
+        {{
+          data.code?.trim()
+            ? data.output_variable || 'result'
+            : $t('ai-platform.workflow.nodes.code.notConfigured')
+        }}
+      </span>
+    </div>
+
+    <div
+      v-if="data.inputs && data.inputs.length > 0"
+      class="text-muted-foreground mt-1 truncate text-[10px]"
+    >
+      {{ $t('ai-platform.workflow.nodes.code.input') }}
+      {{ data.inputs.map((i: any) => i.variable).filter(Boolean).join(', ') }}
     </div>
   </BaseNode>
 </template>

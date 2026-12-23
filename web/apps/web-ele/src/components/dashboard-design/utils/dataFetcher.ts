@@ -5,7 +5,17 @@ import type {
 
 import { $t } from '@vben/locales';
 
-import { requestClient } from '#/api/request';
+import {
+  createRefreshTimer as createScreenRefreshTimer,
+  fetchWidgetData as fetchScreenWidgetData,
+} from './screenDataFetcher';
+
+export {
+  isChartDataObject,
+  mergeDynamicChartOption,
+  normalizeChartDataForWidget,
+  resolveWidgetKey,
+} from './screenDataFetcher';
 
 /**
  * 根据路径获取对象中的值
@@ -71,119 +81,21 @@ export function applyFieldMappings(
 }
 
 /**
- * 数据获取工具
+ * 数据获取工具（委托大屏实现，统一图表数据合并行为）
  */
 export async function fetchWidgetData(
   dataSource: DataSourceConfig | undefined,
   defaultProps: Record<string, any>,
   params?: Record<string, any>,
+  widgetType?: string,
 ): Promise<{ data: any; props: Record<string, any> }> {
-  if (!dataSource || dataSource.type === 'static') {
-    return { data: null, props: defaultProps };
-  }
-
-  // 通用数据源类型
-  if (dataSource.type === 'dataSource' && dataSource.dataSourceCode) {
-    try {
-      const response = await requestClient.get(
-        `/api/core/data-source/execute/${dataSource.dataSourceCode}`,
-        { params: params && Object.keys(params).length > 0 ? params : undefined },
-      );
-
-      // 后端返回格式是 {data: ...}，需要提取 data 字段
-      const rawData = response?.data ?? response;
-
-      // 数据源返回的数据可能是数组或对象（图表数据源返回 {xAxisData, seriesData} 格式）
-      const extractedData = dataSource.dataPath
-        ? getValueByPath(rawData, dataSource.dataPath)
-        : rawData;
-
-      // 检查是否是图表数据格式（包含 xAxisData 或 seriesData 或 indicator 或 value）
-      if (
-        extractedData &&
-        typeof extractedData === 'object' &&
-        !Array.isArray(extractedData) &&
-        ('xAxisData' in extractedData ||
-          'seriesData' in extractedData ||
-          'indicator' in extractedData ||
-          'yAxisData' in extractedData ||
-          ('value' in extractedData && 'max' in extractedData))
-      ) {
-        // 图表数据格式，直接合并到 props
-        const mappedProps = { ...defaultProps, ...extractedData };
-        // 如果有额外的字段映射，也应用
-        if (dataSource.fieldMappings && dataSource.fieldMappings.length > 0) {
-          return {
-            data: extractedData,
-            props: applyFieldMappings(
-              extractedData,
-              dataSource.fieldMappings,
-              mappedProps,
-            ),
-          };
-        }
-        return { data: extractedData, props: mappedProps };
-      }
-
-      // 普通数据，应用字段映射
-      const mappedProps = applyFieldMappings(
-        extractedData,
-        dataSource.fieldMappings,
-        defaultProps,
-      );
-
-      // 修复：数组数据应挂载到 data 键，供 DataTable 等组件消费，
-      // 避免被展开成索引对象 {0:row0,1:row1} 导致动态数据无法注入表格
-      return {
-        data: extractedData,
-        props: { ...mappedProps, data: extractedData },
-      };
-    } catch (error) {
-      console.error('Failed to fetch data source:', error);
-      return { data: null, props: defaultProps };
-    }
-  }
-
-  // API 类型
-  if (dataSource.type === 'api' && dataSource.apiUrl) {
-    try {
-      const method = dataSource.apiMethod || 'GET';
-      const params = dataSource.apiParams || {};
-      const body = dataSource.apiBody || {};
-      const headers = dataSource.apiHeaders || {};
-
-      let response: any;
-
-      response = await (method === 'GET'
-        ? requestClient.get(dataSource.apiUrl, {
-            params,
-            headers,
-          })
-        : requestClient.post(dataSource.apiUrl, body, {
-            params,
-            headers,
-          }));
-
-      // 根据 dataPath 提取数据
-      const extractedData = dataSource.dataPath
-        ? getValueByPath(response, dataSource.dataPath)
-        : response;
-
-      // 应用字段映射
-      const mappedProps = applyFieldMappings(
-        extractedData,
-        dataSource.fieldMappings,
-        defaultProps,
-      );
-
-      return { data: extractedData, props: mappedProps };
-    } catch (error) {
-      console.error('Failed to fetch widget data:', error);
-      return { data: null, props: defaultProps };
-    }
-  }
-
-  return { data: null, props: defaultProps };
+  const result = await fetchScreenWidgetData(
+    dataSource,
+    defaultProps,
+    params,
+    widgetType,
+  );
+  return { data: result.data, props: result.option };
 }
 
 /**
@@ -193,22 +105,10 @@ export function createRefreshTimer(
   dataSource: DataSourceConfig | undefined,
   callback: () => void,
 ): (() => void) | null {
-  if (
-    !dataSource?.refreshEnabled ||
-    !dataSource.refreshInterval ||
-    dataSource.refreshInterval <= 0
-  ) {
-    return null;
-  }
-
-  const timer = setInterval(callback, dataSource.refreshInterval * 1000);
-
-  return () => clearInterval(timer);
+  return createScreenRefreshTimer(dataSource, callback);
 }
 
-/**
- * 获取组件支持的字段映射目标
- */
+// 以下保留仪表盘专用的字段映射工具（供 AttributePanel 等使用）
 export function getWidgetFieldTargets(
   widgetType: string,
 ): { key: string; label: string }[] {
@@ -311,6 +211,20 @@ export function getWidgetFieldTargets(
       {
         key: 'links',
         label: $t('dashboard-design.attribute.fieldLabels.linkData'),
+      },
+    ],
+    'data-table': [
+      ...commonFields,
+      {
+        key: 'data',
+        label: '数据(数组)',
+      },
+    ],
+    'pivot-table': [
+      ...commonFields,
+      {
+        key: 'data',
+        label: '数据(数组)',
       },
     ],
   };

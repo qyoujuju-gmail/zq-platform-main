@@ -12,7 +12,9 @@ import VueOfficePptx from '@vue-office/pptx';
 import { ElButton, ElMessage } from 'element-plus';
 
 import { getFileTypeIcon } from '#/assets/file-icons';
+import { renderMarkdown } from '#/components/ChatBox/markdown';
 import { getFileUrl } from '#/composables/useFileUrl';
+import { formFileContextFromQuery } from '#/utils/file-preview';
 
 import '@vue-office/docx/lib/index.css';
 import '@vue-office/excel/lib/index.css';
@@ -22,6 +24,9 @@ const route = useRoute();
 const fileId = computed(() => route.params.id as string);
 const fileName = computed(() => (route.query.name as string) || '');
 const fileExt = computed(() => (route.query.ext as string) || '');
+const formFileContext = computed(() =>
+  formFileContextFromQuery(route.query as Record<string, unknown>),
+);
 
 const loading = ref(false);
 const fileBuffer = ref<ArrayBuffer | null>(null);
@@ -68,6 +73,7 @@ const EXT_TEXT = new Set([
   'lua',
   'makefile',
   'md',
+  'markdown',
   'php',
   'pl',
   'prettierrc',
@@ -97,8 +103,23 @@ const EXT_TEXT = new Set([
 ]);
 
 const normalizedExt = computed(() => {
-  return fileExt.value.toLowerCase().replace('.', '');
+  const raw = fileExt.value.toLowerCase().replace('.', '');
+  if (raw === 'markdown') return 'md';
+  if (!raw) {
+    const fromName = fileName.value.split('.').pop()?.toLowerCase() || '';
+    if (fromName === 'markdown') return 'md';
+    return fromName;
+  }
+  return raw;
 });
+
+const isMarkdownPreview = computed(
+  () => previewType.value === 'text' && normalizedExt.value === 'md',
+);
+
+const renderedMarkdown = computed(() =>
+  isMarkdownPreview.value ? renderMarkdown(textContent.value) : '',
+);
 
 const previewType = computed<
   'excel' | 'none' | 'pdf' | 'ppt' | 'text' | 'word'
@@ -125,14 +146,18 @@ async function loadFile() {
   fileUrl.value = '';
 
   try {
-    const url = await getFileUrl(fileId.value);
+    const url = await getFileUrl(
+      fileId.value,
+      3600,
+      formFileContext.value,
+    );
     fileUrl.value = url;
 
     if (previewType.value === 'text') {
       const resp = await fetch(url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       textContent.value = await resp.text();
-    } else if (previewType.value !== 'none' && previewType.value !== 'pdf') {
+    } else if (previewType.value !== 'none') {
       const resp = await fetch(url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       fileBuffer.value = await resp.arrayBuffer();
@@ -234,10 +259,10 @@ onMounted(() => {
 
       <!-- PDF -->
       <div
-        v-else-if="previewType === 'pdf' && fileUrl"
+        v-else-if="previewType === 'pdf' && fileBuffer"
         class="h-full w-full overflow-auto"
       >
-        <VueOfficePdf :src="fileUrl" @error="onRenderError" />
+        <VueOfficePdf :src="fileBuffer" @error="onRenderError" />
       </div>
 
       <!-- Word -->
@@ -267,6 +292,13 @@ onMounted(() => {
           @error="onRenderError"
         />
       </div>
+
+      <!-- Markdown -->
+      <div
+        v-else-if="isMarkdownPreview"
+        class="markdown-body h-full w-full overflow-auto p-6"
+        v-html="renderedMarkdown"
+      />
 
       <!-- 文本/代码 -->
       <div

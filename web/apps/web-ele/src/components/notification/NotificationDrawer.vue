@@ -13,7 +13,7 @@ import { Mail, MailCheck, Megaphone, MessageSquare, Trash2 } from '@vben/icons';
 import { ElButton, ElEmpty, ElScrollbar, ElTooltip } from 'element-plus';
 
 import UserAvatar from '#/components/user-avatar/index.vue';
-import { ZqTabs } from '#/components/zq-tabs';
+import { ZqTabs } from '@zq/ui';
 import { $t } from '#/locales';
 
 interface Props {

@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import type { TreeNode } from '../types';
 
-import type { ZqTabItem } from '#/components/zq-tabs';
 
 import { computed, ref, watch } from 'vue';
 
-import { Eye, RotateCw, Save } from '@vben/icons';
+import { Eye, Plus, RotateCw, Save } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
@@ -19,20 +18,16 @@ import {
   ElMessageBox,
 } from 'element-plus';
 
-import { CodeEditor } from '#/components/zq-form/code-editor';
-import { ZqTabs } from '#/components/zq-tabs';
+import { ZqTabs, type ZqTabItem } from '@zq/ui';
 
 import {
   executeDDLApi,
   getTableStructureApi,
 } from '#/api/core/database-manager';
+import { CodeEditor } from '#/components/zq-form/code-editor';
 import {
   buildFieldAlterSql,
   buildTableCommentAlterSql,
-  detectColumnRenames,
-  extractDroppedColumns,
-  renameColumnsInList,
-  renameColumnsInText,
   type ColumnFieldDefinition,
 } from '#/utils/column-sql';
 import {
@@ -42,8 +37,9 @@ import {
 } from '#/utils/constraint-sql';
 import { mapDbColumnToField } from '#/utils/database-types';
 import { buildIndexAlterSql, mapIndexFromApi } from '#/utils/index-sql';
+import { buildTableRenameSql } from '#/utils/table-ddl-sql';
 
-import { quoteIdentifier, quoteTable } from '../utils/sql-identifier';
+import { quoteTable } from '../utils/sql-identifier';
 
 import ConstraintEditor from './constraint-editor.vue';
 import FieldEditor from './field-editor.vue';
@@ -100,6 +96,7 @@ const hasChanges = computed(() => {
 const sqlPreviewVisible = ref(false);
 const generatedSQL = ref('');
 const fieldEditorRef = ref<InstanceType<typeof FieldEditor>>();
+const indexEditorRef = ref<InstanceType<typeof IndexEditor>>();
 const constraintEditorRef = ref<InstanceType<typeof ConstraintEditor>>();
 
 function getDbType(): string {
@@ -183,59 +180,16 @@ function generateSQL() {
   const dbType = getDbType();
   const schema = getSchema();
   const tableRef = (name: string) => quoteTable(schema, name, dbType);
-  const colRef = (name: string) => quoteIdentifier(name, dbType);
-
-  // 列改名后，索引/约束里存的列名会变成陈旧引用（它们是各自由 API 读来的独立字符串，
-  // 不跟 fields 联动）。**两侧都要**按改名映射重写：
-  //   - 只改「当前」侧 → diff 会误判成「索引定义变了」，白白重建一遍索引
-  //   - 两侧都改 → diff 正确认定「相对于改名后的库，索引没变」，不产生多余 DDL
-  const columnRenames = detectColumnRenames(
-    originalData.value.fields,
-    fields.value,
-  );
-  const applyRenamesToIndexes = (list: IndexDefinition[]) =>
-    columnRenames.length
-      ? list.map((idx) => ({
-          ...idx,
-          columns: renameColumnsInList(idx.columns, columnRenames) ?? [],
-        }))
-      : list;
-  const applyRenamesToConstraints = (list: ConstraintDefinition[]) =>
-    columnRenames.length
-      ? list.map((cst) => ({
-          ...cst,
-          columns: renameColumnsInList(cst.columns, columnRenames),
-          referencedColumns: renameColumnsInList(
-            cst.referencedColumns,
-            columnRenames,
-          ),
-          definition: renameColumnsInText(cst.definition, columnRenames),
-        }))
-      : list;
 
   if (tableName.value !== originalData.value.tableName) {
-    switch (dbType) {
-      case 'mysql': {
-        sqlStatements.push(
-          `RENAME TABLE ${tableRef(originalData.value.tableName)} TO ${tableRef(tableName.value)};`,
-        );
-        break;
-      }
-      case 'sqlserver': {
-        sqlStatements.push(
-          `EXEC sp_rename '${schema ? `${schema}.` : ''}${originalData.value.tableName}', '${tableName.value}';`,
-        );
-        break;
-      }
-      case 'oracle':
-      case 'postgresql':
-      default: {
-        sqlStatements.push(
-          `ALTER TABLE ${tableRef(originalData.value.tableName)} RENAME TO ${colRef(tableName.value)};`,
-        );
-        break;
-      }
-    }
+    sqlStatements.push(
+      buildTableRenameSql(
+        originalData.value.tableName,
+        tableName.value,
+        dbType,
+        schema,
+      ),
+    );
   }
 
   if (tableComment.value !== originalData.value.tableComment) {
@@ -265,8 +219,8 @@ function generateSQL() {
 
   sqlStatements.push(
     ...buildIndexAlterSql(
-      applyRenamesToIndexes(originalData.value.indexes as IndexDefinition[]),
-      applyRenamesToIndexes(indexes.value),
+      originalData.value.indexes as IndexDefinition[],
+      indexes.value,
       tableRef(tableName.value),
       dbType,
       schema,
@@ -275,10 +229,8 @@ function generateSQL() {
 
   sqlStatements.push(
     ...buildConstraintAlterSql(
-      applyRenamesToConstraints(
-        originalData.value.constraints as ConstraintDefinition[],
-      ),
-      applyRenamesToConstraints(constraints.value),
+      originalData.value.constraints as ConstraintDefinition[],
+      constraints.value,
       tableRef(tableName.value),
       dbType,
       schema,
@@ -286,33 +238,6 @@ function generateSQL() {
   );
 
   return sqlStatements.join('\n\n');
-}
-
-/**
- * 执行 DDL 前，若本次会 DROP COLUMN，就把要删的列名逐条列出让人确认。
- * 刻意从**生成的 SQL 文本**里反推、不依赖改名判断 —— 这是独立于改名逻辑的一道兜底，
- * 能挡住手动删列、以及改名识别万一漏掉的场景。
- */
-async function confirmIfDroppingColumns(sql: string): Promise<boolean> {
-  const dropped = extractDroppedColumns([sql]);
-  if (!dropped.length) return true;
-
-  try {
-    await ElMessageBox.confirm(
-      $t('database-manager.confirmDropColumns', {
-        columns: dropped.map((name) => `「${name}」`).join('、'),
-      }),
-      $t('database-manager.confirmDropColumnsTitle'),
-      {
-        confirmButtonText: $t('database-manager.confirmDropColumnsConfirm'),
-        cancelButtonText: $t('database-manager.cancel'),
-        type: 'warning',
-      },
-    );
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function handlePreviewSQL() {
@@ -363,10 +288,6 @@ async function handleSave() {
       return;
     }
 
-    if (!(await confirmIfDroppingColumns(sql))) {
-      return;
-    }
-
     if (!props.node.meta?.dbName) {
       ElMessage.error($t('database-manager.missingDatabaseConfig'));
       return;
@@ -404,10 +325,6 @@ async function handleExecuteFromPreview() {
   const sql = generatedSQL.value.trim();
   if (!sql) {
     ElMessage.warning($t('database-manager.noSQLGenerated'));
-    return;
-  }
-
-  if (!(await confirmIfDroppingColumns(sql))) {
     return;
   }
 
@@ -487,7 +404,44 @@ watch(
       :body-style="{ padding: '12px', height: '100%' }"
       v-loading="loading"
     >
-      <ZqTabs v-model="activeTab" :items="tabItems" class="mb-3 flex-shrink-0" />
+      <div class="mb-3 flex flex-shrink-0 items-center justify-between gap-3">
+        <ZqTabs
+          v-model="activeTab"
+          :items="tabItems"
+          width="fit-content"
+          :item-width="120"
+        />
+        <ElButton
+          v-if="activeTab === 'fields'"
+          type="primary"
+          size="small"
+          :disabled="loading"
+          @click="fieldEditorRef?.addField()"
+        >
+          <Plus :size="14" />
+          <span class="ml-1">{{ $t('database-manager.addField') }}</span>
+        </ElButton>
+        <ElButton
+          v-else-if="activeTab === 'indexes'"
+          type="primary"
+          size="small"
+          :disabled="loading"
+          @click="indexEditorRef?.addIndex()"
+        >
+          <Plus :size="14" />
+          <span class="ml-1">{{ $t('database-manager.addIndex') }}</span>
+        </ElButton>
+        <ElButton
+          v-else-if="activeTab === 'constraints'"
+          type="primary"
+          size="small"
+          :disabled="loading"
+          @click="constraintEditorRef?.addConstraint()"
+        >
+          <Plus :size="14" />
+          <span class="ml-1">{{ $t('database-manager.addConstraint') }}</span>
+        </ElButton>
+      </div>
       <div class="min-h-0 flex-1">
         <FieldEditor
           v-show="activeTab === 'fields'"
@@ -498,6 +452,7 @@ watch(
         />
         <IndexEditor
           v-show="activeTab === 'indexes'"
+          ref="indexEditorRef"
           v-model:indexes="indexes"
           :fields="fields"
           :disabled="loading"
@@ -583,8 +538,8 @@ watch(
             </ElButton>
             <ElButton
               type="primary"
-              @click="handleExecuteFromPreview"
               :loading="saving"
+              @click="handleExecuteFromPreview"
             >
               {{ $t('database-manager.executeSql') }}
             </ElButton>

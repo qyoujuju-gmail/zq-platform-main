@@ -1,0 +1,227 @@
+{
+  "title": "打印模板",
+  "addTemplate": "新建模板",
+  "editTemplate": "编辑模板",
+  "editInfo": "编辑信息",
+  "copy": "复制",
+  "copyTemplate": "复制模板",
+  "copyTitle": "复制模板",
+  "copyCodePlaceholder": "请输入新模板的编码",
+  "templateName": "模板名称",
+  "templateCode": "模板编码",
+  "codePattern": "字母开头，仅字母数字下划线",
+  "category": "分类",
+  "description": "描述",
+  "basicInfo": "基础信息",
+  "templateDesign": "模板设计",
+  "design": "设计",
+  "publish": "发布",
+  "unpublish": "取消发布",
+  "publishSuccess": "发布成功",
+  "unpublishSuccess": "已取消发布「{name}」",
+  "unpublishFailed": "取消发布失败",
+  "confirmUnpublish": "确定取消发布该模板？",
+  "unpublishConfirmTitle": "取消发布",
+  "publishConfirm": "确定发布该打印模板？发布前会校验数据集别名（含表单子表虚拟别名）是否冲突；发布后可通过脚本 $printTemplate 套打使用。",
+  "publishConfirmTitle": "发布模板",
+  "deleteConfirm": "确定要删除模板 \"{name}\" 吗？",
+  "deleteConfirmTitle": "删除确认",
+  "deleteSuccess": "已删除「{name}」",
+  "saveSuccess": "保存成功",
+  "createSuccess": "创建成功",
+  "copySuccess": "复制成功",
+  "statusDraft": "草稿",
+  "statusPublished": "已发布",
+  "searchPlaceholder": "搜索名称/编码",
+  "allStatus": "全部状态",
+  "categoryOther": "其他",
+  "loadFailed": "加载失败",
+  "placeholder": {
+    "name": "请输入模板名称",
+    "code": "请输入模板编码",
+    "description": "请输入描述"
+  },
+  "editor": {
+    "autoSave": {
+      "saving": "保存中...",
+      "saved": "已保存",
+      "unsaved": "未保存"
+    },
+    "helpTooltip": "使用说明"
+  },
+  "help": {
+    "title": "打印模板使用说明",
+    "example": "示例",
+    "overview": {
+      "title": "概述",
+      "body": "打印模板用于设计套打版式：绑定数据源 / 在线表单 / 审批上下文后，在画布上拖入文本、表格、图片等元素，通过双花括号变量将业务数据填入版式，发布后可在表单按钮、审批流或脚本中调用。"
+    },
+    "quickStart": {
+      "title": "快速开始",
+      "step1": "在左侧「数据集」中添加数据源、在线表单或审批上下文，并设置别名（如 order、approval）。",
+      "step2": "从组件面板拖入文本、表格、图片、条码等元素到画布。",
+      "step3": "在属性面板或变量选择器中绑定字段路径（如 order.customer_name）。",
+      "step4": "填写打印参数并点击「应用参数」，预览真实数据效果。",
+      "step5": "保存后返回列表发布模板；发布后即可在业务侧套打。"
+    },
+    "dataset": {
+      "title": "数据集",
+      "intro": "每个数据集有唯一别名。绑定路径以别名为根，例如 alias.field。请避免别名互相冲突（含表单子表虚拟别名 alias_子表名）。",
+      "dataSource": {
+        "title": "数据源",
+        "body": "绑定已配置的 SQL / API 数据源。列表型结果适合表格 rowsBinding；对象型结果适合主表字段。参数由数据源定义自动汇总到「打印参数」。"
+      },
+      "onlineForm": {
+        "title": "在线表单",
+        "body": "按 formRecordId（或自定义主键参数）拉取表单主表与子表。主表字段为 alias.field；子表列表别名为 alias_子表名，可用作表格 rowsBinding。审批入口通常会自动注入 formRecordId。"
+      },
+      "workflow": {
+        "title": "审批上下文",
+        "body": "按 workflowInstanceId 拉取流程实例与审批/办理记录。会额外产出 alias_logs、alias_approvals、alias_handles、alias_by_node、alias_by_node_id，用于签名栏与审批轨迹套打。"
+      }
+    },
+    "binding": {
+      "title": "变量绑定",
+      "intro": "文本内容使用双花括号语法；图片 / 条码 / 二维码在属性中填写绑定路径（无需花括号）。",
+      "text": "文本：",
+      "image": "图片 / 签章：绑定可访问的图片 URL（http(s)、相对路径 / 或 data:）。纯文件 ID 不会自动转成图片。",
+      "system": "系统变量："
+    },
+    "table": {
+      "title": "表格",
+      "body": "表格既可做固定版式，也可绑定明细列表。日常改表头显示名：在「列」里改「列名」即可（单行表头自动同步）。多行/合并表头再到「多级表头（高级）」。",
+      "staticItem": "静态/单字段：不填「行数据绑定」，在「表体」点「添加表体行」，单元格写文案或 {'{{'}alias.field{'}}'}。",
+      "bindingItem": "明细列表：将「行数据绑定」设为列表别名（rowsBinding）；列 key 对应行字段，运行态按数据自动生成行。",
+      "hint": "在线表单子表常用 alias_子表名；审批记录可用 alias_approvals / alias_handles。"
+    },
+    "workflow": {
+      "title": "审批签名栏",
+      "intro": "添加「审批上下文」数据集后（默认别名多为 approval），可用下标固定栏位，或按节点名 / 节点 ID 绑定。会签节点标量取最后一人，operator_names 为全部办理人拼接。",
+      "index": {
+        "title": "按审批/办理顺序（下标）",
+        "body": "按时间顺序取第 N 个完成记录（从 0 开始）。适合固定「第一审批人 / 第二审批人」栏。"
+      },
+      "byNode": {
+        "title": "按节点名 / 节点 ID",
+        "body": "节点名支持中文，但名称中请勿包含英文句点「.」。同名审批与办理节点会合并到同一 by_node 槽，建议优先用节点 ID。"
+      },
+      "fields": {
+        "title": "常用字段",
+        "body": "operator_name、operator_id、comment、created_at、node_name、action、signature_file_id；节点槽另有 operator_names、operator_ids、items。"
+      }
+    },
+    "preview": {
+      "title": "预览与参数",
+      "item1": "参数区展示当前模板所需参数（如 formRecordId、workflowInstanceId、业务过滤条件）。",
+      "item2": "修改参数后点击「应用参数」刷新预览；「查看数据」可检查 resolve 后的原始 JSON。",
+      "item3": "必填参数未填时无法正确拉数；业务入口（表单/审批）通常会自动注入主键参数。"
+    },
+    "publish": {
+      "title": "发布与调用",
+      "body": "仅「已发布」模板可在运行时使用。表单按钮、列表操作或脚本均可打开打印预览。",
+      "workflowHint": "流程定义可绑定 print_template_ids；审批详情中会注入 formRecordId 与 workflowInstanceId 后打开套打。"
+    },
+    "notes": {
+      "title": "注意事项",
+      "item1": "别名全局唯一：表单子表会占用 alias_子表名，勿与其它数据集别名撞名。",
+      "item2": "勿将对象/数组根节点直接插入文本（会显示 [object Object]）；请绑定到具体字段或用于表格 rowsBinding。",
+      "item3": "按节点名绑定时，节点名不能包含「.」。",
+      "item4": "无法识别 task_type 的完成日志不会进入 approvals/handles（避免误分类）。",
+      "item5": "设计器会自动保存；发布前请确认预览数据与版式无误。"
+    }
+  },
+  "dataset": {
+    "title": "数据集",
+    "selectSource": "选择数据源",
+    "selectForm": "选择在线表单",
+    "sourceTypeDataSource": "数据源",
+    "sourceTypeOnlineForm": "在线表单",
+    "sourceTypeWorkflowContext": "审批上下文",
+    "workflowContext": "审批上下文",
+    "workflowContextHint": "添加后可绑定实例字段、审批/办理列表（下标）与按节点名映射（需传入 workflowInstanceId）",
+    "approvalLogs": "全量日志",
+    "approvalsList": "审批记录",
+    "handlesList": "办理记录",
+    "byNodeHint": "按节点名手写绑定：{'{{'}{alias}_by_node.部门经理.operator_name{'}}'}",
+    "byNodeIdHint": "按节点ID手写绑定：{'{{'}{alias}_by_node_id.nodeXxx.operator_name{'}}'}",
+    "workflowBindHint": "下标：{alias}_approvals.0.operator_name；按节点名：{'{{'}{alias}_by_node.部门经理.operator_name{'}}'}；按节点ID：{'{{'}{alias}_by_node_id.nodeId.operator_name{'}}'}",
+    "onlineForm": "在线表单",
+    "subTable": "子表",
+    "empty": "暂无数据集，请从上方添加",
+    "noFields": "暂无字段",
+    "loadingFields": "加载字段中…",
+    "loadFieldsFailed": "加载数据集字段失败",
+    "fieldMapping": "字段映射",
+    "alreadyAdded": "该数据源已添加",
+    "aliasDuplicated": "数据集别名重复：{alias}",
+    "arrayKind": "明细列表",
+    "columnKey": "表格列 key"
+  },
+  "params": {
+    "title": "打印参数",
+    "listTitle": "模板参数（来自绑定数据源/在线表单）",
+    "empty": "当前模板无参数",
+    "required": "必填",
+    "system": "系统",
+    "sources": "来源",
+    "datasetAlias": "数据集",
+    "groupShared": "多数据集共用",
+    "groupSharedTag": "共用",
+    "groupOther": "未分组",
+    "paramCode": "参数编码",
+    "typeString": "字符串",
+    "typeInteger": "整数",
+    "typeFloat": "浮点数",
+    "typeBoolean": "布尔",
+    "typeDate": "日期",
+    "typeDatetime": "日期时间",
+    "buttonDefaultsTitle": "默认参数",
+    "buttonDefaultsHint": "与流程编排一致：可设固定值或映射表单/行字段；打开打印时解析预填，运行态仍可修改",
+    "buttonDefaultsEmpty": "所选模板暂无需要填写的参数",
+    "schemaLoadFailed": "打印参数定义加载失败，已保留原有默认参数配置，请稍后重试",
+    "schemaPartialFailed": "有 {count} 个模板的参数定义加载失败，已按成功部分汇总",
+    "apply": "应用参数",
+    "reset": "重置",
+    "viewData": "查看数据",
+    "viewDataTitle": "数据集预览",
+    "viewDataCount": "共 {count} 条（最多预览 100 条）",
+    "viewDataFailed": "加载数据集数据失败",
+    "viewDataDatasetMissing": "未找到数据集：{alias}",
+    "missingRequired": "请填写必填参数：{names}",
+    "refreshHint": "修改参数后点击应用以刷新预览数据",
+    "autoInjectHint": "未传 params 时，将从表单/行数据中按参数名自动注入"
+  },
+  "publishDialog": {
+    "title": "发布模板",
+    "success": "发布成功",
+    "failed": "发布失败"
+  },
+  "runtime": {
+    "title": "打印",
+    "selectTemplate": "选择模板",
+    "noTemplates": "暂无可用打印模板",
+    "preview": "预览",
+    "print": "打印",
+    "exportPdf": "导出 PDF",
+    "exportPng": "导出 PNG",
+    "loading": "加载中…",
+    "printSuccess": "已发送到打印机",
+    "exportSuccess": "导出成功",
+    "needFormData": "请先保存表单数据后再打印",
+    "needFormCode": "缺少表单编码，无法打印",
+    "needRowPk": "当前行缺少主键，无法打印",
+    "emptyBindData": "数据源未返回数据，请检查打印参数是否匹配（如部门 id），或在按钮上配置参数字段映射",
+    "hostNotReady": "打印组件未就绪，请刷新页面后重试",
+    "needTemplateId": "请指定 templateId 或 templateIds",
+    "templatesNotPublished": "所选打印模板未发布或不可用",
+    "someTemplatesNotPublished": "部分所选模板未发布，已自动忽略",
+    "loadTemplatesFailed": "加载打印模板失败",
+    "someTemplatesLoadFailed": "部分打印模板加载失败",
+    "invalidTemplateContent": "模板内容损坏，无法预览",
+    "resolveDataFailed": "解析打印数据失败，请检查数据源与参数",
+    "failed": "打印失败"
+  },
+  "action": {
+    "printTemplate": "打开打印模板预览。可用 templateId/templateIds、params（按绑定数据源拉数）、data（直接覆盖绑定数据；若传入在线表单 detail / 含 sub_tables，会按模板数据集 alias 自动展开）；未传 params 时默认从当前表单/行按参数名自动注入（autoParams，默认 true）。"
+  }
+}

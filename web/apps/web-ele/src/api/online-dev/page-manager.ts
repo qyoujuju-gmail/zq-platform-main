@@ -1,5 +1,13 @@
 import { requestClient } from '#/api/request';
 
+export type { PageType } from '#/components/custom-page-design/types';
+export {
+  PAGE_TYPE_CUSTOM,
+  PAGE_TYPE_DASHBOARD,
+  getPageEditorPath,
+  isCustomPageType,
+} from '#/components/custom-page-design/types';
+
 /**
  * 页面管理 API
  * 页面元数据的 CRUD、发布、复制、导入导出
@@ -13,6 +21,7 @@ export interface PageMeta {
   application_id?: string;
   name: string;
   code: string;
+  page_type: string;
   category: string;
   description: string;
   status: string;
@@ -31,6 +40,7 @@ export interface PageMetaListItem {
   application_code?: string;
   name: string;
   code: string;
+  page_type: string;
   category: string;
   description: string;
   status: string;
@@ -45,6 +55,7 @@ export interface PageMetaCreateInput {
   application_id?: string;
   name: string;
   code: string;
+  page_type?: string;
   category?: string;
   description?: string;
   sort?: number;
@@ -65,6 +76,7 @@ export interface PageImportInput {
   application_id?: string;
   name: string;
   code: string;
+  page_type?: string;
   category?: string;
   description?: string;
   page_config?: Record<string, any>;

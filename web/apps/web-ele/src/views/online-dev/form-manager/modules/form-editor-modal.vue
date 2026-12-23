@@ -30,15 +30,17 @@ import {
 import GradientColorPicker from '#/components/dashboard-design/components/GradientColorPicker.vue';
 // 导入表单设计器组件
 import FormDesign from '#/components/form-design/index.vue';
+import { normalizeCustomBlocksInItems } from '#/components/form-design/custom-blocks/normalize';
 import { useFormDesignStore } from '#/components/form-design/store/formDesignStore';
 import { ZqIconPicker } from '#/components/zq-form/zq-icon-picker';
 import { useAppContextStore } from '#/store/app-context';
+import { WORKFLOW_ICONS } from '#/constants/workflow-icons';
 
-import { WORKFLOW_ICONS } from '../components/workflow-icons';
+import { extractFormDesignFields } from '../utils/extractFormDesignFields';
 import { validateBeforeSave, validateFormConfig } from '../utils/formValidator';
+import DataSourceConfig from './data-source-config.vue';
 import { applyFormDbConfigToTableConfigs } from '../utils/sync-form-db-config';
 import { validateFormTablesBeforeSave } from '../utils/validate-form-tables';
-import DataSourceConfig from './data-source-config.vue';
 import ListDesign from './list-design.vue';
 
 interface Props {
@@ -162,13 +164,16 @@ watch(
 
 // 提取子表配置给列表设计器使用
 const subTablesForListDesign = computed(() => {
+  const main = tableConfigs.value.find((t) => t.type === 'main');
+  const mainPk =
+    main?.fields?.find((f: any) => f?.isPrimaryKey)?.name || 'id';
   return tableConfigs.value
     .filter((t) => t.type === 'sub')
     .map((t) => ({
       tableName: t.tableName,
       alias: t.alias,
       foreignKey: t.foreignKey || '',
-      relatedField: t.relatedField || 'id',
+      relatedField: t.relatedField || mainPk,
     }));
 });
 
@@ -203,15 +208,48 @@ async function loadFormData(formId: string) {
 
     // 恢复表配置（从 form_config 中）
     if (form.form_config?.tableConfigs) {
-      tableConfigs.value = form.form_config.tableConfigs;
+      tableConfigs.value = form.form_config.tableConfigs.map((t: any) => {
+        const fields = t.fields || [];
+        const pkNames = fields
+          .filter((f: any) => f?.isPrimaryKey)
+          .map((f: any) => f.name)
+          .filter(Boolean);
+        const pkFieldName =
+          pkNames.length === 1
+            ? pkNames[0]
+            : pkNames.includes('id')
+              ? 'id'
+              : pkNames[0] || 'id';
+        return {
+          ...t,
+          pkStrategy:
+            t.pkStrategy ||
+            (pkFieldName === 'id' ? 'auto_uuid' : 'form_field'),
+        };
+      });
       await applyFormDbConfigToTableConfigs(
         tableConfigs.value,
         form.db_config,
       );
+
+      // 视图数据源：以运行时主表为准，避免历史配置漂移导致保存时把主表改回基表
+      const mainTableConfig = tableConfigs.value.find(
+        (t: any) => t.type === 'main',
+      );
+      if (mainTableConfig) {
+        const isView = (form as any).main_table_object_type === 'view';
+        if (isView) {
+          mainTableConfig.tableName = form.main_table;
+          mainTableConfig.objectType = 'view';
+        } else {
+          mainTableConfig.objectType = 'table';
+        }
+      }
     }
 
     // 恢复表单设计
     if (form.form_config?.items) {
+      normalizeCustomBlocksInItems(form.form_config.items);
       formDesignStore.formConf.items = form.form_config.items;
     }
 
@@ -284,201 +322,8 @@ const canGoPrev = computed(() => currentStep.value > 0);
 
 const isLastStep = computed(() => currentStep.value === steps.length - 1);
 
-// 根据数据库字段类型判断是否为数值类型
-function isNumericDbType(dbType: string): boolean {
-  if (!dbType) return false;
-  const type = dbType.toLowerCase();
-  return (
-    type.includes('int') ||
-    type.includes('decimal') ||
-    type.includes('numeric') ||
-    type.includes('float') ||
-    type.includes('double') ||
-    type.includes('real') ||
-    type.includes('money')
-  );
-}
-
-// 从 tableConfigs 中查找字段的数据库类型
-function getFieldDbType(fieldName: string): string {
-  // 从主表中查找
-  const mainTable = tableConfigs.value.find((t) => t.type === 'main');
-  if (mainTable) {
-    const field = mainTable.fields.find((f: any) => f.name === fieldName);
-    if (field) return field.type || '';
-  }
-  return '';
-}
-
-// 递归提取表单字段（排除子表单及其内部字段，子表数据通常通过详情页展示）
-// 保存完整的组件配置信息，供列表设计中的查询字段使用
-function extractFields(items: any[]): any[] {
-  // 定义布局/展示类组件，这些组件不应该出现在查询和列表字段中
-  const layoutTypes = new Set([
-    'alert',
-    'button',
-    'collapse',
-    'divider',
-    'grid',
-    'html',
-    'spacer',
-    'sub-table',
-    'tabs',
-    'text',
-    'timeline',
-    'title',
-  ]);
-
-  const fields: any[] = [];
-  const seenFields = new Set<string>(); // 用于去重
-
-  items.forEach((item) => {
-    // 跳过布局/展示类组件，但需要递归处理其子组件
-    if (layoutTypes.has(item.type)) {
-      // grid 组件：columns[].children
-      if (item.columns && Array.isArray(item.columns)) {
-        item.columns.forEach((col: any) => {
-          if (col.children && Array.isArray(col.children)) {
-            extractFields(col.children).forEach((f) => {
-              if (!seenFields.has(f.field)) {
-                seenFields.add(f.field);
-                fields.push(f);
-              }
-            });
-          }
-        });
-      }
-      // tabs/collapse 组件：items[].children
-      if (item.items && Array.isArray(item.items)) {
-        item.items.forEach((subItem: any) => {
-          if (subItem.children && Array.isArray(subItem.children)) {
-            extractFields(subItem.children).forEach((f) => {
-              if (!seenFields.has(f.field)) {
-                seenFields.add(f.field);
-                fields.push(f);
-              }
-            });
-          }
-        });
-      }
-      // 其他布局组件直接有 children（如 tabs 的旧结构）
-      if (item.children && Array.isArray(item.children)) {
-        extractFields(item.children).forEach((f) => {
-          if (!seenFields.has(f.field)) {
-            seenFields.add(f.field);
-            fields.push(f);
-          }
-        });
-      }
-      return;
-    }
-
-    // 只添加有 field 属性的真实表单字段（去重）
-    if (item.field && !seenFields.has(item.field)) {
-      seenFields.add(item.field);
-      const dbType = getFieldDbType(item.field);
-      fields.push({
-        label: item.label,
-        field: item.field,
-        component: item.type,
-        // 保存选项数据（用于 select、radio、checkbox、cascader、tree-select 等组件）
-        options: item.options,
-        // 保存组件属性（用于日期格式、multiple 等配置）
-        props: item.props,
-        // 数据库字段类型（用于列表设计中判断是否显示统计开关）
-        dbType,
-        isNumeric: isNumericDbType(dbType),
-        // 表单数据选择器配置（用于列表设计中显示关联字段选择）
-        // 注意：dataSourceType 存储在 item.dataSource.type 中，formCode 存储在 item.dataSource.formCode 中
-        // form-selector 组件的 formCode 存储在 item.formSelectorConfig.formCode 中
-        dataSourceType: item.dataSource?.type || item.props?.dataSourceType,
-        formCode:
-          item.dataSource?.formCode ||
-          item.formSelectorConfig?.formCode ||
-          item.props?.formCode,
-        // form-selector / table-selector 的 valueField 和 labelField
-        valueField:
-          item.formSelectorConfig?.valueField ||
-          item.props?.valueField ||
-          item.dataSource?.formValueField ||
-          'id',
-        labelField:
-          item.formSelectorConfig?.labelField ||
-          item.props?.labelField ||
-          item.dataSource?.formLabelField ||
-          'name',
-        // table-selector 额外配置
-        dictCode: item.dataSource?.dictCode || item.props?.dictCode,
-        dataSourceCode:
-          item.dataSource?.dataSourceCode || item.props?.dataSourceCode,
-        columns: item.props?.columns,
-        searchFields: item.props?.searchFields,
-      });
-    }
-  });
-
-  // 添加数据源中的系统字段（这些字段由后端自动处理，不在表单设计中添加，但可以在列表中显示）
-  const mainTable = tableConfigs.value.find((t) => t.type === 'main');
-  if (mainTable) {
-    const systemFields = new Set([
-      'sys_create_datetime',
-      'sys_creator_id',
-      'sys_dept_id',
-      'sys_modifier_id',
-      'sys_update_datetime',
-    ]);
-    const existingFieldNames = new Set(fields.map((f) => f.field));
-
-    mainTable.fields.forEach((dbField: any) => {
-      if (
-        systemFields.has(dbField.name) &&
-        !existingFieldNames.has(dbField.name)
-      ) {
-        const dbType = dbField.type || '';
-        // 根据字段名称确定默认组件类型
-        let component = 'input';
-        let props: any;
-
-        switch (dbField.name) {
-          case 'sys_create_datetime':
-          case 'sys_update_datetime': {
-            // 创建时间、更新时间使用日期范围选择器
-            component = 'date-picker';
-            props = { type: 'datetimerange' };
-
-            break;
-          }
-          case 'sys_creator_id':
-          case 'sys_modifier_id': {
-            // 创建人、修改人使用用户选择器
-            component = 'user-select';
-
-            break;
-          }
-          case 'sys_dept_id': {
-            // 部门使用部门选择器
-            component = 'dept-select';
-
-            break;
-          }
-          // No default
-        }
-
-        fields.push({
-          label: dbField.comment || dbField.name,
-          field: dbField.name,
-          component,
-          options: undefined,
-          props,
-          dbType,
-          isNumeric: isNumericDbType(dbType),
-          isSystemField: true, // 标记为系统字段
-        });
-      }
-    });
-  }
-
-  return fields;
+function extractFields(items: any[]) {
+  return extractFormDesignFields(items, { tableConfigs: tableConfigs.value });
 }
 
 const validationErrors = ref<ValidationError[]>([]);
@@ -611,6 +456,8 @@ async function doSave() {
     }
 
     const mainTable = tableConfigs.value.find((t) => t.type === 'main');
+    const mainPkField =
+      mainTable?.fields?.find((f: any) => f?.isPrimaryKey)?.name || 'id';
 
     const subTables = tableConfigs.value
       .filter((t) => t.type === 'sub')
@@ -620,7 +467,7 @@ async function doSave() {
         table_database: t.meta?.database || '',
         alias: t.alias,
         foreign_key: t.foreignKey || '',
-        related_field: t.relatedField || 'id',
+        related_field: t.relatedField || mainPkField,
         relation_type: t.relationType || 'one-to-many',
         sort: 0,
       }));
@@ -974,6 +821,11 @@ function handleClose() {
           :form-code="basicForm.code"
           :form-fields="formFields"
           :form-type="basicForm.form_type"
+          :pk-field="
+            tableConfigs.find((t) => t.type === 'main')?.fields?.find(
+              (f) => f.isPrimaryKey,
+            )?.name || 'id'
+          "
           :sub-tables="subTablesForListDesign"
         />
       </div>

@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { DictItem } from '#/api/core/dict';
 
 import { computed, ref } from 'vue';
@@ -9,7 +10,6 @@ import { ElButton } from 'element-plus';
 
 import { useVbenForm } from '#/adapter/form';
 import { createDictItemApi, updateDictItemApi } from '#/api/core/dict';
-import { ZqDialog } from '#/components/zq-dialog';
 
 import { useDictItemFormSchema } from '../data';
 

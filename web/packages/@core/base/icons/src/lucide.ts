@@ -24,6 +24,7 @@ export {
   ArrowRightLeft,
   ArrowRightToLine,
   ArrowUp,
+  ArrowUpDown,
   ArrowUpFromLine,
   ArrowUpNarrowWide,
   ArrowUpToLine,
@@ -75,6 +76,7 @@ export {
   Camera,
   Car,
   CandlestickChart,
+  ChartGantt,
   CaseSensitive,
   Check,
   CheckCheck as CheckAll,
@@ -255,6 +257,7 @@ export {
   LockKeyhole,
   LockKeyholeOpen,
   LogOut,
+  Laptop,
   CornerDownLeft as LoopEnd,
   Mail,
   Medal,
@@ -373,6 +376,7 @@ export {
   Shrink,
   // Mobile sign icons
   Smartphone,
+  Tablet,
   Smile,
   SmilePlus,
   // Snowflake Cortex icons

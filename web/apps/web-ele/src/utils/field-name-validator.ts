@@ -48,6 +48,25 @@ export function validateFieldNameCode(name: string): FieldNameValidateResult {
   return { valid: true };
 }
 
+export type TableNameErrorKey = 'tableNameInvalidFormat' | 'tableNameRequired';
+
+export interface TableNameValidateResult {
+  valid: boolean;
+  errorKey?: TableNameErrorKey;
+}
+
+/** 校验表名是否符合 code 规范（与字段名规则一致） */
+export function validateTableNameCode(name: string): TableNameValidateResult {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return { valid: false, errorKey: 'tableNameRequired' };
+  }
+  if (!FIELD_NAME_CODE_PATTERN.test(trimmed)) {
+    return { valid: false, errorKey: 'tableNameInvalidFormat' };
+  }
+  return { valid: true };
+}
+
 /** 校验字段名列表（格式 + 重复） */
 export function validateFieldNameList(names: string[]): FieldNameValidateResult {
   const seen = new Set<string>();

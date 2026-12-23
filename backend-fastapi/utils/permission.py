@@ -210,9 +210,9 @@ class APIPermissionChecker:
         # 查找该API对应的权限
         permission_id = await self.find_permission_id(request_path, http_method)
         
-        # 如果该API没有配置权限，默认放行（未配置权限的API不做限制）
+        # 如果该API没有配置权限 无权访问此接口
         if not permission_id:
-            return True, ""
+            return False, "该接口未配置权限，无权访问此接口"
         
         # 处理角色ID列表
         if role_ids is None:

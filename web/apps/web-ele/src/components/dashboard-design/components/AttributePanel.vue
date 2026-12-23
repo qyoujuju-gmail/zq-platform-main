@@ -116,42 +116,6 @@ const updateProps = (key: string, value: any) => {
   }
 };
 
-// 列配置 JSON 草稿：本地副本 + 聚焦锁，避免面板重渲染（formData 整体重建）把正在输入的内容覆盖回旧值。
-// 失焦时才提交，JSON 有误则用 ElMessage 提示并保留用户输入，不再静默吞掉。
-const createColumnsJsonDraft = () => {
-  const draft = ref('');
-  const focused = ref(false);
-  watch(
-    () => JSON.stringify(formData.value.columns || [], null, 2),
-    (val) => {
-      if (!focused.value) draft.value = val;
-    },
-    { immediate: true },
-  );
-  const commit = () => {
-    focused.value = false;
-    try {
-      const parsed = JSON.parse(draft.value);
-      if (!Array.isArray(parsed)) throw new Error('必须是 JSON 数组');
-      updateProps('columns', parsed);
-    } catch (error: any) {
-      ElMessage.error(`列配置 JSON 有误，未保存：${error?.message || error}`);
-    }
-  };
-  return { draft, focused, commit };
-};
-
-const {
-  draft: dsColumnsJson,
-  focused: dsColumnsJsonFocused,
-  commit: commitDsColumnsJson,
-} = createColumnsJsonDraft();
-const {
-  draft: staticColumnsJson,
-  focused: staticColumnsJsonFocused,
-  commit: commitStaticColumnsJson,
-} = createColumnsJsonDraft();
-
 // 图标选项
 const iconOptions = [
   {
@@ -271,6 +235,7 @@ const resultTypeLabelMap: Record<string, string> = {
   'chart-radar': $t('dashboard-design.attribute.resultType.chartRadar'),
   'chart-scatter': $t('dashboard-design.attribute.resultType.chartScatter'),
   'chart-heatmap': $t('dashboard-design.attribute.resultType.chartHeatmap'),
+  'chart-table': $t('data-source.resultTypeScrollTable'),
 };
 
 // 获取结果类型标签
@@ -744,6 +709,40 @@ const handleVideoSelect = async (fileId: string | string[] | undefined) => {
 
 // 静态数据编辑模式
 const staticDataEditMode = ref<'form' | 'json'>('form');
+
+// 列配置 JSON 草稿：本地副本 + 聚焦锁（本地补丁 §059）
+const createColumnsJsonDraft = () => {
+  const draft = ref('');
+  const focused = ref(false);
+  watch(
+    () => JSON.stringify(formData.value.columns || [], null, 2),
+    (val) => {
+      if (!focused.value) draft.value = val;
+    },
+    { immediate: true },
+  );
+  const commit = () => {
+    focused.value = false;
+    try {
+      const parsed = JSON.parse(draft.value);
+      if (!Array.isArray(parsed)) throw new Error('必须是 JSON 数组');
+      updateProps('columns', parsed);
+    } catch (error: any) {
+      ElMessage.error(`列配置 JSON 有误，未保存：${error?.message || error}`);
+    }
+  };
+  return { draft, focused, commit };
+};
+const {
+  draft: dsColumnsJson,
+  focused: dsColumnsJsonFocused,
+  commit: commitDsColumnsJson,
+} = createColumnsJsonDraft();
+const {
+  draft: staticColumnsJson,
+  focused: staticColumnsJsonFocused,
+  commit: commitStaticColumnsJson,
+} = createColumnsJsonDraft();
 
 // 本地编辑状态（用于避免输入时光标跳动）
 const localXAxisData = ref('');
@@ -3609,37 +3608,32 @@ const updateStaticDataJson = (jsonStr: string) => {
                 </ElFormItem>
 
                 <ElDivider content-position="left">分页配置</ElDivider>
-
                 <ElFormItem label="显示分页">
                   <ElSwitch
-                    v-model="formData.pagination"
+                    :model-value="formData.pagination !== false"
                     @change="
                       (val: string | number | boolean) =>
                         updateProps('pagination', val)
                     "
                   />
-                  <div class="text-muted-foreground mt-1 text-xs">
-                    开启后表格底部出现分页条；表尾统计仍按全部数据计算
-                  </div>
                 </ElFormItem>
-
-                <ElFormItem v-if="formData.pagination" label="每页条数">
+                <ElFormItem
+                  v-if="formData.pagination !== false"
+                  label="每页条数"
+                >
                   <ElInputNumber
-                    v-model="formData.pageSize"
+                    :model-value="formData.pageSize"
                     :min="10"
                     :max="500"
                     :step="10"
                     controls-position="right"
                     class="w-full"
-                    placeholder="默认 50"
+                    placeholder="默认 100"
                     @change="
                       (val: number | undefined) =>
                         updateProps('pageSize', val)
                     "
                   />
-                  <div class="text-muted-foreground mt-1 text-xs">
-                    仅前端翻页，不减少取回的数据量
-                  </div>
                 </ElFormItem>
 
                 <ElDivider content-position="left">
@@ -4070,6 +4064,169 @@ const updateStaticDataJson = (jsonStr: string) => {
                     </div>
                   </ElFormItem>
                 </template>
+              </template>
+
+              <!-- 汇总透视表配置 -->
+              <template v-if="activeWidget.type === 'pivot-table'">
+                <ElDivider content-position="left">
+                  汇总透视表配置
+                </ElDivider>
+
+                <ElFormItem label="行维度（合并单元格）">
+                  <ElInput
+                    :model-value="
+                      Array.isArray(formData.rowFields)
+                        ? formData.rowFields.join(',')
+                        : formData.rowFields || ''
+                    "
+                    placeholder="字段1,字段2（逗号分隔）"
+                    size="small"
+                    @change="
+                      (val: string) =>
+                        updateProps(
+                          'rowFields',
+                          val
+                            .split(',')
+                            .map((s: string) => s.trim())
+                            .filter(Boolean),
+                        )
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="列维度字段（动态列）">
+                  <ElInput
+                    :model-value="formData.columnField || ''"
+                    placeholder="留空则无动态列，如 date / bucket"
+                    size="small"
+                    @change="
+                      (val: string) => updateProps('columnField', val.trim())
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="列顺序">
+                  <ElSelect
+                    :model-value="formData.columnOrder || 'firstSeen'"
+                    class="w-full"
+                    @change="
+                      (val: string) => updateProps('columnOrder', val)
+                    "
+                  >
+                    <ElOption label="按数据出现顺序" value="firstSeen" />
+                    <ElOption label="升序" value="asc" />
+                    <ElOption label="降序" value="desc" />
+                  </ElSelect>
+                </ElFormItem>
+
+                <ElFormItem label="指标（JSON）">
+                  <ElInput
+                    type="textarea"
+                    :rows="5"
+                    class="font-mono text-xs"
+                    :model-value="JSON.stringify(formData.metrics || [], null, 2)"
+                    placeholder='[{"field":"weight_t","label":"重量","unit":"吨","precision":3}]'
+                    @change="
+                      (val: string) => {
+                        try {
+                          updateProps('metrics', JSON.parse(val));
+                        } catch {}
+                      }
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="字段显示名（JSON）">
+                  <ElInput
+                    type="textarea"
+                    :rows="3"
+                    class="font-mono text-xs"
+                    :model-value="
+                      JSON.stringify(formData.fieldLabels || {}, null, 2)
+                    "
+                    placeholder='{"leader":"班组长"}'
+                    @change="
+                      (val: string) => {
+                        try {
+                          updateProps('fieldLabels', JSON.parse(val));
+                        } catch {}
+                      }
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="颜色规则（JSON）">
+                  <ElInput
+                    type="textarea"
+                    :rows="5"
+                    class="font-mono text-xs"
+                    :model-value="
+                      JSON.stringify(formData.colorRules || [], null, 2)
+                    "
+                    placeholder='[{"field":"process_step","value":"安装","tagColor":"#409EFF","rowBg":"#E8F3FF"}]'
+                    @change="
+                      (val: string) => {
+                        try {
+                          updateProps('colorRules', JSON.parse(val));
+                        } catch {}
+                      }
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="合并相同维度单元格">
+                  <ElSwitch
+                    v-model="formData.rowMerge"
+                    @change="
+                      (val: string | number | boolean) =>
+                        updateProps('rowMerge', val)
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="显示合计行">
+                  <ElSwitch
+                    v-model="formData.showTotalRow"
+                    @change="
+                      (val: string | number | boolean) =>
+                        updateProps('showTotalRow', val)
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="显示表头">
+                  <ElSwitch
+                    v-model="formData.showHeader"
+                    @change="
+                      (val: string | number | boolean) =>
+                        updateProps('showHeader', val)
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="边框">
+                  <ElSwitch
+                    v-model="formData.border"
+                    @change="
+                      (val: string | number | boolean) =>
+                        updateProps('border', val)
+                    "
+                  />
+                </ElFormItem>
+
+                <ElFormItem label="大小">
+                  <ElSelect
+                    v-model="formData.size"
+                    class="w-full"
+                    @change="
+                      (val: string) => updateProps('size', val)
+                    "
+                  >
+                    <ElOption label="小" value="small" />
+                    <ElOption label="默认" value="default" />
+                    <ElOption label="大" value="large" />
+                  </ElSelect>
+                </ElFormItem>
               </template>
 
               <!-- iframe 配置 -->
@@ -4710,30 +4867,28 @@ const updateStaticDataJson = (jsonStr: string) => {
                     }}
                   </div>
                 </ElFormItem>
+              </template>
 
-                <!-- DataTable 在数据源模式下也允许配置列（中文表头） -->
-                <template v-if="activeWidget.type === 'data-table'">
-                  <ElDivider content-position="left">列配置（中文表头）</ElDivider>
-                  <ElInput
-                    v-model="dsColumnsJson"
-                    type="textarea"
-                    :rows="10"
-                    :placeholder="
-                      '每行一列的 JSON 数组：prop 为数据源返回字段名，label 为中文表头，例如 [{prop:\'unit_no\',label:\'单元号\',width:100}]'
-                    "
-                    class="font-mono text-xs"
-                    @focus="dsColumnsJsonFocused = true"
-                    @blur="dsColumnsJsonFocused = false"
-                    @change="commitDsColumnsJson"
-                  />
-                  <div
-                    class="text-muted-foreground mt-2 rounded bg-gray-50 p-2 text-xs dark:bg-gray-800"
-                  >
-                    <p>
-                      未配置列时，表格会自动使用返回数据的字段名作为表头。配置后 prop 必须与数据源返回字段名完全一致，label 即显示的中文表头。
-                    </p>
-                  </div>
-                </template>
+              <!-- data-table 数据源模式列配置（中文表头，本地补丁 §012/§059） -->
+              <template
+                v-if="
+                  activeWidget.type === 'data-table' &&
+                  dataSourceForm.type === 'dataSource'
+                "
+              >
+                <ElDivider content-position="left">
+                  列配置（中文表头）
+                </ElDivider>
+                <ElInput
+                  v-model="dsColumnsJson"
+                  type="textarea"
+                  :rows="5"
+                  placeholder='[{"prop":"字段名","label":"中文表头","width":120}]'
+                  class="font-mono text-xs"
+                  @focus="dsColumnsJsonFocused = true"
+                  @blur="dsColumnsJsonFocused = false"
+                  @change="commitDsColumnsJson"
+                />
               </template>
 
               <!-- 静态数据编辑 -->

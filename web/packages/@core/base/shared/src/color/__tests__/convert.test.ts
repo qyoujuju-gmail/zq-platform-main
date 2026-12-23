@@ -16,7 +16,7 @@ describe('color conversion functions', () => {
 
   it('should correctly convert color with alpha to HSL format', () => {
     const color = 'rgba(255, 0, 0, 0.5)';
-    const expectedHsl = 'hsl(0 100% 50%) 0.5';
+    const expectedHsl = 'hsla(0, 100%, 50%, 0.5)';
     expect(convertToHsl(color)).toEqual(expectedHsl);
   });
 

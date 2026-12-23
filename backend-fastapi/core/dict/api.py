@@ -23,6 +23,11 @@ from core.dict.schema import (
     DictSearchRequest
 )
 from core.dict.service import DictService
+from core.dict.excel_import_export import (
+    export_dicts_with_items_to_excel,
+    get_import_template as get_dict_import_template,
+    import_dicts_with_items_from_excel,
+)
 
 router = APIRouter(prefix="/dict", tags=["字典管理"])
 
@@ -129,9 +134,12 @@ async def search_dicts(
 
 
 @router.get("/export/excel", summary="导出字典Excel")
-async def export_dict_excel(db: AsyncSession = Depends(get_db)):
-    """导出字典到Excel"""
-    output = await DictService.export_to_excel(db)
+async def export_dict_excel(
+    application_id: str = Query(None, alias="applicationId", description="所属应用ID"),
+    db: AsyncSession = Depends(get_db),
+):
+    """导出字典及字典项到 Excel（双 Sheet）"""
+    output = await export_dicts_with_items_to_excel(db, application_id=application_id)
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -141,8 +149,8 @@ async def export_dict_excel(db: AsyncSession = Depends(get_db)):
 
 @router.get("/import/template", summary="下载字典导入模板")
 async def download_dict_template():
-    """下载字典导入模板"""
-    output = DictService.get_import_template()
+    """下载字典导入模板（含字典与字典项两个 Sheet）"""
+    output = get_dict_import_template()
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -153,15 +161,35 @@ async def download_dict_template():
 @router.post("/import/excel", response_model=ResponseModel, summary="导入字典Excel")
 async def import_dict_excel(
     file: UploadFile = File(..., description="Excel文件(.xlsx)"),
-    db: AsyncSession = Depends(get_db)
+    application_id: str = Query(None, alias="applicationId", description="所属应用ID"),
+    conflict_mode: str = Query(
+        default="skip",
+        alias="conflictMode",
+        description="冲突处理：skip 跳过已存在编码，overwrite 覆盖已存在字典",
+    ),
+    db: AsyncSession = Depends(get_db),
 ):
-    """从Excel导入字典"""
+    """从 Excel 导入字典及字典项"""
     if not file.filename.endswith(".xlsx"):
         raise HTTPException(status_code=400, detail="只支持.xlsx格式")
-    
+
+    if conflict_mode not in ("skip", "overwrite"):
+        raise HTTPException(status_code=400, detail="conflictMode 仅支持 skip 或 overwrite")
+
     content = await file.read()
-    success, fail = await DictService.import_from_excel(db, content)
-    return ResponseModel(message=f"成功{success}条，失败{fail}条", data={"success": success, "fail": fail})
+    stats = await import_dicts_with_items_from_excel(
+        db,
+        content,
+        application_id=application_id,
+        conflict_mode=conflict_mode,
+    )
+    return ResponseModel(
+        message=(
+            f"字典成功{stats['dict_success']}条，跳过{stats['dict_skip']}条，失败{stats['dict_fail']}条；"
+            f"字典项成功{stats['item_success']}条，失败{stats['item_fail']}条"
+        ),
+        data=stats,
+    )
 
 
 @router.get("/check/unique", response_model=ResponseModel, summary="检查字典唯一性")
@@ -214,7 +242,7 @@ async def update_dict(dict_id: str, data: DictUpdate, db: AsyncSession = Depends
 @router.delete("/{dict_id}", response_model=ResponseModel, summary="删除字典")
 async def delete_dict(
     dict_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除字典"""

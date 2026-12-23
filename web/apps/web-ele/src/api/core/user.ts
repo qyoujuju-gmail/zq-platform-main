@@ -12,6 +12,7 @@ export interface User {
   mobile?: string;
   avatar?: string; // UUID string
   name?: string;
+  title?: string;
   gender?: number;
   user_type?: number;
   user_status?: number;
@@ -32,7 +33,10 @@ export interface User {
   role_names?: string[];
   sys_create_datetime?: string;
   sys_update_datetime?: string;
+  is_superuser?: boolean;
   is_active: number;
+  /** 仅创建接口返回一次的明文初始密码 */
+  initialPassword?: string;
 }
 
 export interface UserCreateInput {
@@ -41,6 +45,7 @@ export interface UserCreateInput {
   mobile?: string;
   avatar?: string;
   name?: string;
+  title?: string;
   gender?: number;
   user_type?: number;
   user_status?: number;
@@ -49,9 +54,10 @@ export interface UserCreateInput {
   address?: string;
   bio?: string;
   dept_id?: string;
+  post_id?: string;
   manager_id?: string;
-  post?: string[];
-  core_roles?: string[];
+  role_ids?: string[];
+  is_superuser?: boolean;
 }
 
 export interface UserUpdateInput extends Partial<UserCreateInput> {}
@@ -69,6 +75,7 @@ export interface UserChangePasswordInput {
 
 export interface UserProfileUpdateInput {
   name?: string;
+  title?: string;
   email?: string;
   mobile?: string;
   avatar?: string;
@@ -103,6 +110,7 @@ export interface UserListParams {
   mobile?: string;
   email?: string;
   last_login_type?: string;
+  ids?: string;
 }
 
 export interface PaginatedResponse<T> {

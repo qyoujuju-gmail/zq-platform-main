@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { SchedulerJob } from '#/api/core/scheduler';
 
 import { computed, ref, watch } from 'vue';
@@ -12,7 +13,7 @@ import {
   createSchedulerJobApi,
   updateSchedulerJobApi,
 } from '#/api/core/scheduler';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 
 import { useJobFormSchema } from '../data';

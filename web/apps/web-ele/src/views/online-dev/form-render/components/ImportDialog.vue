@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, onMounted, ref } from 'vue';
 
 import { useI18n } from '@vben/locales';
 
-import { ZqDialog } from '#/components/zq-dialog';
+
 import {
   AlertCircle,
   CheckCircle,
@@ -18,6 +19,7 @@ import {
 import {
   ElAlert,
   ElButton,
+  ElMessage,
   ElMessageBox,
   ElOption,
   ElProgress,
@@ -49,10 +51,13 @@ import {
 const props = defineProps<{
   formCode: string;
   formFields?: Array<{ field: string; label: string }>; // 表单字段列表（用于匹配字段选择）
+  /** 真正导入前执行；返回 false 则取消导入 */
+  beforeImport?: () => Promise<boolean> | boolean;
 }>();
 
 const emit = defineEmits<{
   success: [];
+  fail: [error: Error];
 }>();
 
 const { t } = useI18n();
@@ -84,7 +89,7 @@ const visible = defineModel<boolean>('visible', { default: false });
 const importMode = ref<'append' | 'overwrite'>('append');
 // 数据处理方式（追加模式下有效）
 const dataHandling = ref<'insert_only' | 'update_only' | 'upsert'>('insert_only');
-// 匹配字段（更新/upsert 模式下需要；可多选，多选时为 AND 匹配）
+// 匹配字段（更新/upsert 模式下需要；本地补丁 §022：可多选，多字段为 AND 匹配）
 const matchFields = ref<string[]>([]);
 
 // 是否需要匹配字段
@@ -115,7 +120,12 @@ const validateTotal = ref(0);
 // 当前 SSE 任务的 abort 函数
 let currentAbort: (() => void) | null = null;
 
-type ImportStage = 'importing' | 'parsing' | 'validating';
+type ImportStage =
+  | 'importing'
+  | 'parsing'
+  | 'resolving_files'
+  | 'unpacking'
+  | 'validating';
 const importProgress = ref(0);
 const importStage = ref<ImportStage>('parsing');
 const importProcessed = ref(0);
@@ -136,8 +146,13 @@ const canImport = computed(() => {
   );
 });
 
+const validateStage = ref<string>('parsing');
+
 const validateProgressText = computed(() => {
-  if (validateProgress.value > 60) {
+  if (validateStage.value === 'unpacking') {
+    return t('common.importUnpacking');
+  }
+  if (validateStage.value === 'validating' || validateProgress.value > 60) {
     return t('common.importValidatingData');
   }
   if (validateTotal.value > 0) {
@@ -147,6 +162,12 @@ const validateProgressText = computed(() => {
 });
 
 const importProgressText = computed(() => {
+  if (importStage.value === 'unpacking') {
+    return t('common.importUnpacking');
+  }
+  if (importStage.value === 'resolving_files') {
+    return t('common.importResolvingFiles');
+  }
   if (importStage.value === 'parsing') {
     if (importTotal.value > 0) {
       return t('common.importParsing', [importProcessed.value, importTotal.value]);
@@ -221,6 +242,7 @@ function resetState() {
   validateProgress.value = 0;
   validateProcessed.value = 0;
   validateTotal.value = 0;
+  validateStage.value = 'parsing';
   importProgress.value = 0;
   importStage.value = 'parsing';
   importProcessed.value = 0;
@@ -229,8 +251,20 @@ function resetState() {
   importFailCount.value = 0;
 }
 
+function isAllowedImportFile(file: File | null | undefined): boolean {
+  if (!file?.name) return false;
+  const lower = file.name.toLowerCase();
+  return lower.endsWith('.xlsx') || lower.endsWith('.zip');
+}
+
 function handleFileChange(file: any) {
-  selectedFile.value = file.raw;
+  const raw = file.raw as File | undefined;
+  if (!isAllowedImportFile(raw)) {
+    selectedFile.value = null;
+    ElMessage.warning(t('form-manager.formData.import.onlyXlsxOrZip'));
+    return false;
+  }
+  selectedFile.value = raw || null;
   return false; // 阻止自动上传
 }
 
@@ -265,6 +299,7 @@ async function handleValidate() {
   validateProgress.value = 0;
   validateProcessed.value = 0;
   validateTotal.value = 0;
+  validateStage.value = 'parsing';
 
   const options = buildImportOptions(true);
 
@@ -278,6 +313,7 @@ async function handleValidate() {
           validateProgress.value = data.percent;
           validateProcessed.value = data.processed;
           validateTotal.value = data.total;
+          validateStage.value = data.stage || 'parsing';
         },
         onCompleted(data: ValidateCompletedData) {
           validateProgress.value = 100;
@@ -323,6 +359,16 @@ async function handleValidate() {
 async function handleImport() {
   if (!selectedFile.value) return;
 
+  if (props.beforeImport) {
+    try {
+      const allowed = await props.beforeImport();
+      if (!allowed) return;
+    } catch {
+      // before 阶段阻断/异常：不触发 afterClickFail
+      return;
+    }
+  }
+
   loading.value = true;
   currentStep.value = 'importing';
   importProgress.value = 0;
@@ -342,7 +388,7 @@ async function handleImport() {
       {
         onProgress(data: ImportProgressData) {
           importProgress.value = data.percent;
-          importStage.value = data.stage;
+          importStage.value = (data.stage || 'parsing') as ImportStage;
           importProcessed.value = data.processed;
           importTotal.value = data.total;
           importSuccessCount.value = data.success;
@@ -360,6 +406,11 @@ async function handleImport() {
           loading.value = false;
           if (data.success > 0) {
             emit('success');
+          } else {
+            emit(
+              'fail',
+              new Error(data.message || t('common.importFailed')),
+            );
           }
         },
         onError(message: string) {
@@ -371,6 +422,7 @@ async function handleImport() {
           };
           currentStep.value = 'result';
           loading.value = false;
+          emit('fail', new Error(message || t('common.importFailed')));
         },
       },
     );
@@ -385,6 +437,12 @@ async function handleImport() {
         success: 0,
       };
       currentStep.value = 'result';
+      emit(
+        'fail',
+        error instanceof Error
+          ? error
+          : new Error(error?.message || t('common.importFailed')),
+      );
     }
   } finally {
     loading.value = false;
@@ -510,11 +568,11 @@ defineExpose({ open });
           <div class="match-field-label">{{ t('form-manager.formData.import.matchField') }}</div>
           <ElSelect
             v-model="matchFields"
+            :placeholder="t('form-manager.formData.import.matchFieldPlaceholder')"
+            filterable
             multiple
             collapse-tags
             collapse-tags-tooltip
-            :placeholder="t('form-manager.formData.import.matchFieldPlaceholder')"
-            filterable
             class="match-field-select"
           >
             <ElOption
@@ -543,6 +601,16 @@ defineExpose({ open });
         </template>
       </ElAlert>
 
+      <!-- ZIP 附件导入说明 -->
+      <ElAlert
+        type="info"
+        :closable="false"
+        show-icon
+        class="zip-import-tip"
+      >
+        {{ t('form-manager.formData.import.zipTipDesc') }}
+      </ElAlert>
+
       <!-- 文件上传 -->
       <div class="upload-section">
         <ElUpload
@@ -550,7 +618,7 @@ defineExpose({ open });
           drag
           :auto-upload="false"
           :show-file-list="false"
-          accept=".xlsx"
+          accept=".xlsx,.zip"
           :on-change="handleFileChange"
         >
           <div class="upload-content">
@@ -559,7 +627,7 @@ defineExpose({ open });
               <span v-if="selectedFile">{{ selectedFile.name }}</span>
               <span v-else>{{ t('form-manager.formData.import.dragOrClick') }}</span>
             </div>
-            <div class="upload-hint">{{ t('form-manager.formData.import.onlyXlsx') }}</div>
+            <div class="upload-hint">{{ t('form-manager.formData.import.onlyXlsxOrZip') }}</div>
           </div>
         </ElUpload>
 
@@ -955,12 +1023,13 @@ defineExpose({ open });
     .match-field-hint {
       margin-top: 6px;
       font-size: 12px;
-      line-height: 1.4;
+      line-height: 1.5;
       color: var(--el-text-color-secondary);
     }
   }
 
-  .overwrite-warning {
+  .overwrite-warning,
+  .zip-import-tip {
     margin-bottom: 16px;
   }
 

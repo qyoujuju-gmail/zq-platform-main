@@ -20,13 +20,16 @@ import {
   defaultWidgetStyle,
   useDashboardDesignStore,
 } from '../store/dashboardDesignStore';
-import { createRefreshTimer, fetchWidgetData } from '../utils/dataFetcher';
+import { createRefreshTimer, fetchWidgetData, mergeDynamicChartOption } from '../utils/dataFetcher';
 
 const props = defineProps<{
   animationDelay?: number; // 入场动画延迟（毫秒）
   isDesignMode?: boolean;
   material?: WidgetMaterial;
   widget: DashboardWidget;
+  /** 自定义页面等场景：用页面 $page 状态替代仪表盘 globalParams */
+  globalParams?: Record<string, any>;
+  globalParamsVersion?: number;
 }>();
 
 // 入场动画状态
@@ -85,6 +88,7 @@ const widgetComponents: Record<
     () => import('./widgets/ImageCarousel.vue'),
   ),
   'data-table': defineAsyncComponent(() => import('./widgets/DataTable.vue')),
+  'pivot-table': defineAsyncComponent(() => import('./widgets/PivotTable.vue')),
   'form-render': defineAsyncComponent(
     () => import('./widgets/FormRenderWidget.vue'),
   ),
@@ -125,9 +129,10 @@ function resolveParams(): Record<string, any> | undefined {
   const bindings = props.widget.dataSource?.paramBindings;
   if (!bindings || bindings.length === 0) return undefined;
   const params: Record<string, any> = {};
+  const paramSource = props.globalParams ?? store.globalParams;
   for (const b of bindings) {
     if (b.paramName && b.globalKey) {
-      const val = store.globalParams[b.globalKey];
+      const val = paramSource[b.globalKey];
       if (val !== undefined && val !== '') {
         params[b.paramName] = val;
       }
@@ -192,12 +197,14 @@ const widgetStyle = computed(() => {
 });
 
 // 加载数据
+let loadSeq = 0;
 const loadData = async () => {
   if (!props.widget.dataSource || props.widget.dataSource.type === 'static') {
     dynamicProps.value = {};
     return;
   }
 
+  const seq = ++loadSeq;
   isLoading.value = true;
   hasError.value = false;
 
@@ -207,7 +214,11 @@ const loadData = async () => {
       props.widget.dataSource,
       props.widget.props,
       params,
+      props.widget.type,
     );
+
+    // 已有更新的请求发出时，丢弃本次过期响应，避免旧数据覆盖新数据
+    if (seq !== loadSeq) return;
 
     // 数据更新动画
     if (isEntered.value && Object.keys(dynamicProps.value).length > 0) {
@@ -217,13 +228,31 @@ const loadData = async () => {
       }, 300);
     }
 
-    dynamicProps.value = result.props;
+    dynamicProps.value =
+      props.widget.dataSource?.type === 'static'
+        ? result.props
+        : mergeDynamicChartOption(
+            props.widget.props,
+            result.props,
+            props.widget.type,
+          );
   } catch (error) {
+    if (seq !== loadSeq) return;
     console.error('[WidgetRenderer] loadData error', error);
     hasError.value = true;
   } finally {
-    isLoading.value = false;
+    if (seq === loadSeq) isLoading.value = false;
   }
+};
+
+// 防抖调度：筛选器初值批量生效时会连续触发多次，合并为一次数据加载
+let loadTimer: any = null;
+const scheduleLoad = (delay = 120) => {
+  if (loadTimer) clearTimeout(loadTimer);
+  loadTimer = setTimeout(() => {
+    loadTimer = null;
+    loadData();
+  }, delay);
 };
 
 // 刷新定时器清理函数
@@ -247,7 +276,7 @@ const setupRefreshTimer = () => {
 watch(
   () => props.widget.dataSource,
   () => {
-    loadData();
+    scheduleLoad();
     setupRefreshTimer();
   },
   { deep: true },
@@ -255,18 +284,22 @@ watch(
 
 // 监听全局筛选参数变化，有 paramBindings 的组件重新加载数据
 watch(
-  () => store.globalParamsVersion,
+  () =>
+    props.globalParams !== undefined
+      ? props.globalParamsVersion
+      : store.globalParamsVersion,
   () => {
     if (props.isDesignMode) return;
     const bindings = props.widget.dataSource?.paramBindings;
     if (bindings && bindings.length > 0) {
-      loadData();
+      scheduleLoad();
     }
   },
 );
 
 onMounted(() => {
-  loadData();
+  // 延迟到筛选器初值合并写入之后再加载，避免首屏连续重载
+  scheduleLoad(60);
   setupRefreshTimer();
 
   // 入场动画
@@ -279,6 +312,10 @@ onMounted(() => {
 onUnmounted(() => {
   if (cleanupTimer) {
     cleanupTimer();
+  }
+  if (loadTimer) {
+    clearTimeout(loadTimer);
+    loadTimer = null;
   }
 });
 

@@ -129,13 +129,12 @@ const getAnimationDelay = (i: string) => {
 </template>
 
 <style scoped>
-.dashboard-renderer {
+/* .dashboard-renderer {
   background-color: var(--el-bg-color-page);
-}
+} */
 
 .dashboard-widget {
   overflow: hidden;
-  background: var(--el-bg-color);
   border-radius: 8px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 10%);
 }

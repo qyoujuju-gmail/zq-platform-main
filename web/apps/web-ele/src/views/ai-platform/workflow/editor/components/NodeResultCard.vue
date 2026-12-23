@@ -1,4 +1,5 @@
 <script lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 // 迭代结果类型
 </script>
 
@@ -18,7 +19,6 @@ import {
 import { $t } from '@vben/locales';
 
 import { CodeEditor } from '#/components/zq-form/code-editor';
-import { ZqDialog } from '#/components/zq-dialog';
 
 export interface IterationResult {
   iteration?: number;

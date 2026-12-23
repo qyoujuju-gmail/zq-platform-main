@@ -74,12 +74,14 @@
     "multiApproval": {
       "sequential": "依次审批",
       "parallel": "会签（所有人通过）",
-      "any": "或签（一人通过即可）"
+      "any": "或签（一人通过即可）",
+      "ratio": "比例通过"
     },
     "multiHandle": {
       "sequential": "依次办理",
       "all": "全部办理",
-      "any": "任一办理"
+      "any": "任一办理",
+      "ratio": "比例办理"
     },
     "sections": {
       "approvalSettings": "审批人设置",
@@ -176,7 +178,10 @@
       "multiApproval": {
         "sequential": "依次审批",
         "parallel": "会签",
-        "any": "或签"
+        "any": "或签",
+        "ratio": "比例通过",
+        "ratioCount": "至少{count}人通过",
+        "ratioPercent": "{percent}%通过"
       },
       "summary": {
         "department": "个部门",
@@ -199,7 +204,10 @@
       "multiHandle": {
         "sequential": "依次办理",
         "all": "全部办理",
-        "any": "任一办理"
+        "any": "任一办理",
+        "ratio": "比例办理",
+        "ratioCount": "至少{count}人完成",
+        "ratioPercent": "{percent}%完成"
       },
       "summary": {
         "department": "个部门",
@@ -328,6 +336,8 @@
     "sourceReference": "引用矩阵库",
     "selectMatrix": "选择矩阵",
     "selectMatrixPlaceholder": "请选择已发布的审批矩阵",
+    "noPublishedMatrices": "当前应用下暂无已发布的审批矩阵，请先在「审批矩阵管理」中创建并发布。",
+    "sourceReferenceHint": "请从上方下拉框选择要引用的已发布矩阵。",
     "tabGrid": "二维网格",
     "tabSpreadsheet": "矩阵表格",
     "tabSettings": "高级设置",
@@ -481,15 +491,40 @@
     },
     "multiApproval": {
       "label": "多人审批时",
-      "any": "或签（一人通过即可）",
-      "parallel": "会签（所有人通过）",
+      "any": "或签",
+      "anySuffix": "一人通过",
+      "anyDesc": "一人通过：任意一名审批人通过即可进入下一节点；一名拒绝则流程终止",
+      "parallel": "会签",
+      "parallelSuffix": "所有人通过",
+      "parallelDesc": "所有人通过：须所有审批人均通过才能进入下一节点；任意一人拒绝则流程终止",
+      "ratio": "比例通过",
+      "ratioDesc": "按设定人数或比例达标后进入下一节点，可配置拒绝规则",
       "sequential": "依次审批"
     },
     "multiHandle": {
       "label": "多人办理时",
-      "any": "任一办理（一人完成即可）",
+      "any": "任一办理（一人完成）",
       "all": "全部办理（所有人完成）",
+      "ratio": "比例办理",
       "sequential": "依次办理"
+    },
+    "ratio": {
+      "modeLabel": "通过方式",
+      "modeCount": "按人数",
+      "modePercent": "按百分比",
+      "valueLabel": "通过条件",
+      "valueCountSuffix": "人通过",
+      "valuePercentSuffix": "% 通过",
+      "rejectRuleLabel": "拒绝规则",
+      "rejectOneVeto": "一票否决",
+      "rejectOneVetoDesc": "任意一人拒绝即终止流程",
+      "rejectBlocking": "阻塞式否决",
+      "rejectBlockingDesc": "仅当剩余人数不足以达到通过条件时才终止",
+      "previewCount": "{total} 人中至少 {required} 人通过",
+      "previewPercent": "{total} 人中至少 {percent}%（{required} 人）通过",
+      "previewDynamicCount": "进入节点时按实际审批人数计算，至少 {required} 人通过",
+      "previewDynamicPercent": "进入节点时按实际审批人数计算，至少 {percent}% 通过",
+      "previewNoAssignees": "请先配置审批人后再预览通过条件"
     },
     "timeout": {
       "label": "超时设置",
@@ -562,7 +597,7 @@
         "delegate": "委托他人代为审批，完成后回到自己",
         "transfer": "转交他人处理，自己不再参与",
         "add_sign": "增加审批人，可前加签或后加签",
-        "reduce_sign": "减少审批人（仅会签模式可用）"
+        "reduce_sign": "减少审批人（会签/比例通过可用）"
       },
       "tips": {
         "title": "操作说明",
@@ -571,7 +606,7 @@
         "delegate": "委派：临时委托，完成后任务回到委派人",
         "transfer": "转办：永久转交，自己不再处理",
         "addSign": "加签：在当前节点增加审批人",
-        "reduceSign": "减签：仅会签模式可用，减少审批人"
+        "reduceSign": "减签：会签或比例通过模式下，减少待办审批人"
       },
       "types": {
         "approve": "通过",
@@ -583,12 +618,69 @@
         "reduce_sign": "减签"
       }
     },
+    "return": {
+      "label": "驳回设置",
+      "targetMode": {
+        "label": "目标模式",
+        "approverChoice": "审批人自选",
+        "fixed": "固定目标"
+      },
+      "allowedTargets": "允许退回至",
+      "specifiedNodes": "指定节点",
+      "specifiedNodesPlaceholder": "选择可退回的节点",
+      "noUpstreamNodes": "当前节点之前没有可退回的审批/办理节点",
+      "defaultTarget": "默认选项",
+      "fixedTarget": "固定退回目标",
+      "targets": {
+        "initiator": "发起人",
+        "previous": "上一节点",
+        "specified": "指定节点"
+      },
+      "resubmitMode": {
+        "label": "重新提交策略",
+        "hint": "仅当驳回目标为发起人时生效",
+        "restartFromStart": "从头重新审批",
+        "returnToRejectNode": "直达本节点"
+      }
+    },
     "permission": {
       "label": "字段权限",
       "hint": "设置审批人在此节点可以查看和编辑的表单字段"
     },
+    "fieldPermissions": {
+      "editable": "可编辑",
+      "readonly": "只读",
+      "hidden": "隐藏",
+      "fieldName": "字段",
+      "fieldType": "类型",
+      "access": "权限",
+      "searchPlaceholder": "搜索字段名称或类型",
+      "setAllEditable": "全部设为可编辑",
+      "setAllReadonly": "全部设为只读",
+      "setAllHidden": "全部设为隐藏",
+      "reset": "重置",
+      "selectedCount": "已选 {count} 项",
+      "empty": "暂无表单字段",
+      "types": {
+        "input": "文本",
+        "textarea": "多行文本",
+        "number": "数字",
+        "input-number": "数字",
+        "date": "日期",
+        "datetime": "日期时间",
+        "date-picker": "日期",
+        "select": "下拉选择",
+        "radio": "单选",
+        "checkbox": "多选",
+        "user-selector": "人员选择",
+        "dept-selector": "部门选择",
+        "upload": "附件",
+        "string": "文本"
+      }
+    },
     "segment": {
       "approver": "审批人",
+      "formBinding": "表单绑定",
       "actions": "操作权限",
       "permissions": "字段权限",
       "handler": "办理人设置"
@@ -824,6 +916,7 @@
     "tabs": {
       "progress": "流程进度",
       "form": "表单内容",
+      "forms": "阶段表单",
       "flowchart": "流程图",
       "flowProgress": "审批路径"
     },
@@ -845,6 +938,7 @@
     "noData": "暂无数据",
     "noApprovalRecord": "暂无审批记录",
     "noFormContent": "暂无表单内容",
+    "noFormBindings": "暂无表单数据",
     "loadDataFailed": "加载数据失败",
     "loadFormDataFailed": "加载表单数据失败",
     "systemAuto": "系统自动",
@@ -967,5 +1061,35 @@
         "fallback": "Fallback 未解析到处理人"
       }
     }
+  },
+  "formBinding": {
+    "mode": {
+      "label": "表单模式",
+      "inherit": "继承主表单",
+      "create": "新建阶段表单",
+      "reuse": "复用已有阶段表单"
+    },
+    "formCode": "阶段表单",
+    "formCodePlaceholder": "请选择已发布的表单",
+    "reuseNode": "复用来源节点",
+    "reuseNodePlaceholder": "选择创建阶段表单的节点",
+    "fieldMapping": "字段预填映射",
+    "fieldMappingHint": "进入节点创建阶段表单时，将主表单字段值复制到阶段表单（可选；子表列使用「子表名.字段名」，默认取首行）",
+    "fieldMappingEmpty": "尚未配置预填规则",
+    "addMapping": "添加映射",
+    "primaryFormColumn": "主表单",
+    "stageFormColumn": "阶段表单",
+    "selectPrimaryField": "选择主表单字段",
+    "selectStageField": "选择阶段表单字段",
+    "mainFieldGroup": "主表字段",
+    "subFieldGroup": "子表字段",
+    "linkRule": "回写主表关联",
+    "linkRuleHint": "创建阶段表单后，将其记录 ID 写入主表单指定字段（可选，支持任意字段类型）",
+    "primaryLinkField": "主表关联字段",
+    "primaryLinkFieldPlaceholder": "选择主表单字段",
+    "sourceField": "来源字段",
+    "targetField": "目标字段",
+    "inheritHint": "使用流程主表单，与当前行为一致",
+    "startHint": "发起人节点通常继承主表单；如需独立阶段表单可在此配置"
   }
 }

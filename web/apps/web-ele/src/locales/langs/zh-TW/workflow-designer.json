@@ -74,12 +74,14 @@
     "multiApproval": {
       "sequential": "依次審批",
       "parallel": "會簽（所有人通過）",
-      "any": "或簽（一人通過即可）"
+      "any": "或簽（一人通過即可）",
+      "ratio": "比例通過"
     },
     "multiHandle": {
       "sequential": "依次辦理",
       "all": "全部辦理",
-      "any": "任一辦理"
+      "any": "任一辦理",
+      "ratio": "比例辦理"
     },
     "sections": {
       "approvalSettings": "審批人設置",
@@ -176,7 +178,10 @@
       "multiApproval": {
         "sequential": "依次審批",
         "parallel": "會簽",
-        "any": "或簽"
+        "any": "或簽",
+        "ratio": "比例通過",
+        "ratioCount": "至少{count}人通過",
+        "ratioPercent": "{percent}%通過"
       },
       "summary": {
         "department": "個部門",
@@ -199,7 +204,10 @@
       "multiHandle": {
         "sequential": "依次辦理",
         "all": "全部辦理",
-        "any": "任一辦理"
+        "any": "任一辦理",
+        "ratio": "比例辦理",
+        "ratioCount": "至少{count}人完成",
+        "ratioPercent": "{percent}%完成"
       },
       "summary": {
         "department": "個部門",
@@ -328,6 +336,8 @@
     "sourceReference": "引用矩陣庫",
     "selectMatrix": "選擇矩陣",
     "selectMatrixPlaceholder": "請選擇已發布的審批矩陣",
+    "noPublishedMatrices": "當前應用下暫無已發布的審批矩陣，請先在「審批矩陣管理」中建立並發布。",
+    "sourceReferenceHint": "請從上方下拉框選擇要引用的已發布矩陣。",
     "tabGrid": "二維網格",
     "tabSpreadsheet": "矩陣表格",
     "tabSettings": "高級設置",
@@ -480,15 +490,40 @@
     },
     "multiApproval": {
       "label": "多人審批時",
-      "any": "或簽（一人通過即可）",
-      "parallel": "會簽（所有人通過）",
+      "any": "或簽",
+      "anySuffix": "一人通過",
+      "anyDesc": "一人通過：任意一名審批人通過即可進入下一節點；一名拒絕則流程終止",
+      "parallel": "會簽",
+      "parallelSuffix": "所有人通過",
+      "parallelDesc": "所有人通過：須所有審批人均通過才能進入下一節點；任意一人拒絕則流程終止",
+      "ratio": "比例通過",
+      "ratioDesc": "按設定人數或比例達標後進入下一節點，可配置拒絕規則",
       "sequential": "依次審批"
     },
     "multiHandle": {
       "label": "多人辦理時",
       "any": "任一辦理（一人完成即可）",
       "all": "全部辦理（所有人完成）",
+      "ratio": "比例辦理",
       "sequential": "依次辦理"
+    },
+    "ratio": {
+      "modeLabel": "通過方式",
+      "modeCount": "按人數",
+      "modePercent": "按百分比",
+      "valueLabel": "通過條件",
+      "valueCountSuffix": "人通過",
+      "valuePercentSuffix": "% 通過",
+      "rejectRuleLabel": "拒絕規則",
+      "rejectOneVeto": "一票否決",
+      "rejectOneVetoDesc": "任意一人拒絕即終止流程",
+      "rejectBlocking": "阻塞式否決",
+      "rejectBlockingDesc": "僅當剩餘人數不足以達到通過條件時才終止",
+      "previewCount": "{total} 人中至少 {required} 人通過",
+      "previewPercent": "{total} 人中至少 {percent}%（{required} 人）通過",
+      "previewDynamicCount": "進入節點時按實際審批人數計算，至少 {required} 人通過",
+      "previewDynamicPercent": "進入節點時按實際審批人數計算，至少 {percent}% 通過",
+      "previewNoAssignees": "請先配置審批人後再預覽通過條件"
     },
     "timeout": {
       "label": "超時設置",
@@ -561,7 +596,7 @@
         "delegate": "委託他人代為審批，完成后回到自己",
         "transfer": "轉交他人處理，自己不再參與",
         "add_sign": "增加審批人，可前加簽或後加簽",
-        "reduce_sign": "減少審批人（僅會簽模式可用）"
+        "reduce_sign": "減少審批人（會簽/比例通過可用）"
       },
       "tips": {
         "title": "操作說明",
@@ -570,7 +605,7 @@
         "delegate": "委派：臨時委託，完成后任務回到委派人",
         "transfer": "轉辦：永久轉交，自己不再處理",
         "addSign": "加簽：在當前節點增加審批人",
-        "reduceSign": "減簽：僅會簽模式可用，減少審批人"
+        "reduceSign": "減簽：會簽或比例通過模式下，減少待辦審批人"
       },
       "types": {
         "approve": "通過",
@@ -582,9 +617,65 @@
         "reduce_sign": "減簽"
       }
     },
+    "return": {
+      "label": "駁回設置",
+      "targetMode": {
+        "label": "目標模式",
+        "approverChoice": "審批人自選",
+        "fixed": "固定目標"
+      },
+      "allowedTargets": "允許退回至",
+      "specifiedNodes": "指定節點",
+      "specifiedNodesPlaceholder": "選擇可退回的節點",
+      "noUpstreamNodes": "當前節點之前沒有可退回的審批/辦理節點",
+      "defaultTarget": "默認選項",
+      "fixedTarget": "固定退回目標",
+      "targets": {
+        "initiator": "發起人",
+        "previous": "上一節點",
+        "specified": "指定節點"
+      },
+      "resubmitMode": {
+        "label": "重新提交策略",
+        "hint": "僅當駁回目標為發起人時生效",
+        "restartFromStart": "從頭重新審批",
+        "returnToRejectNode": "直達本節點"
+      }
+    },
     "permission": {
       "label": "字段權限",
       "hint": "設置審批人在此節點可以查看和編輯的表單字段"
+    },
+    "fieldPermissions": {
+      "editable": "可編輯",
+      "readonly": "唯讀",
+      "hidden": "隱藏",
+      "fieldName": "欄位",
+      "fieldType": "類型",
+      "access": "權限",
+      "searchPlaceholder": "搜索欄位名稱或類型",
+      "setAllEditable": "全部設為可編輯",
+      "setAllReadonly": "全部設為唯讀",
+      "setAllHidden": "全部設為隱藏",
+      "reset": "重置",
+      "selectedCount": "已選 {count} 項",
+      "empty": "暫無表單欄位",
+      "types": {
+        "input": "文本",
+        "textarea": "多行文本",
+        "number": "數字",
+        "input-number": "數字",
+        "date": "日期",
+        "datetime": "日期時間",
+        "date-picker": "日期",
+        "select": "下拉選擇",
+        "radio": "單選",
+        "checkbox": "多選",
+        "user-selector": "人員選擇",
+        "dept-selector": "部門選擇",
+        "upload": "附件",
+        "string": "文本"
+      }
     },
     "parallelBranch": {
       "name": "分支名稱",
@@ -598,6 +689,7 @@
     },
     "segment": {
       "approver": "審批人",
+      "formBinding": "表單綁定",
       "actions": "操作權限",
       "permissions": "字段權限",
       "handler": "辦理人設置"
@@ -796,6 +888,7 @@
     "tabs": {
       "progress": "流程進度",
       "form": "表單內容",
+      "forms": "階段表單",
       "flowchart": "流程圖",
       "flowProgress": "審批路徑"
     },
@@ -817,6 +910,7 @@
     "noData": "暫無資料",
     "noApprovalRecord": "暫無審批記錄",
     "noFormContent": "暫無表單內容",
+    "noFormBindings": "暫無表單數據",
     "loadDataFailed": "載入資料失敗",
     "loadFormDataFailed": "載入表單資料失敗",
     "systemAuto": "系統自動",
@@ -939,5 +1033,35 @@
         "fallback": "Fallback 未解析到處理人"
       }
     }
+  },
+  "formBinding": {
+    "mode": {
+      "label": "表單模式",
+      "inherit": "繼承主表單",
+      "create": "新建階段表單",
+      "reuse": "複用已有階段表單"
+    },
+    "formCode": "階段表單",
+    "formCodePlaceholder": "請選擇已發布的表單",
+    "reuseNode": "複用來源節點",
+    "reuseNodePlaceholder": "選擇創建階段表單的節點",
+    "fieldMapping": "欄位預填映射",
+    "fieldMappingHint": "進入節點建立階段表單時，將主表單欄位值複製到階段表單（可選；子表列使用「子表名.欄位名」，預設取首行）",
+    "fieldMappingEmpty": "尚未配置預填規則",
+    "addMapping": "新增映射",
+    "primaryFormColumn": "主表單",
+    "stageFormColumn": "階段表單",
+    "selectPrimaryField": "選擇主表單欄位",
+    "selectStageField": "選擇階段表單欄位",
+    "mainFieldGroup": "主表欄位",
+    "subFieldGroup": "子表欄位",
+    "linkRule": "回寫主表關聯",
+    "linkRuleHint": "建立階段表單後，將其記錄 ID 寫入主表單指定欄位（可選，支援任意欄位類型）",
+    "primaryLinkField": "主表關聯欄位",
+    "primaryLinkFieldPlaceholder": "選擇主表單欄位",
+    "sourceField": "來源欄位",
+    "targetField": "目標欄位",
+    "inheritHint": "使用流程主表單，與當前行為一致",
+    "startHint": "發起人節點通常繼承主表單；如需獨立階段表單可在此配置"
   }
 }

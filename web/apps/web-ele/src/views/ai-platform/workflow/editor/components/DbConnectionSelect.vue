@@ -13,10 +13,20 @@ const props = withDefaults(
   defineProps<{
     modelValue?: string;
     writeMode?: boolean;
+    /** 内联模式：不包裹 ElFormItem，由父级布局 */
+    inline?: boolean;
+    size?: 'default' | 'large' | 'small';
+    /** 允许空值，不自动回退到 default */
+    allowEmpty?: boolean;
+    placeholder?: string;
   }>(),
   {
     modelValue: 'default',
     writeMode: false,
+    inline: false,
+    size: 'default',
+    allowEmpty: false,
+    placeholder: '',
   },
 );
 
@@ -47,10 +57,19 @@ async function loadOptions() {
 }
 
 function handleChange(value: string) {
-  emit('update:modelValue', value);
-  const selected = options.value.find((item) => item.db_name === value);
+  const nextValue = value || '';
+  emit('update:modelValue', nextValue);
+  if (!nextValue) {
+    emit('change', {
+      dbName: '',
+      dbType: 'postgresql',
+      database: '',
+    });
+    return;
+  }
+  const selected = options.value.find((item) => item.db_name === nextValue);
   emit('change', {
-    dbName: value,
+    dbName: nextValue,
     dbType: selected?.db_type || 'postgresql',
     database: selected?.database || '',
   });
@@ -59,7 +78,7 @@ function handleChange(value: string) {
 watch(
   () => props.modelValue,
   (value) => {
-    if (!value) {
+    if (!value && !props.allowEmpty) {
       emit('update:modelValue', 'default');
     }
   },
@@ -71,13 +90,20 @@ onMounted(loadOptions);
 
 <template>
   <ElFormItem
+    v-if="!inline"
     :label="$t('ai-platform.workflow.editor.dbConnection.connectionLabel')"
   >
     <ElSelect
       :model-value="modelValue"
       :loading="loading"
+      :size="size"
       class="w-full"
       filterable
+      :clearable="allowEmpty"
+      :placeholder="
+        placeholder ||
+        $t('ai-platform.workflow.editor.dbConnection.connectionLabel')
+      "
       @change="handleChange"
     >
       <ElOption
@@ -104,4 +130,42 @@ onMounted(loadOptions);
       </template>
     </ElAlert>
   </ElFormItem>
+  <div v-else class="w-full min-w-0">
+    <ElSelect
+      :model-value="modelValue"
+      :loading="loading"
+      :size="size"
+      class="w-full"
+      filterable
+      :clearable="allowEmpty"
+      :placeholder="
+        placeholder ||
+        $t('ai-platform.workflow.editor.dbConnection.connectionLabel')
+      "
+      @change="handleChange"
+    >
+      <ElOption
+        v-for="item in options"
+        :key="item.db_name"
+        :label="item.display_name || item.name"
+        :value="item.db_name"
+      >
+        <span>{{ item.display_name || item.name }}</span>
+        <span class="text-muted-foreground ml-2 text-xs">({{ item.db_type }})</span>
+      </ElOption>
+    </ElSelect>
+    <ElAlert
+      v-if="writeMode && modelValue === 'default'"
+      class="mt-2"
+      type="warning"
+      :closable="false"
+      show-icon
+    >
+      <template #title>
+        <span class="text-xs">{{
+          $t('ai-platform.workflow.editor.dbConnection.defaultWriteWarning')
+        }}</span>
+      </template>
+    </ElAlert>
+  </div>
 </template>

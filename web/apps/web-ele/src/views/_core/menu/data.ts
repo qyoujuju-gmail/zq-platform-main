@@ -17,7 +17,6 @@ export function getMenuTypeOptions() {
     { type: 'warning', label: $t('menu.typeLink'), value: 'link' },
     { type: 'primary', label: $t('menu.typeOnlineForm'), value: 'online_form' },
     { type: 'primary', label: $t('menu.typeOnlinePage'), value: 'online_page' },
-    // { type: 'primary', label: $t('menu.typeOnlineReport'), value: 'online_report' },
     { type: 'success', label: $t('menu.typeAgent'), value: 'agent' },
   ];
 }

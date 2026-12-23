@@ -117,10 +117,14 @@ async function onDeletePost(post: Post, e?: Event) {
 }
 
 /**
- * 添加岗位成功后的回调
+ * 岗位表单保存成功后的回调
  */
-async function onPostFormSuccess() {
-  ElMessage.success($t('ui.actionMessage.createSuccess', [$t('post.name')]));
+async function onPostFormSuccess(isEdit: boolean) {
+  ElMessage.success(
+    isEdit
+      ? $t('ui.actionMessage.updateSuccess', [$t('post.name')])
+      : $t('ui.actionMessage.createSuccess', [$t('post.name')]),
+  );
   await fetchPostList();
 }
 

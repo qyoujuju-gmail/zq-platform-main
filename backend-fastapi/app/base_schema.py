@@ -4,15 +4,19 @@ from typing import Annotated, Generic, TypeVar, List, Optional
 from pydantic import BaseModel
 from pydantic.functional_serializers import PlainSerializer
 
+from app.db_dialect import format_datetime_value
 from app.timezone import APP_TIMEZONE
 
 T = TypeVar("T")
 
 
-def _format_datetime(v: datetime) -> str | None:
+def _format_datetime(v) -> str | None:
     """将 datetime 转换为配置时区并格式化为字符串"""
     if v is None:
         return None
+    if isinstance(v, str):
+        text = format_datetime_value(v)
+        return text or None
     if v.tzinfo is not None:
         v = v.astimezone(APP_TIMEZONE)
     return v.strftime("%Y-%m-%d %H:%M:%S")

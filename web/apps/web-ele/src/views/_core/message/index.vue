@@ -1,9 +1,11 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { FormInstance, FormRules } from 'element-plus';
 
 import type { Message } from '#/api/core/message';
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
 
 import {
   ExternalLink,
@@ -44,10 +46,16 @@ import {
   sendMessageApi,
 } from '#/api/core/message';
 import { FuPage } from '#/components/fu-page';
-import { ZqDialog } from '#/components/zq-dialog';
+import {
+  isWorkflowMessageLink,
+  notifyWorkflowUnavailable,
+} from '#/utils/community-edition';
+
 import { UserSelector } from '#/components/zq-form/user-selector';
 
 defineOptions({ name: 'MessageList' });
+
+const router = useRouter();
 
 // ============ 消息类型映射 ============
 type TagType = 'danger' | 'info' | 'primary' | 'success' | 'warning';
@@ -323,18 +331,9 @@ function formatTime(time: null | string | undefined) {
 function handleGoToLink(message: Message) {
   if (!message.link_type || !message.link_id) return;
 
-  // 根据 link_type 跳转到不同页面
-  let url = '';
-  if (message.link_type === 'workflow_task') {
-    // 跳转到待办任务页面，带上任务ID
-    url = `/app/workflow_center/workflow/pending?id=${message.link_id}`;
-  } else if (message.link_type === 'workflow_instance') {
-    // 跳转到我发起的页面，带上实例ID
-    url = `/app/workflow_center/workflow/initiated?id=${message.link_id}`;
-  }
-
-  if (url) {
-    window.open(url, '_blank');
+  if (isWorkflowMessageLink(message.link_type)) {
+    notifyWorkflowUnavailable();
+    return;
   }
 }
 

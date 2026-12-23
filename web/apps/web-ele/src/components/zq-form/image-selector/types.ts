@@ -59,14 +59,24 @@ export interface ImageSelectorProps extends Partial<
   cropShape?: 'circle' | 'rect';
   /** 触发器大小（像素），用于控制图片预览和上传按钮的尺寸（正方形） */
   size?: number;
-  /** 触发器宽度（像素），优先级高于 size */
-  width?: number;
-  /** 触发器高度（像素），优先级高于 size */
-  height?: number;
+  /**
+   * 触发器宽度（像素），优先级高于 size。
+   * 兼容 string：表单设计器可能把 CSS 布局 width（如 "100%"）误传入，运行时会忽略非纯数字。
+   */
+  width?: number | string;
+  /**
+   * 触发器高度（像素），优先级高于 size。
+   * 兼容 string：同上，非纯数字会被忽略。
+   */
+  height?: number | string;
   /** 上传文件的来源标识，用于文件自动归类，默认 'form' */
   source?: string;
   /** 上传弹窗是否显示左侧「最近上传」列表，默认 true */
   showRecentFiles?: boolean;
+  /** 所属表单编码（有 recordPk 时跟随表单数据权限读附件） */
+  formCode?: string;
+  /** 所属表单记录主键 */
+  recordPk?: string;
 }
 
 export interface ImageSelectorEmits {

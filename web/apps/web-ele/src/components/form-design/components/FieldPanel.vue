@@ -296,7 +296,7 @@ const generateComponentFromField = (field: TableField, foreignKey?: string) => {
     props: {
       placeholder: isSystem
         ? $t('form-design.attribute.systemAutoGenerate')
-        : (['cascader', 'checkbox', 'color', 'cron-selector', 'date', 'dept-selector', 'file-selector', 'form-selector', 'image-selector', 'post-selector', 'radio', 'rate', 'region-selector', 'role-selector', 'select', 'slider', 'table-selector', 'time', 'tree-select', 'user-selector'].includes(type)
+        : (['cascader', 'checkbox', 'color', 'cron-selector', 'date', 'dept-selector', 'file-selector', 'form-selector', 'image-selector', 'post-selector', 'radio', 'rate', 'region-selector', 'role-selector', 'select', 'slider', 'table-selector', 'time', 'transfer', 'tree-select', 'user-selector'].includes(type)
           ? $t('common.selectPlaceholder') + (field.comment || field.name)
           : $t('common.placeholder') + (field.comment || field.name)),
       width: '100%',

@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { OperationLog } from '#/api/core/operation-log';
 
 import { ref } from 'vue';
@@ -24,7 +25,7 @@ import {
   getOperationLogListApi,
 } from '#/api/core/operation-log';
 import { getPreferencesConfigApi } from '#/api/core/ui-config';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useZqTable } from '#/components/zq-table';
 
 import {

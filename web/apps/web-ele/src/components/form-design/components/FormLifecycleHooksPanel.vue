@@ -6,7 +6,7 @@ import type {
   FormLifecycleMode,
 } from '../store/formDesignStore';
 
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { $t } from '@vben/locales';
 
@@ -271,6 +271,27 @@ async function loadWorkflowList() {
   }
 }
 
+// 二次进入时：若钩子已配置数据源/流程，自动预加载选项（避免仅 focus 才有 options）
+watch(
+  () =>
+    (lifecycleHooks.value || []).map((h) => ({
+      actionType: h.actionType,
+      dataSourceCode: h.actionConfig?.dataSourceCode,
+      workflowId: h.actionConfig?.workflowId,
+    })),
+  (hooks) => {
+    const needDataSource = hooks.some(
+      (h) => h.actionType === 'dataSource' || !!h.dataSourceCode,
+    );
+    const needWorkflow = hooks.some(
+      (h) => h.actionType === 'workflow' || !!h.workflowId,
+    );
+    if (needDataSource) void loadDataSourceList();
+    if (needWorkflow) void loadWorkflowList();
+  },
+  { immediate: true, deep: true },
+);
+
 async function handleWorkflowChange(hook: FormLifecycleHook, workflowId: string) {
   ensureActionConfig(hook);
   if (!workflowId) {
@@ -502,7 +523,7 @@ function onActionTypeChange(hook: FormLifecycleHook, type: FormLifecycleActionTy
                   clearable
                   class="w-full"
                   :loading="loadingDataSource"
-                  @focus="loadDataSourceList"
+                  @focus="() => loadDataSourceList()"
                   @change="(code: string) => handleDataSourceChange(hook, code)"
                 >
                   <ElOption
@@ -649,7 +670,7 @@ function onActionTypeChange(hook: FormLifecycleHook, type: FormLifecycleActionTy
                   clearable
                   class="w-full"
                   :loading="loadingWorkflowList"
-                  @focus="loadWorkflowList"
+                  @focus="() => loadWorkflowList()"
                   @change="(id: string) => handleWorkflowChange(hook, id)"
                 >
                   <ElOption

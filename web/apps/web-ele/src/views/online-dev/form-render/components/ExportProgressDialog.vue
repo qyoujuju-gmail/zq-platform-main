@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, onMounted, ref, watch } from 'vue';
 
 import { $t } from '@vben/locales';
@@ -12,13 +13,12 @@ import {
   getImportExportConfigApi,
 } from '#/api/online-dev/form-data-api';
 import { requestClient } from '#/api/request';
-import { ZqDialog } from '#/components/zq-dialog';
 
 interface Props {
   modelValue: boolean;
   formCode: string;
   exportConfig: null | {
-    /** 勾了「导出图片文件」→ 后端出 zip（Excel + 图片目录树），见 本地修改记录.md §071 */
+    exportAsZip?: boolean;
     includeImages?: boolean;
     includeSubTables: boolean;
     queryParams: Record<string, any>;
@@ -28,6 +28,8 @@ interface Props {
 
 interface Emits {
   (e: 'update:modelValue', value: boolean): void;
+  (e: 'completed'): void;
+  (e: 'error', error: Error): void;
 }
 
 const props = defineProps<Props>();
@@ -39,7 +41,7 @@ const visible = computed({
 });
 
 type ExportStatus = 'completed' | 'error' | 'exporting' | 'idle';
-type ExportStage = 'generating' | 'querying';
+type ExportStage = 'generating' | 'packing_files' | 'querying';
 
 const status = ref<ExportStatus>('idle');
 const stage = ref<ExportStage>('querying');
@@ -48,7 +50,8 @@ const total = ref(0);
 const percent = ref(0);
 const errorMessage = ref('');
 const fileId = ref('');
-// 导图片时的多卷 zip 清单（每卷一个 fileId），见 本地修改记录.md §071
+const downloadFilename = ref('');
+// 导图片时的多卷 zip 清单（每卷一个 fileId），见本地补丁 §072/§071
 const volumeFiles = ref<Array<{ fileId: string; part: number }>>([]);
 
 const maxRows = ref(0);
@@ -79,8 +82,13 @@ const statusText = computed(() => {
       return $t('common.exportFailed');
     }
     case 'exporting': {
+      if (stage.value === 'packing_files') {
+        return $t('common.exportPackingFiles');
+      }
       if (stage.value === 'generating') {
-        return $t('common.exportGeneratingExcel');
+        return props.exportConfig?.exportAsZip
+          ? $t('common.exportGeneratingZip')
+          : $t('common.exportGeneratingExcel');
       }
       if (total.value > 0) {
         return $t('common.exportQuerying', [processed.value, total.value]);
@@ -108,9 +116,12 @@ const progressStatus = computed(() => {
 });
 
 let currentAbort: (() => void) | null = null;
+/** 用户关闭/取消后，忽略后续 download 完成，避免误发 completed */
+let exportDismissed = false;
 
 function resetState() {
   currentAbort = null;
+  exportDismissed = true;
   status.value = 'idle';
   stage.value = 'querying';
   processed.value = 0;
@@ -118,12 +129,14 @@ function resetState() {
   percent.value = 0;
   errorMessage.value = '';
   fileId.value = '';
+  downloadFilename.value = '';
   volumeFiles.value = [];
 }
 
 async function startExport() {
   if (!props.exportConfig) return;
 
+  exportDismissed = false;
   status.value = 'exporting';
   stage.value = 'querying';
   processed.value = 0;
@@ -131,6 +144,7 @@ async function startExport() {
   percent.value = 0;
   errorMessage.value = '';
   fileId.value = '';
+  downloadFilename.value = '';
   volumeFiles.value = [];
 
   let sseBuffer = '';
@@ -170,6 +184,7 @@ async function startExport() {
       {
         selectedFields: props.exportConfig.selectedFields,
         includeSubTables: props.exportConfig.includeSubTables,
+        exportAsZip: !!props.exportConfig.exportAsZip,
         includeImages: !!props.exportConfig.includeImages,
         queryParams: props.exportConfig.queryParams,
       },
@@ -197,10 +212,22 @@ async function startExport() {
       },
     );
   } catch (error: any) {
-    if ((status.value as ExportStatus) !== 'completed') {
-      status.value = 'error';
-      errorMessage.value = error?.message || $t('common.exportFailed');
+    // 用户主动取消时由 close 流程发出 cancel，避免重复 reject
+    if (
+      error?.name === 'AbortError' ||
+      controller.signal.aborted ||
+      (status.value as ExportStatus) === 'completed'
+    ) {
+      return;
     }
+    status.value = 'error';
+    errorMessage.value = error?.message || $t('common.exportFailed');
+    emit(
+      'error',
+      error instanceof Error
+        ? error
+        : new Error(errorMessage.value),
+    );
   }
 }
 
@@ -211,16 +238,20 @@ function handleSSEEvent(event: string, dataStr: string) {
     switch (event) {
       case 'completed': {
         fileId.value = data.fileId || '';
-        // 导图片时是多卷：每卷一个 zip，逐个下载（见 本地修改记录.md §071）
+        // 导图片时是多卷：每卷一个 zip，逐个下载（本地补丁 §072）
         volumeFiles.value = Array.isArray(data.fileIds) ? data.fileIds : [];
+        downloadFilename.value =
+          data.filename ||
+          `${props.formCode}_export${data.format === 'zip' ? '.zip' : '.xlsx'}`;
         percent.value = 100;
-        status.value = 'completed';
-        handleDownload();
+        // 下载完成前保持 exporting，避免提前 afterClickSuccess，并允许关闭时取消
+        void finalizeExportDownload();
         break;
       }
       case 'error': {
         status.value = 'error';
         errorMessage.value = data.message || $t('common.exportFailed');
+        emit('error', new Error(errorMessage.value));
         break;
       }
       case 'progress': {
@@ -238,38 +269,60 @@ function handleSSEEvent(event: string, dataStr: string) {
   }
 }
 
-async function handleDownload() {
-  // 多卷优先（导图片时后端逐卷交付 zip）；没有多卷就回落到单文件老路径
-  const parts =
-    volumeFiles.value.length > 0
-      ? volumeFiles.value.map((v) => ({ fileId: v.fileId, part: v.part }))
-      : fileId.value
-        ? [{ fileId: fileId.value, part: 0 }]
-        : [];
-  if (parts.length === 0) return;
-
-  const ext = props.exportConfig?.includeImages ? 'zip' : 'xlsx';
-  const multiple = parts.length > 1;
-
+async function finalizeExportDownload() {
   try {
+    // 多卷优先（导图片时后端逐卷交付 zip）；没有多卷就回落到单文件老路径
+    const parts =
+      volumeFiles.value.length > 0
+        ? volumeFiles.value.map((v) => ({ fileId: v.fileId, part: v.part }))
+        : fileId.value
+          ? [{ fileId: fileId.value, part: 0 }]
+          : [];
+    if (parts.length === 0) {
+      throw new Error($t('common.fileDownloadFailed'));
+    }
+    const multiple = parts.length > 1;
+    const ext = props.exportConfig?.includeImages ? 'zip' : 'xlsx';
+
     for (const [index, part] of parts.entries()) {
       const blob = await requestClient.download<Blob>(
         `/api/online_dev/form-data/${props.formCode}/export/download/${part.fileId}`,
+        // 大 ZIP 下载可能超过默认 60s
+        { timeout: 0 },
       );
+      if (exportDismissed) return;
       downloadBlob(
         blob,
         multiple
           ? `${props.formCode}_export_p${part.part}.${ext}`
-          : `${props.formCode}_export.${ext}`,
+          : downloadFilename.value || `${props.formCode}_export.xlsx`,
       );
       // 连点多个下载浏览器可能只落第一个，给点间隔
       if (index < parts.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 400));
       }
     }
+    if (exportDismissed) return;
     ElMessage.success($t('common.exportSuccess'));
-  } catch {
-    ElMessage.error($t('common.fileDownloadFailed'));
+    status.value = 'completed';
+    emit('completed');
+  } catch (error: any) {
+    // 用户已关闭/取消：由 close 流程发 cancel，这里不再重复 reject
+    if (
+      exportDismissed ||
+      error?.name === 'AbortError' ||
+      (status.value as ExportStatus) === 'idle'
+    ) {
+      return;
+    }
+    status.value = 'error';
+    errorMessage.value =
+      error?.message || $t('common.fileDownloadFailed');
+    ElMessage.error(errorMessage.value);
+    emit(
+      'error',
+      error instanceof Error ? error : new Error(errorMessage.value),
+    );
   }
 }
 
@@ -282,6 +335,18 @@ function abortCurrentTask() {
   }
 }
 
+function cancelExportAndClose(done?: () => void) {
+  exportDismissed = true;
+  abortCurrentTask();
+  emit('error', new Error('cancel'));
+  resetState();
+  if (done) {
+    done();
+  } else {
+    visible.value = false;
+  }
+}
+
 function handleBeforeClose(done: () => void) {
   if (isExporting.value) {
     ElMessageBox.confirm(
@@ -289,9 +354,7 @@ function handleBeforeClose(done: () => void) {
       $t('common.closeConfirmTitle'),
       { type: 'warning' },
     ).then(() => {
-      abortCurrentTask();
-      resetState();
-      done();
+      cancelExportAndClose(done);
     }).catch(() => {});
   } else {
     resetState();
@@ -306,9 +369,7 @@ function handleClose() {
       $t('common.closeConfirmTitle'),
       { type: 'warning' },
     ).then(() => {
-      abortCurrentTask();
-      resetState();
-      visible.value = false;
+      cancelExportAndClose();
     }).catch(() => {});
   } else {
     resetState();

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 
-import { Plus, Trash } from '@vben/icons';
+import { Trash } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
@@ -42,6 +42,9 @@ interface Props {
   dbType?: string;
   systemFields?: string[];
   tableHeight?: number | string;
+  showPrimaryKey?: boolean;
+  showDefault?: boolean;
+  showUnique?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -49,6 +52,9 @@ const props = withDefaults(defineProps<Props>(), {
   dbType: 'postgresql',
   systemFields: () => [],
   tableHeight: 400,
+  showPrimaryKey: true,
+  showDefault: true,
+  showUnique: true,
 });
 
 const emit = defineEmits<{
@@ -201,6 +207,7 @@ function validateAll(): boolean {
 
 defineExpose({
   validateAll,
+  addField,
 });
 
 function addField() {
@@ -259,21 +266,6 @@ function needsPrecision(type: string) {
 
 <template>
   <div class="field-editor">
-    <div class="mb-3 flex items-center justify-between">
-      <div class="text-sm font-semibold">
-        {{ $t('database-manager.fieldList') }}
-      </div>
-      <ElButton
-        type="primary"
-        size="small"
-        @click="addField"
-        :disabled="disabled"
-      >
-        <Plus :size="14" />
-        <span class="ml-1">{{ $t('database-manager.addField') }}</span>
-      </ElButton>
-    </div>
-
     <ElTable :data="localFields" border stripe :height="tableHeight">
       <ElTableColumn
         :label="$t('database-manager.serialNumber')"
@@ -391,7 +383,11 @@ function needsPrecision(type: string) {
         </template>
       </ElTableColumn>
 
-      <ElTableColumn :label="$t('database-manager.defaultValue')" width="120">
+      <ElTableColumn
+        v-if="showDefault"
+        :label="$t('database-manager.defaultValue')"
+        width="120"
+      >
         <template #default="{ row }">
           <ElInput
             v-model="row.default"
@@ -404,6 +400,7 @@ function needsPrecision(type: string) {
       </ElTableColumn>
 
       <ElTableColumn
+        v-if="showPrimaryKey"
         :label="$t('database-manager.primaryKey')"
         width="60"
         align="center"
@@ -418,6 +415,7 @@ function needsPrecision(type: string) {
       </ElTableColumn>
 
       <ElTableColumn
+        v-if="showUnique"
         :label="$t('database-manager.unique')"
         width="60"
         align="center"

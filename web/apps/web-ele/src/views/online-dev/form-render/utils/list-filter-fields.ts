@@ -1,5 +1,13 @@
 import { $t } from '@vben/locales';
 
+import {
+  getFormDataLabelFields,
+  getFormDataLabelSeparator,
+  getSelectorLabelFields,
+  getSelectorLabelSeparator,
+} from '#/components/form-design/utils/displayLabelFields';
+import { extractFieldDataSourceMapFromItems } from '#/views/online-dev/form-manager/utils/extractFormDesignFields';
+
 export type SidebarDisplayStyle = 'facet' | 'form' | 'tree';
 
 export type SidebarFacetHeightMode = 'fixed' | 'fill';
@@ -19,7 +27,7 @@ const SELECTOR_COMPONENTS = new Set([
 
 const TREE_COMPONENTS = new Set(['cascader', 'tree-select']);
 
-const FACET_COMPONENTS = new Set(['select', 'radio', 'checkbox', 'switch']);
+const FACET_COMPONENTS = new Set(['select', 'radio', 'checkbox', 'transfer', 'switch']);
 
 const FORM_ONLY_COMPONENTS = new Set([
   'date',
@@ -129,50 +137,11 @@ export function getListFilterFieldConfig(
   return queryFields.find((f: any) => f.field === fieldName);
 }
 
-const LAYOUT_FIELD_TYPES = new Set([
-  'alert',
-  'collapse',
-  'divider',
-  'grid',
-  'html',
-  'spacer',
-  'sub-table',
-  'tabs',
-  'text',
-  'timeline',
-  'title',
-]);
-
 /** 从 form_config.items 提取字段 -> dataSource */
 export function extractFieldDataSourceMap(
   items: any[],
 ): Record<string, { componentType: string; dataSource: any }> {
-  const map: Record<string, { componentType: string; dataSource: any }> = {};
-  for (const item of items) {
-    if (LAYOUT_FIELD_TYPES.has(item.type)) {
-      if (item.columns) {
-        for (const col of item.columns) {
-          Object.assign(map, extractFieldDataSourceMap(col.children || []));
-        }
-      }
-      if (item.items) {
-        for (const sub of item.items) {
-          Object.assign(map, extractFieldDataSourceMap(sub.children || []));
-        }
-      }
-      if (item.children) {
-        Object.assign(map, extractFieldDataSourceMap(item.children));
-      }
-      continue;
-    }
-    if (item.field && item.dataSource) {
-      map[item.field] = {
-        dataSource: item.dataSource,
-        componentType: item.type || '',
-      };
-    }
-  }
-  return map;
+  return extractFieldDataSourceMapFromItems(items);
 }
 
 export function resolveFilterFieldSourceMeta(
@@ -185,6 +154,62 @@ export function resolveFilterFieldSourceMeta(
     field.props?.dataSourceType ||
     fromForm?.type ||
     'static';
+
+  // 勿用 `[] || x`：空数组为 truthy，会挡住列表/遗留配置中的多字段
+  const pickNonEmptyFields = (
+    ...candidates: Array<null | string[] | undefined>
+  ): string[] | undefined => {
+    for (const c of candidates) {
+      if (Array.isArray(c) && c.some((f) => String(f || '').trim())) {
+        return c;
+      }
+    }
+    return undefined;
+  };
+
+  const labelSource = {
+    formLabelField:
+      fromForm?.formLabelField || field.labelField || fromForm?.labelField,
+    formLabelFields: pickNonEmptyFields(
+      fromForm?.formLabelFields,
+      field.labelFields,
+      field.formLabelFields,
+      fromForm?.labelFields,
+    ),
+    formLabelSeparator:
+      fromForm?.formLabelSeparator ??
+      field.labelSeparator ??
+      field.formLabelSeparator ??
+      fromForm?.labelSeparator,
+    labelField:
+      field.labelField || fromForm?.labelField || fromForm?.formLabelField,
+    labelFields: pickNonEmptyFields(
+      field.labelFields,
+      fromForm?.labelFields,
+      fromForm?.formLabelFields,
+      field.formLabelFields,
+    ),
+    labelSeparator:
+      field.labelSeparator ??
+      fromForm?.labelSeparator ??
+      fromForm?.formLabelSeparator ??
+      field.formLabelSeparator,
+  };
+
+  const formDataLabels = getFormDataLabelFields(labelSource);
+  const selectorLabels = getSelectorLabelFields(labelSource);
+  const labelFields =
+    formDataLabels.length > 0
+      ? formDataLabels
+      : selectorLabels.length > 0
+        ? selectorLabels
+        : undefined;
+  const labelField = labelFields?.[0] || labelSource.labelField || 'name';
+  const labelSeparator =
+    formDataLabels.length > 0
+      ? getFormDataLabelSeparator(labelSource)
+      : getSelectorLabelSeparator(labelSource);
+
   return {
     dataSourceType,
     dictCode: field.dictCode || fromForm?.dictCode || '',
@@ -199,11 +224,17 @@ export function resolveFilterFieldSourceMeta(
       fromForm?.formValueField ||
       fromForm?.valueField ||
       'id',
-    labelField:
-      field.labelField ||
-      fromForm?.formLabelField ||
-      fromForm?.labelField ||
-      'name',
+    labelField,
+    labelFields,
+    labelSeparator,
+    labelSource: {
+      formLabelField: labelField,
+      formLabelFields: labelFields,
+      formLabelSeparator: labelSeparator,
+      labelField,
+      labelFields,
+      labelSeparator,
+    },
   };
 }
 
@@ -273,6 +304,9 @@ export function enrichSelectorFilterField(
       formCode: field.formCode || sourceField.formCode || '',
       valueField: field.valueField || sourceField.valueField || 'id',
       labelField: field.labelField || sourceField.labelField || 'name',
+      labelFields: field.labelFields || sourceField.labelFields,
+      labelSeparator:
+        field.labelSeparator ?? sourceField.labelSeparator,
     };
     if (!shouldUseStaticFilterOptions(field)) {
       field = { ...field, options: undefined };
@@ -290,6 +324,9 @@ export function enrichSelectorFilterField(
       formCode: sourceField.formCode || '',
       valueField: sourceField.valueField || 'id',
       labelField: sourceField.labelField || 'name',
+      labelFields: sourceField.labelFields || field.labelFields,
+      labelSeparator:
+        sourceField.labelSeparator ?? field.labelSeparator,
       dataSourceType: sourceField.dataSourceType || '',
       dictCode: sourceField.dictCode || '',
       dataSourceCode: sourceField.dataSourceCode || '',

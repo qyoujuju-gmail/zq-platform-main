@@ -15,7 +15,6 @@ import {
   Document,
   Edit,
   Files,
-  Folder,
   Grid,
   List,
   Location,
@@ -35,7 +34,7 @@ import {
   Warning,
   Watch,
 } from '@element-plus/icons-vue';
-import { Barcode, FileSpreadsheet, GripHorizontal, Hash, Heading1, LayoutGrid, Link2, ListOrdered, MousePointerClick, PenLine, QrCode, Scan, Sparkles, Table, Table2 } from '@vben/icons';
+import { Barcode, BookOpen, CodeOutlined, FileJson, FileSpreadsheet, GripHorizontal, Hash, Heading1, LayoutGrid, Link2, ListOrdered, ListTree, MousePointerClick, PenLine, QrCode, Scan, Sparkles, Table, Table2, ArrowRightLeft } from '@vben/icons';
 import {
   ElIcon,
   ElInput,
@@ -48,12 +47,21 @@ import draggable from 'vuedraggable';
 
 import { useFormDesignStore } from '../store/formDesignStore';
 import {
+  useFormDesignActiveId,
+  useFormDesignConf,
+  useIsolatedFormDesignContext,
+} from '../composables/formDesignContext';
+import {
   createDefaultDropdownMenuItem,
 } from '../composables/buttonActionDefaults';
+import { buildAllMaterialPanelComponents } from '../utils/materialPanelFromCatalog';
 import FieldPanel from './FieldPanel.vue';
 
 const store = useFormDesignStore();
-const { formConf, templates } = storeToRefs(store);
+const formConf = useFormDesignConf();
+const activeId = useFormDesignActiveId();
+const isIsolatedContext = useIsolatedFormDesignContext();
+const { templates } = storeToRefs(store);
 // 直接使用 store 中的 cloneComponent 方法
 const cloneComponent = store.cloneComponent;
 
@@ -68,6 +76,12 @@ const onDragEnd = () => store.setDragging(false);
 
 // 点击添加组件到画布
 const handleClickAdd = (component: any) => {
+  if (isIsolatedContext) {
+    const newItem = store.cloneComponent(component);
+    formConf.value.items.push(newItem);
+    activeId.value = newItem.id;
+    return;
+  }
   store.addComponent(component);
 };
 
@@ -197,9 +211,17 @@ const filteredTemplates = computed(() => {
 
 const handleNodeClick = (data: any) => {
   if (data.isVirtual && data.parentId) {
-    store.setActive(data.parentId);
+    if (isIsolatedContext) {
+      activeId.value = data.parentId;
+    } else {
+      store.setActive(data.parentId);
+    }
   } else if (!data.isVirtual) {
-    store.setActive(data.id);
+    if (isIsolatedContext) {
+      activeId.value = data.id;
+    } else {
+      store.setActive(data.id);
+    }
   }
 };
 
@@ -221,812 +243,81 @@ const applyTemplate = (tpl: any) => {
     // 使用 cloneComponent 为模板项生成新的 ID
     const newItems = tpl.items.map((item: any) => store.cloneComponent(item));
     formConf.value.items = newItems;
-    store.setActive(null);
+    if (isIsolatedContext) {
+      activeId.value = null;
+    } else {
+      store.setActive(null);
+    }
   });
 };
 
-const basicComponents = [
-  {
-    type: 'input',
-    label: $t('form-design.material.components.input'),
-    icon: markRaw(Edit),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      clearable: true,
-      width: '100%',
-      readonly: false,
-      disabled: false,
-      maxlength: null,
-      showWordLimit: true,
-      showPassword: false,
-    },
-  },
-  {
-    type: 'textarea',
-    label: $t('form-design.material.components.textarea'),
-    icon: markRaw(Document),
-    props: {
-      type: 'textarea',
-      placeholder: $t('form-design.attribute.placeholder'),
-      rows: 3,
-      width: '100%',
-      readonly: false,
-      disabled: false,
-      maxlength: null,
-      showWordLimit: true,
-    },
-  },
-  {
-    type: 'rich-text',
-    label: $t('form-design.material.components.richText'),
-    icon: markRaw(Edit),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      minHeight: 200,
-      maxHeight: 500,
-      width: '100%',
-      disabled: false,
-      toolbarConfig: {
-        insert: {
-          link: true,
-          image: true,
-          table: true,
-          attachment: false,
-          video: false,
-        },
-      },
-    },
-  },
-  {
-    type: 'select',
-    label: $t('form-design.material.components.select'),
-    icon: markRaw(List),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      clearable: true,
-      width: '100%',
-      disabled: false,
-      filterable: false,
-      multiple: false,
-      collapseTags: false,
-    },
-    options: [
-      { label: `${$t('form-design.attribute.addOption')} 1`, value: 1 },
-      { label: `${$t('form-design.attribute.addOption')} 2`, value: 2 },
-    ],
-  },
-  {
-    type: 'cascader',
-    label: $t('form-design.material.components.cascader'),
-    icon: markRaw(Connection),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      clearable: true,
-      disabled: false,
-      separator: '/',
-      filterable: false,
-      emitPath: false,
-      checkStrictly: false,
-      width: '100%',
-    },
-    options: [
-      {
-        label: `${$t('form-design.attribute.addOption')} 1`,
-        value: 1,
-        children: [
-          { label: `${$t('form-design.attribute.addChild')} 1`, value: 11, children: [] },
-          { label: `${$t('form-design.attribute.addChild')} 2`, value: 12, children: [] },
-        ],
-      },
-      { label: `${$t('form-design.attribute.addOption')} 2`, value: 2, children: [] },
-    ],
-  },
-  {
-    type: 'tree-select',
-    label: $t('form-design.material.components.treeSelect'),
-    icon: markRaw(Folder),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      clearable: true,
-      disabled: false,
-      multiple: false,
-      showCheckbox: false,
-      checkStrictly: false,
-      filterable: false,
-      checkOnClickNode: true,
-      width: '100%',
-    },
-    options: [
-      {
-        label: `${$t('form-design.attribute.addOption')} 1`,
-        value: 1,
-        children: [
-          { label: `${$t('form-design.attribute.addChild')} 1`, value: 11, children: [] },
-          { label: `${$t('form-design.attribute.addChild')} 2`, value: 12, children: [] },
-        ],
-      },
-      { label: `${$t('form-design.attribute.addOption')} 2`, value: 2, children: [] },
-    ],
-  },
-  {
-    type: 'radio',
-    label: $t('form-design.material.components.radio'),
-    icon: markRaw(CircleCheck),
-    props: {
-      disabled: false,
-      border: false,
-    },
-    options: [
-      { label: `${$t('form-design.attribute.addOption')} 1`, value: 1 },
-      { label: `${$t('form-design.attribute.addOption')} 2`, value: 2 },
-    ],
-  },
-  {
-    type: 'checkbox',
-    label: $t('form-design.material.components.checkbox'),
-    icon: markRaw(Check),
-    props: {
-      disabled: false,
-      border: false,
-    },
-    options: [
-      { label: `${$t('form-design.attribute.addOption')} 1`, value: 1 },
-      { label: `${$t('form-design.attribute.addOption')} 2`, value: 2 },
-    ],
-  },
-  {
-    type: 'date',
-    label: $t('form-design.material.components.date'),
-    icon: markRaw(Calendar),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      type: 'date',
-      format: 'YYYY-MM-DD',
-      valueFormat: 'YYYY-MM-DD',
-      width: '100%',
-      clearable: true,
-      disabled: false,
-      readonly: false,
-      rangeSeparator: '-',
-      startPlaceholder: $t('form-design.attribute.layout.startPlaceholder'),
-      endPlaceholder: $t('form-design.attribute.layout.endPlaceholder'),
-      editable: true,
-      defaultNow: false,
-    },
-  },
-  {
-    type: 'input-number',
-    label: $t('form-design.material.components.number'),
-    icon: markRaw(Odometer),
-    props: {
-      min: 0,
-      max: 100,
-      step: 1,
-      width: '100%',
-      disabled: false,
-      precision: 0,
-      controls: true,
-      controlsPosition: '', // default or right
-    },
-  },
-  {
-    type: 'time',
-    label: $t('form-design.material.components.time'),
-    icon: markRaw(Clock),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      format: 'HH:mm:ss',
-      valueFormat: 'HH:mm:ss',
-      width: '100%',
-      clearable: true,
-      disabled: false,
-      readonly: false,
-      arrowControl: false,
-      defaultNow: false,
-    },
-  },
-  {
-    type: 'switch',
-    label: $t('form-design.material.components.switch'),
-    icon: markRaw(Open),
-    props: {
-      activeText: '',
-      inactiveText: '',
-      disabled: false,
-      width: 40,
-      inlinePrompt: false,
-    },
-  },
-  {
-    type: 'slider',
-    label: $t('form-design.material.components.slider'),
-    icon: markRaw(Operation),
-    props: {
-      min: 0,
-      max: 100,
-      step: 1,
-      width: '100%',
-      disabled: false,
-      range: false,
-      showStops: false,
-      showInput: false,
-    },
-  },
-  {
-    type: 'alert',
-    label: $t('form-design.material.components.alert'),
-    icon: markRaw(Warning),
-    props: {
-      title: $t('form-design.attribute.nodeLabel'),
-      type: 'info',
-      description: '',
-      showIcon: true,
-      closable: false,
-      center: false,
-    },
-  },
-  // 移动端不支持，已注释
-  // {
-  //   type: 'timeline',
-  //   label: $t('form-design.material.components.timeline'),
-  //   icon: markRaw(More),
-  //   props: {
-  //     reverse: false,
-  //   },
-  //   items: [
-  //     { timestamp: '2024-01-01', content: `${$t('form-design.attribute.layout.addPanel')} 1`, type: 'primary', icon: '' },
-  //     { timestamp: '2024-01-02', content: `${$t('form-design.attribute.layout.addPanel')} 2`, type: 'success', icon: '' },
-  //     { timestamp: '2024-01-03', content: `${$t('form-design.attribute.layout.addPanel')} 3`, type: 'warning', icon: '' },
-  //   ],
-  // },
-  {
-    type: 'rate',
-    label: $t('form-design.material.components.rate'),
-    icon: markRaw(Star),
-    props: {
-      max: 5,
-      disabled: false,
-      allowHalf: false,
-      showScore: false,
-    },
-  },
-  {
-    type: 'color',
-    label: $t('form-design.material.components.color'),
-    icon: markRaw(MagicStick),
-    props: {
-      disabled: false,
-      showAlpha: false,
-    },
-  },
-];
+const MATERIAL_ICONS: Record<string, unknown> = {
+  input: Edit,
+  textarea: Document,
+  'rich-text': Edit,
+  select: List,
+  cascader: Connection,
+  'tree-select': ListTree,
+  radio: CircleCheck,
+  checkbox: Check,
+  transfer: ArrowRightLeft,
+  date: Calendar,
+  'input-number': Odometer,
+  time: Clock,
+  switch: Open,
+  slider: Operation,
+  alert: Warning,
+  rate: Star,
+  color: MagicStick,
+  'dept-selector': OfficeBuilding,
+  'user-selector': User,
+  'role-selector': Avatar,
+  'post-selector': Suitcase,
+  'cron-selector': Watch,
+  'image-selector': Picture,
+  'image-compress-upload': Picture,
+  'file-selector': Paperclip,
+  'sub-table': Table,
+  'current-user': User,
+  'code-generator': Hash,
+  'formula-input': Operation,
+  'linked-field': Link2,
+  'region-selector': Location,
+  'ai-image-ocr': Sparkles,
+  'table-selector': Table2,
+  'form-selector': FileSpreadsheet,
+  'signature-pad': PenLine,
+  'qrcode-generator': QrCode,
+  'barcode-generator': Barcode,
+  'scan-input': Scan,
+  'code-editor': CodeOutlined,
+  'json-visual-editor': FileJson,
+  'zq-mark': BookOpen,
+  grid: LayoutGrid,
+  divider: Minus,
+  collapse: CaretBottom,
+  'zq-collapse': CaretBottom,
+  tabs: Files,
+  'zq-tabs': LayoutGrid,
+  title: Heading1,
+  spacer: GripHorizontal,
+  steps: ListOrdered,
+  'button-dropdown': ArrowDown,
+  button: MousePointerClick,
+  'custom-block': Operation,
+};
 
-const advancedComponents: any[] = [
-  {
-    type: 'dept-selector',
-    label: $t('form-design.material.components.dept'),
-    icon: markRaw(OfficeBuilding),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      multiple: false,
-      clearable: true,
-      disabled: false,
-      filterable: true,
-      selectionScope: { type: 'all' },
-    },
-  },
-  {
-    type: 'user-selector',
-    label: $t('form-design.material.components.user'),
-    icon: markRaw(User),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      multiple: false,
-      clearable: true,
-      disabled: false,
-      filterable: true,
-      displayMode: 'select',
-      selectionScope: { type: 'all' },
-    },
-  },
-  {
-    type: 'role-selector',
-    label: $t('form-design.material.components.role'),
-    icon: markRaw(Avatar),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      multiple: false,
-      clearable: true,
-      disabled: false,
-      filterable: true,
-    },
-  },
-  {
-    type: 'post-selector',
-    label: $t('form-design.material.components.post'),
-    icon: markRaw(Suitcase),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      multiple: false,
-      clearable: true,
-      disabled: false,
-      filterable: true,
-    },
-  },
-  {
-    type: 'cron-selector',
-    label: $t('form-design.material.components.cron'),
-    icon: markRaw(Watch),
-    props: {
-      placeholder: $t('form-design.material.components.cron'),
-      hideSecond: true,
-      hideYear: true,
-    },
-  },
-  {
-    type: 'image-selector',
-    label: $t('form-design.material.components.image'),
-    icon: markRaw(Picture),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      multiple: false,
-      disabled: false,
-      clearable: true,
-      maxSize: 10,
-      gridColumns: 4,
-      enableCrop: false,
-      aspectRatioPreset: '',
-      aspectRatioWidth: 16,
-      aspectRatioHeight: 9,
-      aspectRatioMode: 'validate',
-      aspectRatioTolerance: 0.02,
-      cropShape: 'rect',
-      showRecentFiles: true,
-    },
-  },
-  {
-    type: 'image-compress-upload',
-    label: $t('form-design.material.components.imageCompress'),
-    icon: markRaw(Picture),
-    props: {
-      // 故意不设 placeholder：留空才会用组件自带的三段式投放区提示
-      // 默认单选：要传多张必须在属性面板里显式打开「多选」
-      multiple: false,
-      limit: 9,
-      disabled: false,
-      compress: true,
-      quality: 0.8,
-      maxWidth: 1920,
-      maxHeight: 1920,
-      targetSize: 0,
-      fileMaxSize: 10,
-      outputType: 'auto',
-      autoUpload: true,
-      valueType: 'id',
-      listenPaste: true,
-      // 默认关：分辨率 / 压缩比 / 体积对比是调试压缩效果用的，常态显示会撑高卡片
-      showCompressInfo: false,
-      source: 'form',
-    },
-  },
-  {
-    type: 'file-selector',
-    label: $t('form-design.material.components.file'),
-    icon: markRaw(Paperclip),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      multiple: false,
-      disabled: false,
-      clearable: true,
-      maxSize: 100,
-      showIcon: true,
-      showSize: true,
-      displayMode: 'popover',
-      limit: 9,
-      accept: [] as string[],
-      showRecentFiles: true,
-      enableFileTemplate: false,
-      templateFileId: '',
-      templateFileName: '',
-      templateDownloadText: '',
-    },
-  },
-  {
-    type: 'sub-table',
-    label: $t('form-design.material.components.subTable'),
-    icon: markRaw(Table),
-    children: [],
-    props: {
-      stripe: true,
-      showIndex: true,
-      summary: false,
-      addable: true,
-      deletable: true,
-      showSortButtons: false,
-      displayMode: 'table',
-      tableEditMode: 'inline',
-      cardCollapsible: false,
-      cardDefaultCollapsed: false,
-      cardsPerRow: 1,
-      cardFieldsPerRow: 1,
-    },
-  },
-  {
-    type: 'current-user',
-    label: $t('form-design.material.components.currentUser'),
-    icon: markRaw(User),
-    props: {
-      displayField: 'nickname',
-      valueField: 'realName',
-      showAvatar: false,
-      disabled: true,
-      placeholder: $t('form-design.material.components.currentUser'),
-      fillMode: 'onCreate',
-    },
-  },
-  // 移动端不支持，已注释
-  // {
-  //   type: 'current-datetime',
-  //   label: $t('form-design.material.components.currentDatetime'),
-  //   icon: markRaw(Clock),
-  //   props: {
-  //     type: 'datetime',
-  //     format: 'YYYY-MM-DD HH:mm:ss',
-  //     valueFormat: 'YYYY-MM-DD HH:mm:ss',
-  //     disabled: true,
-  //     placeholder: $t('form-design.material.components.currentDatetime'),
-  //     autoUpdate: false,
-  //     fillMode: 'onCreate',
-  //   },
-  // },
-  {
-    type: 'code-generator',
-    label: $t('form-design.material.components.codeGenerator'),
-    icon: markRaw(Hash),
-    props: {
-      prefix: '',
-      separator: '-',
-      generateMode: 'date_seq',
-      dateFormat: 'YYYYMMDD',
-      seqLength: 4,
-      seqResetRule: 'daily',
-      randomLength: 6,
-      businessType: 'default',
-      disabled: true,
-      readonly: true,
-      placeholder: $t('form-design.material.components.codeGenerator'),
-      generateOnMount: true,
-    },
-  },
-  // 移动端不支持，已注释
-  // {
-  //   type: 'money-input',
-  //   label: $t('form-design.material.components.moneyInput'),
-  //   icon: markRaw(Odometer),
-  //   props: {
-  //     precision: 2,
-  //     currencySymbol: '¥',
-  //     showCurrency: true,
-  //     showThousandSeparator: true,
-  //     showCapital: false,
-  //     disabled: false,
-  //     readonly: false,
-  //     placeholder: $t('form-design.material.components.moneyInput'),
-  //   },
-  // },
-  {
-    type: 'formula-input',
-    label: $t('form-design.material.components.formulaInput'),
-    icon: markRaw(Operation),
-    props: {
-      width: '100%',
-      formula: '',
-      precision: 2,
-      disabled: true,
-      placeholder: $t('form-design.material.components.formulaInput'),
-      showFormula: true,
-    },
-  },
-  {
-    type: 'linked-field',
-    label: $t('form-design.material.components.linkedField'),
-    icon: markRaw(Link2),
-    props: {
-      width: '100%',
-      sourceField: '',
-      displayField: '',
-      placeholder: $t('form-design.attribute.linkedFieldPlaceholder'),
-      disabled: true,
-    },
-  },
-  {
-    type: 'region-selector',
-    label: $t('form-design.material.components.regionSelector'),
-    icon: markRaw(Location),
-    props: {
-      level: 3,
-      placeholder: $t('form-design.regionSelector.selectDistrict'),
-      clearable: true,
-      showAllLevels: true,
-      separator: '/',
-      dataSource: 'api',
-      lazy: true,
-      checkStrictly: false,
-      expandTrigger: 'click',
-    },
-  },
-  {
-    type: 'ai-image-ocr',
-    label: $t('form-design.material.components.aiImageOcr'),
-    icon: markRaw(Sparkles),
-    props: {
-      placeholder: $t('form-design.attribute.placeholder'),
-      multiple: false,
-      disabled: false,
-      clearable: true,
-      maxSize: 10,
-    },
-    aiOcrConfig: {
-      enabled: true,
-      templateType: 'custom',
-      acceptFileTypes: ['image'],
-      outputSchema: [],
-      fieldMapping: [],
-      confirmMode: 'manual',
-    },
-  },
-  {
-    type: 'table-selector',
-    label: $t('form-design.material.components.tableSelector'),
-    icon: markRaw(Table2),
-    props: {
-      placeholder: $t('form-design.attribute.clickToSelect'),
-      multiple: false,
-      disabled: false,
-      clearable: true,
-    },
-    options: [],
-    dataSource: {
-      type: 'static',
-      formCode: '',
-      formLabelField: '',
-      formValueField: '',
-    },
-    tableSelectorConfig: {
-      dialogTitle: $t('form-design.attribute.selectData'),
-      dialogWidth: '800px',
-      columns: [],
-    },
-  },
-  {
-    type: 'form-selector',
-    label: $t('form-design.material.components.formSelector'),
-    icon: markRaw(FileSpreadsheet),
-    props: {
-      placeholder: $t('form-design.attribute.clickToSelect'),
-      multiple: false,
-      disabled: false,
-      clearable: true,
-      dialogTitle: $t('form-design.attribute.selectData'),
-      dialogWidth: '90%',
-    },
-    formSelectorConfig: {
-      formCode: '',
-      valueField: 'id',
-      labelField: 'name',
-    },
-  },
-  {
-    type: 'signature-pad',
-    label: $t('form-design.material.components.signaturePad'),
-    icon: markRaw(PenLine),
-    props: {
-      placeholder: $t('form-design.signaturePad.placeholder'),
-      penColor: '#000000',
-      penWidth: 2,
-      backgroundColor: 'transparent',
-      height: 200,
-      disabled: false,
-    },
-  },
-  {
-    type: 'qrcode-generator',
-    label: $t('form-design.material.components.qrcodeGenerator'),
-    icon: markRaw(QrCode),
-    props: {
-      placeholder: $t('form-design.qrcode.placeholder'),
-      dataSource: 'static',
-      qrcodeType: 'text',
-      size: 200,
-      errorCorrectionLevel: 'M',
-      foregroundColor: '#000000',
-      backgroundColor: '#FFFFFF',
-      margin: 2,
-      showContent: false,
-      enableDownload: false,
-      enableCopy: false,
-      disabled: false,
-      vcardInfo: {},
-      wifiInfo: { ssid: '', encryption: 'WPA', hidden: false },
-    },
-  },
-  {
-    type: 'barcode-generator',
-    label: $t('form-design.material.components.barcodeGenerator'),
-    icon: markRaw(Barcode),
-    props: {
-      placeholder: $t('form-design.barcode.placeholder'),
-      dataSource: 'static',
-      format: 'code128',
-      height: 80,
-      width: 2,
-      margin: 10,
-      displayValue: true,
-      lineColor: '#000000',
-      backgroundColor: '#FFFFFF',
-      showContent: false,
-      enableDownload: false,
-      enableCopy: false,
-      disabled: false,
-    },
-  },
-  {
-    type: 'scan-input',
-    label: $t('form-design.material.components.scanInput'),
-    icon: markRaw(Scan),
-    props: {
-      placeholder: $t('form-design.scanInput.placeholder'),
-      scanMode: 'all',
-      autoClose: true,
-      continuousScan: false,
-      trimValue: true,
-      uppercase: false,
-      lowercase: false,
-      dedupeInterval: 0,
-      showManualInput: true,
-      clearable: true,
-      disabled: false,
-    },
-  },
-];
+const materialPanelComponents = buildAllMaterialPanelComponents({
+  $t,
+  iconMap: Object.fromEntries(
+    Object.entries(MATERIAL_ICONS).map(([type, icon]) => [type, markRaw(icon)]),
+  ),
+  createDropdownMenuItem: createDefaultDropdownMenuItem,
+});
 
-const layoutComponents = [
-  {
-    type: 'grid',
-    label: $t('form-design.material.components.grid'),
-    icon: markRaw(LayoutGrid),
-    columns: [
-      { span: 12, children: [] },
-      { span: 12, children: [] },
-    ],
-    props: {
-      gutter: 12,
-      justify: 'start',
-      align: 'top',
-    },
-  },
-  {
-    type: 'divider',
-    label: $t('form-design.material.components.divider'),
-    icon: markRaw(Minus),
-    props: {
-      contentPosition: 'center',
-      borderStyle: 'solid',
-      direction: 'horizontal',
-    },
-  },
-  {
-    type: 'collapse',
-    label: $t('form-design.material.components.collapse'),
-    icon: markRaw(CaretBottom),
-    props: {
-      accordion: false,
-    },
-    items: [
-      { title: `${$t('form-design.attribute.layout.addPanel')} 1`, name: '1', children: [] },
-      { title: `${$t('form-design.attribute.layout.addPanel')} 2`, name: '2', children: [] },
-    ],
-  },
-  {
-    type: 'tabs',
-    label: $t('form-design.material.components.tabs'),
-    icon: markRaw(Files),
-    props: {
-      type: '', // card, border-card
-      tabPosition: 'top',
-    },
-    items: [
-      { label: `${$t('form-design.attribute.layout.addTab')} 1`, name: '1', children: [] },
-      { label: `${$t('form-design.attribute.layout.addTab')} 2`, name: '2', children: [] },
-    ],
-  },
-  {
-    type: 'title',
-    label: $t('form-design.material.components.title'),
-    icon: markRaw(Heading1),
-    props: {
-      text: $t('form-design.material.components.title'),
-      fontSize: 15,
-      showBar: true,
-      theme: 'primary',
-      showBorder: false,
-    },
-  },
-  {
-    type: 'spacer',
-    label: $t('form-design.material.components.spacer'),
-    icon: markRaw(GripHorizontal),
-    props: {
-      height: 24,
-    },
-  },
-  {
-    type: 'steps',
-    label: $t('form-design.material.components.steps'),
-    icon: markRaw(ListOrdered),
-    props: {
-      direction: 'horizontal',
-      alignCenter: false,
-      simple: false,
-      finishStatus: 'success',
-      processStatus: 'process',
-    },
-    items: [
-      { title: `${$t('form-design.attribute.layout.addStep')} 1`, description: '', name: '1', children: [] },
-      { title: `${$t('form-design.attribute.layout.addStep')} 2`, description: '', name: '2', children: [] },
-      { title: `${$t('form-design.attribute.layout.addStep')} 3`, description: '', name: '3', children: [] },
-    ],
-  },
-  {
-    type: 'button-dropdown',
-    label: $t('form-design.material.components.buttonDropdown'),
-    icon: markRaw(ArrowDown),
-    field: '',
-    props: {
-      triggerText: $t('form-design.attribute.buttonDropdown.defaultTriggerText'),
-      buttonType: 'primary',
-      size: 'default',
-      plain: false,
-      block: false,
-      disabled: false,
-      trigger: 'click',
-      placement: 'bottom-start',
-    },
-    items: [
-      createDefaultDropdownMenuItem(
-        `${$t('form-design.attribute.buttonDropdown.menuItem')} 1`,
-      ),
-      createDefaultDropdownMenuItem(
-        `${$t('form-design.attribute.buttonDropdown.menuItem')} 2`,
-      ),
-    ],
-  },
-  {
-    type: 'button',
-    label: $t('form-design.material.components.button'),
-    icon: markRaw(MousePointerClick),
-    props: {
-      buttonText: $t('form-design.material.components.button'),
-      buttonType: 'primary',
-      size: 'default',
-      plain: false,
-      round: false,
-      circle: false,
-      disabled: false,
-      block: false,
-      icon: '',
-      actionType: 'none',
-      actionUrl: '',
-      actionScript: '',
-      actionDataSourceCode: '',
-      actionDataSourceParams: [],
-      actionWorkflowId: '',
-      actionWorkflowInputs: [] as any[],
-      actionTemplateIds: [] as string[],
-      actionAutoRefresh: true,
-    },
-  },
-];
+const basicComponents = materialPanelComponents.basic;
+const advancedComponents = materialPanelComponents.advanced;
+const layoutComponents = materialPanelComponents.layout;
 </script>
 
 <template>

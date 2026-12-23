@@ -1,7 +1,13 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
+import type {
+  DatabaseConfig,
+  DatabaseInfo,
+} from '#/api/core/database-manager';
 import type {
   FormImportCheckResult,
   FormImportInput,
+  TableCheckResult,
   TableRenameMapping,
 } from '#/api/online-dev/form-manager';
 
@@ -26,15 +32,29 @@ import {
 } from 'element-plus';
 
 import {
+  getDatabaseConfigsApi,
+  getDatabasesApi,
+} from '#/api/core/database-manager';
+import {
   checkImportFormApi,
   importFormConfigApi,
 } from '#/api/online-dev/form-manager';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { useAppContextStore } from '#/store/app-context';
 import {
   normalizeDbType,
   supportsSchemaOps,
 } from '#/views/_core/database-manager/utils/db-type-capabilities';
+import {
+  applyImportTargetSelection,
+  buildImportCheckInput,
+  buildImportPayload,
+  isOracleLikeImportTarget,
+  resolveImportTargetSelection,
+  resolveMigrationTargetDatabase,
+  resolveVirtualInstanceName,
+  supportsDatabaseCatalog,
+} from '../utils/build-import-target-payload';
 
 interface Props {
   modelValue: boolean;
@@ -50,6 +70,9 @@ interface BatchItemState {
   data: FormImportInput;
   checkResult: FormImportCheckResult | null;
   newCode: string;
+  targetDbConfig: string;
+  targetDatabase: string;
+  recheckPending: boolean;
   autoCreateTables: boolean;
   createSchemaIfNotExists: boolean;
   mainTableRename: TableRenameState;
@@ -97,6 +120,13 @@ const mainTableRename = ref<TableRenameState>({
 });
 const subTableRenames = ref<Record<string, TableRenameState>>({});
 
+const connectionList = ref<DatabaseConfig[]>([]);
+const targetDbConfig = ref('default');
+const targetDatabase = ref('');
+const databaseOptions = ref<DatabaseInfo[]>([]);
+const databaseOptionsLoading = ref(false);
+const recheckPending = ref(false);
+
 // batch mode
 const isBatchMode = ref(false);
 const batchItems = ref<BatchItemState[]>([]);
@@ -104,6 +134,8 @@ const currentBatchIndex = ref(0);
 
 const pendingFiles = ref<File[]>([]);
 let batchTimer: null | ReturnType<typeof setTimeout> = null;
+let singleDatabaseCheckTimer: null | ReturnType<typeof setTimeout> = null;
+const batchDatabaseCheckTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 function resetState() {
   step.value = 'upload';
@@ -115,6 +147,12 @@ function resetState() {
   createSchemaIfNotExists.value = false;
   mainTableRename.value = { enabled: false, newName: '', newSchema: '' };
   subTableRenames.value = {};
+  connectionList.value = [];
+  targetDbConfig.value = 'default';
+  targetDatabase.value = '';
+  databaseOptions.value = [];
+  databaseOptionsLoading.value = false;
+  recheckPending.value = false;
   isBatchMode.value = false;
   batchItems.value = [];
   currentBatchIndex.value = 0;
@@ -123,11 +161,202 @@ function resetState() {
     clearTimeout(batchTimer);
     batchTimer = null;
   }
+  if (singleDatabaseCheckTimer) {
+    clearTimeout(singleDatabaseCheckTimer);
+    singleDatabaseCheckTimer = null;
+  }
+  for (const timer of batchDatabaseCheckTimers.values()) {
+    clearTimeout(timer);
+  }
+  batchDatabaseCheckTimers.clear();
 }
 
-watch(dialogVisible, (val) => {
-  if (!val) resetState();
+watch(dialogVisible, async (val) => {
+  if (!val) {
+    resetState();
+    return;
+  }
+  try {
+    connectionList.value = await getDatabaseConfigsApi();
+  } catch {
+    connectionList.value = [];
+  }
 });
+
+function getConnectionDbType(
+  dbConfig: string,
+  fallbackDbType?: string,
+): string {
+  const conn = connectionList.value.find((c) => c.db_name === dbConfig);
+  return normalizeDbType(conn?.db_type || fallbackDbType || '');
+}
+
+function getTargetDbType(dbConfig: string, fallbackDbType?: string): string {
+  return getConnectionDbType(dbConfig, fallbackDbType);
+}
+
+async function loadDatabaseOptions(dbConfig: string, dbType?: string) {
+  const type = normalizeDbType(dbType || getConnectionDbType(dbConfig));
+  if (!supportsDatabaseCatalog(type)) {
+    databaseOptions.value = [];
+    return;
+  }
+  databaseOptionsLoading.value = true;
+  try {
+    databaseOptions.value = await getDatabasesApi(dbConfig);
+  } catch {
+    databaseOptions.value = [];
+  } finally {
+    databaseOptionsLoading.value = false;
+  }
+}
+
+function getImportTargetSelection(
+  dbConfig: string,
+  database: string,
+  dbType?: string,
+) {
+  return {
+    dbConfig: (dbConfig || 'default').trim() || 'default',
+    database: (database || '').trim(),
+    dbType: dbType ? normalizeDbType(dbType) : undefined,
+  };
+}
+
+function clearSingleDatabaseCheckTimer() {
+  if (singleDatabaseCheckTimer) {
+    clearTimeout(singleDatabaseCheckTimer);
+    singleDatabaseCheckTimer = null;
+  }
+}
+
+function clearBatchDatabaseCheckTimer(index: number) {
+  const existing = batchDatabaseCheckTimers.get(index);
+  if (existing) {
+    clearTimeout(existing);
+    batchDatabaseCheckTimers.delete(index);
+  }
+}
+
+function scheduleSingleTargetDatabaseCheck() {
+  clearSingleDatabaseCheckTimer();
+  recheckPending.value = true;
+  singleDatabaseCheckTimer = setTimeout(() => {
+    singleDatabaseCheckTimer = null;
+    runSingleCheck().finally(() => {
+      recheckPending.value = false;
+    });
+  }, 400);
+}
+
+function scheduleBatchTargetDatabaseCheck(index: number) {
+  clearBatchDatabaseCheckTimer(index);
+  const item = batchItems.value[index];
+  if (item) {
+    item.recheckPending = true;
+  }
+  const timer = setTimeout(() => {
+    batchDatabaseCheckTimers.delete(index);
+    runBatchItemCheck(index).finally(() => {
+      const current = batchItems.value[index];
+      if (current) {
+        current.recheckPending = false;
+      }
+    });
+  }, 400);
+  batchDatabaseCheckTimers.set(index, timer);
+}
+
+function resolveSingleImportTarget() {
+  const database = singleTargetIsOracleLike.value
+    ? singleTargetInstanceName.value
+    : targetDatabase.value;
+  return getImportTargetSelection(
+    targetDbConfig.value,
+    database,
+    getTargetDbType(targetDbConfig.value, checkResult.value?.target_db_type),
+  );
+}
+
+function resolveBatchImportTarget(item: BatchItemState) {
+  const database = isBatchTargetOracleLike(item)
+    ? getBatchTargetInstanceName(item)
+    : item.targetDatabase;
+  return getImportTargetSelection(
+    item.targetDbConfig,
+    database,
+    getTargetDbType(item.targetDbConfig, item.checkResult?.target_db_type),
+  );
+}
+
+async function flushSingleTargetCheck() {
+  clearSingleDatabaseCheckTimer();
+  if (recheckPending.value) {
+    recheckPending.value = false;
+    await runSingleCheck();
+  }
+}
+
+async function flushBatchTargetCheck(index: number) {
+  clearBatchDatabaseCheckTimer(index);
+  const item = batchItems.value[index];
+  if (item?.recheckPending) {
+    item.recheckPending = false;
+    await runBatchItemCheck(index);
+  }
+}
+
+async function handleSingleTargetConnectionChange(dbConfig: string) {
+  if (!importData.value) return;
+  clearSingleDatabaseCheckTimer();
+  recheckPending.value = false;
+  const conn = connectionList.value.find((c) => c.db_name === dbConfig);
+  targetDbConfig.value = dbConfig;
+  targetDatabase.value = resolveMigrationTargetDatabase(
+    conn,
+    importData.value.main_table_database || '',
+    dbConfig === (importData.value.db_config || 'default'),
+  );
+  await loadDatabaseOptions(dbConfig, conn?.db_type);
+  await runSingleCheck();
+}
+
+function handleSingleTargetDatabaseInput() {
+  scheduleSingleTargetDatabaseCheck();
+}
+
+async function handleSingleTargetDatabaseSelectChange() {
+  await runSingleCheck();
+}
+
+async function handleBatchTargetConnectionChange(
+  index: number,
+  dbConfig: string,
+) {
+  const item = batchItems.value[index];
+  if (!item) return;
+  clearBatchDatabaseCheckTimer(index);
+  item.recheckPending = false;
+  item.targetDbConfig = dbConfig;
+  const conn = connectionList.value.find((c) => c.db_name === dbConfig);
+  item.targetDatabase = resolveMigrationTargetDatabase(
+    conn,
+    item.data.main_table_database || '',
+    dbConfig === (item.data.db_config || 'default'),
+  );
+  if (index === currentBatchIndex.value) {
+    await loadDatabaseOptions(dbConfig, conn?.db_type);
+  }
+  await runBatchItemCheck(index);
+}
+
+async function handleBatchTargetDatabaseChange(index: number) {
+  await runBatchItemCheck(index);
+}
+
+function handleBatchTargetDatabaseInput(index: number) {
+  scheduleBatchTargetDatabaseCheck(index);
+}
 
 /** 收集导入目标涉及的 Schema 名称 */
 function collectTargetSchemas(
@@ -178,7 +407,31 @@ function applyDefaultCreateSchemaSwitch(
   return schemas.length > 0 && hasMissingTargetSchema(check, schemas);
 }
 
-function isCrossDialectAutoCreate(
+function tableHasSchema(row: TableCheckResult): boolean {
+  return row.has_table_schema ?? row.has_ddl ?? false;
+}
+
+function hasRenameEnabled(
+  mainRename: TableRenameState,
+  subRenames: Record<string, TableRenameState>,
+): boolean {
+  if (mainRename.enabled) return true;
+  return Object.values(subRenames).some((rename) => rename.enabled);
+}
+
+/** 表已存在但启用重命名时，也应视为需要自动建表 */
+function resolveAutoCreateTables(
+  check: FormImportCheckResult | null,
+  autoCreate: boolean,
+  mainRename: TableRenameState,
+  subRenames: Record<string, TableRenameState>,
+): boolean {
+  if (autoCreate) return true;
+  if (!check?.auto_create_eligible) return false;
+  return hasRenameEnabled(mainRename, subRenames);
+}
+
+function isCrossDialectImport(
   data: FormImportInput | null | undefined,
   check: FormImportCheckResult | null | undefined,
   autoCreate: boolean,
@@ -192,6 +445,9 @@ function isCrossDialectAutoCreate(
 
 function formatImportError(message?: string): string {
   const raw = message || '';
+  if (raw.includes('TABLE_SCHEMA_INCOMPLETE:')) {
+    return $t('form-manager.importExport.tableSchemaIncomplete');
+  }
   if (raw.includes('CROSS_DIALECT_AUTO_CREATE:')) {
     const match = raw.match(
       /导出库类型为\s*(\w+).*目标连接类型为\s*(\w+)/,
@@ -226,26 +482,73 @@ const showCreateSchemaSwitch = computed(
     supportsSchemaOps(checkResult.value?.target_db_type),
 );
 
-const crossDialectAutoCreate = computed(() =>
-  isCrossDialectAutoCreate(
-    importData.value,
+const crossDialectInfo = computed(() => {
+  const autoCreate = resolveAutoCreateTables(
     checkResult.value,
     autoCreateTables.value,
+    mainTableRename.value,
+    subTableRenames.value,
+  );
+  if (checkResult.value?.cross_dialect && autoCreate) {
+    return true;
+  }
+  return isCrossDialectImport(importData.value, checkResult.value, autoCreate);
+});
+
+const databaseWarnings = computed(
+  () => checkResult.value?.database_warnings || [],
+);
+
+const singleTargetDbType = computed(() =>
+  getTargetDbType(targetDbConfig.value, checkResult.value?.target_db_type),
+);
+
+const singleSupportsDatabaseCatalog = computed(() =>
+  supportsDatabaseCatalog(singleTargetDbType.value),
+);
+
+const singleTargetIsOracleLike = computed(() =>
+  isOracleLikeImportTarget(singleTargetDbType.value),
+);
+
+const singleTargetConnection = computed(() =>
+  connectionList.value.find((c) => c.db_name === targetDbConfig.value),
+);
+
+const singleTargetInstanceName = computed(() =>
+  resolveVirtualInstanceName(
+    singleTargetDbType.value,
+    singleTargetConnection.value?.database,
   ),
 );
 
-const missingTablesWithoutDdl = computed(() => {
+function getBatchTargetDbType(item: BatchItemState): string {
+  return getTargetDbType(item.targetDbConfig, item.checkResult?.target_db_type);
+}
+
+function isBatchTargetOracleLike(item: BatchItemState): boolean {
+  return isOracleLikeImportTarget(getBatchTargetDbType(item));
+}
+
+function getBatchTargetInstanceName(item: BatchItemState): string {
+  const conn = connectionList.value.find(
+    (c) => c.db_name === item.targetDbConfig,
+  );
+  return resolveVirtualInstanceName(getBatchTargetDbType(item), conn?.database);
+}
+
+const missingTablesWithoutSchema = computed(() => {
   if (!checkResult.value) return false;
   const { main_table_check, sub_table_checks } = checkResult.value;
   if (
     !main_table_check.exists &&
-    !main_table_check.has_ddl &&
+    !tableHasSchema(main_table_check) &&
     !mainTableRename.value.enabled
   )
     return true;
   return sub_table_checks.some((c) => {
     const rename = subTableRenames.value[c.table_name];
-    return !c.exists && !c.has_ddl && !rename?.enabled;
+    return !c.exists && !tableHasSchema(c) && !rename?.enabled;
   });
 });
 
@@ -264,6 +567,7 @@ const needsAutoCreate = computed(() => {
 
 const canConfirmImport = computed(() => {
   if (!checkResult.value || !importData.value) return false;
+  if (loading.value || recheckPending.value) return false;
   const { code_exists } = checkResult.value;
   if (code_exists && !newCode.value.trim()) return false;
   if (mainTableRename.value.enabled && !mainTableRename.value.newName.trim())
@@ -271,9 +575,18 @@ const canConfirmImport = computed(() => {
   for (const [, rename] of Object.entries(subTableRenames.value)) {
     if (rename.enabled && !rename.newName.trim()) return false;
   }
-  if (missingTablesWithoutDdl.value) return false;
-  if (needsAutoCreate.value && !autoCreateTables.value) return false;
-  if (crossDialectAutoCreate.value) return false;
+  if (missingTablesWithoutSchema.value) return false;
+  if (
+    needsAutoCreate.value &&
+    !resolveAutoCreateTables(
+      checkResult.value,
+      autoCreateTables.value,
+      mainTableRename.value,
+      subTableRenames.value,
+    )
+  ) {
+    return false;
+  }
   return true;
 });
 
@@ -282,18 +595,18 @@ const currentBatchItem = computed(
   () => batchItems.value[currentBatchIndex.value] || null,
 );
 
-function batchItemMissingDdl(item: BatchItemState): boolean {
+function batchItemMissingSchema(item: BatchItemState): boolean {
   if (!item.checkResult) return false;
   const { main_table_check, sub_table_checks } = item.checkResult;
   if (
     !main_table_check.exists &&
-    !main_table_check.has_ddl &&
+    !tableHasSchema(main_table_check) &&
     !item.mainTableRename.enabled
   )
     return true;
   return sub_table_checks.some((c) => {
     const rename = item.subTableRenames[c.table_name];
-    return !c.exists && !c.has_ddl && !rename?.enabled;
+    return !c.exists && !tableHasSchema(c) && !rename?.enabled;
   });
 }
 
@@ -313,6 +626,7 @@ function batchItemNeedsAutoCreate(item: BatchItemState): boolean {
 function canConfirmBatchItem(item: BatchItemState): boolean {
   if (!item.checkResult) return false;
   if (item.status === 'done' || item.status === 'skipped') return false;
+  if (item.recheckPending) return false;
   const { code_exists } = item.checkResult;
   if (code_exists && !item.newCode.trim()) return false;
   if (item.mainTableRename.enabled && !item.mainTableRename.newName.trim())
@@ -320,18 +634,36 @@ function canConfirmBatchItem(item: BatchItemState): boolean {
   for (const [, rename] of Object.entries(item.subTableRenames)) {
     if (rename.enabled && !rename.newName.trim()) return false;
   }
-  if (batchItemMissingDdl(item)) return false;
-  if (batchItemNeedsAutoCreate(item) && !item.autoCreateTables) return false;
-  if (batchItemCrossDialect(item)) return false;
+  if (batchItemMissingSchema(item)) return false;
+  if (
+    batchItemNeedsAutoCreate(item) &&
+    !resolveAutoCreateTables(
+      item.checkResult,
+      item.autoCreateTables,
+      item.mainTableRename,
+      item.subTableRenames,
+    )
+  ) {
+    return false;
+  }
   return true;
 }
 
-function batchItemCrossDialect(item: BatchItemState): boolean {
-  return isCrossDialectAutoCreate(
-    item.data,
+function batchItemCrossDialectInfo(item: BatchItemState): boolean {
+  const autoCreate = resolveAutoCreateTables(
     item.checkResult,
     item.autoCreateTables,
+    item.mainTableRename,
+    item.subTableRenames,
   );
+  if (item.checkResult?.cross_dialect && autoCreate) {
+    return true;
+  }
+  return isCrossDialectImport(item.data, item.checkResult, autoCreate);
+}
+
+function batchItemDatabaseWarnings(item: BatchItemState): string[] {
+  return item.checkResult?.database_warnings || [];
 }
 
 function batchItemShowCreateSchema(item: BatchItemState): boolean {
@@ -445,6 +777,14 @@ async function processPendingFiles() {
   pendingFiles.value = [];
   if (files.length === 0) return;
 
+  if (!connectionList.value.length) {
+    try {
+      connectionList.value = await getDatabaseConfigsApi();
+    } catch {
+      connectionList.value = [];
+    }
+  }
+
   if (files.length === 1) {
     try {
       const data = await readFileAsJson(files[0]!);
@@ -455,7 +795,14 @@ async function processPendingFiles() {
       isBatchMode.value = false;
       importData.value = data;
       newCode.value = data.code;
+      const initialTarget = resolveImportTargetSelection(
+        data,
+        connectionList.value,
+      );
+      targetDbConfig.value = initialTarget.dbConfig;
+      targetDatabase.value = initialTarget.database;
       step.value = 'check';
+      await loadDatabaseOptions(targetDbConfig.value);
       await runSingleCheck();
     } catch {
       ElMessage.error($t('form-manager.importExport.fileParseError'));
@@ -471,10 +818,17 @@ async function processPendingFiles() {
         ElMessage.error($t('form-manager.importExport.fileParseError'));
         return;
       }
+      const initialTarget = resolveImportTargetSelection(
+        data,
+        connectionList.value,
+      );
       items.push({
         data,
         checkResult: null,
         newCode: data.code,
+        targetDbConfig: initialTarget.dbConfig,
+        targetDatabase: initialTarget.database,
+        recheckPending: false,
         autoCreateTables: false,
         createSchemaIfNotExists: false,
         mainTableRename: { enabled: false, newName: '', newSchema: '' },
@@ -499,16 +853,12 @@ async function runSingleCheck() {
   if (!importData.value) return;
   loading.value = true;
   try {
-    const result = await checkImportFormApi({
-      code: importData.value.code,
-      db_config: importData.value.db_config || 'default',
-      main_table: importData.value.main_table,
-      main_table_schema: importData.value.main_table_schema || '',
-      main_table_database: importData.value.main_table_database || '',
-      sub_tables: importData.value.sub_tables || [],
-      table_ddl: importData.value.table_ddl,
-    });
+    const target = resolveSingleImportTarget();
+    const result = await checkImportFormApi(
+      buildImportCheckInput(importData.value, target),
+    );
     checkResult.value = result;
+    await loadDatabaseOptions(targetDbConfig.value, result.target_db_type);
     mainTableRename.value = { enabled: false, newName: '', newSchema: '' };
     subTableRenames.value = {};
     for (const sub of result.sub_table_checks) {
@@ -522,22 +872,24 @@ async function runSingleCheck() {
       result.main_table_check.exists &&
       result.sub_table_checks.every((c) => c.exists);
     if (!allTablesExist) {
-      const allHaveDdl =
-        (result.main_table_check.exists || result.main_table_check.has_ddl) &&
-        result.sub_table_checks.every((c) => c.exists || c.has_ddl);
-      autoCreateTables.value = allHaveDdl;
+      autoCreateTables.value = result.auto_create_eligible ?? false;
+    } else {
+      autoCreateTables.value = false;
     }
     createSchemaIfNotExists.value = applyDefaultCreateSchemaSwitch(
       result,
-      importData.value!,
+      applyImportTargetSelection(importData.value!, resolveSingleImportTarget()),
       mainTableRename.value,
       subTableRenames.value,
     );
     step.value = 'result';
   } catch (error: any) {
+    checkResult.value = null;
+    step.value = 'result';
     ElMessage.error(formatImportError(error?.message));
   } finally {
     loading.value = false;
+    recheckPending.value = false;
   }
 }
 
@@ -547,15 +899,10 @@ async function runBatchItemCheck(index: number) {
   if (!item) return;
   item.status = 'checking';
   try {
-    const result = await checkImportFormApi({
-      code: item.data.code,
-      db_config: item.data.db_config || 'default',
-      main_table: item.data.main_table,
-      main_table_schema: item.data.main_table_schema || '',
-      main_table_database: item.data.main_table_database || '',
-      sub_tables: item.data.sub_tables || [],
-      table_ddl: item.data.table_ddl,
-    });
+    const target = resolveBatchImportTarget(item);
+    const result = await checkImportFormApi(
+      buildImportCheckInput(item.data, target),
+    );
     item.checkResult = result;
     item.subTableRenames = {};
     for (const sub of result.sub_table_checks) {
@@ -569,21 +916,26 @@ async function runBatchItemCheck(index: number) {
       result.main_table_check.exists &&
       result.sub_table_checks.every((c) => c.exists);
     if (!allTablesExist) {
-      const allHaveDdl =
-        (result.main_table_check.exists || result.main_table_check.has_ddl) &&
-        result.sub_table_checks.every((c) => c.exists || c.has_ddl);
-      item.autoCreateTables = allHaveDdl;
+      item.autoCreateTables = result.auto_create_eligible ?? false;
+    } else {
+      item.autoCreateTables = false;
     }
     item.createSchemaIfNotExists = applyDefaultCreateSchemaSwitch(
       result,
-      item.data,
+      applyImportTargetSelection(item.data, resolveBatchImportTarget(item)),
       item.mainTableRename,
       item.subTableRenames,
     );
     item.status = 'ready';
+    if (index === currentBatchIndex.value) {
+      await loadDatabaseOptions(item.targetDbConfig, result.target_db_type);
+    }
   } catch {
+    item.checkResult = null;
     item.status = 'error';
     item.importError = $t('form-manager.importExport.checkFailed');
+  } finally {
+    item.recheckPending = false;
   }
 }
 
@@ -592,6 +944,10 @@ function selectBatchItem(index: number) {
   const item = batchItems.value[index];
   if (item && item.status === 'pending') {
     runBatchItemCheck(index);
+    return;
+  }
+  if (item?.checkResult) {
+    loadDatabaseOptions(item.targetDbConfig, item.checkResult.target_db_type);
   }
 }
 
@@ -649,19 +1005,26 @@ function buildItemRenameMappings(item: BatchItemState): TableRenameMapping[] {
 
 async function confirmCurrentBatchItem() {
   const item = currentBatchItem.value;
-  if (!item || !canConfirmBatchItem(item)) return;
+  if (!item) return;
+  await flushBatchTargetCheck(currentBatchIndex.value);
+  if (!canConfirmBatchItem(item)) return;
   item.status = 'importing';
   try {
-    const payload: FormImportInput = {
-      ...item.data,
+    const target = resolveBatchImportTarget(item);
+    const payload = buildImportPayload(item.data, target, {
       application_id: appContextStore.currentApp?.id,
       code: item.checkResult?.code_exists
         ? item.newCode.trim()
         : item.data.code,
-      auto_create_tables: item.autoCreateTables,
+      auto_create_tables: resolveAutoCreateTables(
+        item.checkResult,
+        item.autoCreateTables,
+        item.mainTableRename,
+        item.subTableRenames,
+      ),
       create_schema_if_not_exists: item.createSchemaIfNotExists,
       table_rename_mappings: buildItemRenameMappings(item),
-    };
+    });
     await importFormConfigApi(payload);
     item.status = 'done';
     emit('imported');
@@ -676,24 +1039,30 @@ async function importAllRemaining() {
   loading.value = true;
   step.value = 'batch-result';
 
-  for (const item of batchItems.value) {
+  for (const [index, item] of batchItems.value.entries()) {
     if (item.status !== 'ready') continue;
+    await flushBatchTargetCheck(index);
     if (!canConfirmBatchItem(item)) {
       item.status = 'skipped';
       continue;
     }
     item.status = 'importing';
     try {
-      const payload: FormImportInput = {
-        ...item.data,
+      const target = resolveBatchImportTarget(item);
+      const payload = buildImportPayload(item.data, target, {
         application_id: appContextStore.currentApp?.id,
         code: item.checkResult?.code_exists
           ? item.newCode.trim()
           : item.data.code,
-        auto_create_tables: item.autoCreateTables,
+        auto_create_tables: resolveAutoCreateTables(
+          item.checkResult,
+          item.autoCreateTables,
+          item.mainTableRename,
+          item.subTableRenames,
+        ),
         create_schema_if_not_exists: item.createSchemaIfNotExists,
         table_rename_mappings: buildItemRenameMappings(item),
-      };
+      });
       await importFormConfigApi(payload);
       item.status = 'done';
     } catch (error: any) {
@@ -750,19 +1119,25 @@ function buildRenameMappings(): TableRenameMapping[] {
 }
 
 async function handleConfirmImport() {
+  await flushSingleTargetCheck();
   if (!importData.value || !canConfirmImport.value) return;
   loading.value = true;
   try {
-    const payload: FormImportInput = {
-      ...importData.value,
+    const target = resolveSingleImportTarget();
+    const payload = buildImportPayload(importData.value, target, {
       application_id: appContextStore.currentApp?.id,
       code: checkResult.value?.code_exists
         ? newCode.value.trim()
         : importData.value.code,
-      auto_create_tables: autoCreateTables.value,
+      auto_create_tables: resolveAutoCreateTables(
+        checkResult.value,
+        autoCreateTables.value,
+        mainTableRename.value,
+        subTableRenames.value,
+      ),
       create_schema_if_not_exists: createSchemaIfNotExists.value,
       table_rename_mappings: buildRenameMappings(),
-    };
+    });
     await importFormConfigApi(payload);
     ElMessage.success($t('form-manager.importExport.importSuccess'));
     dialogVisible.value = false;
@@ -886,7 +1261,8 @@ async function handleConfirmImport() {
 
     <!-- Step 3: 检查结果 (single) -->
     <div
-      v-if="step === 'result' && importData && checkResult"
+      v-if="step === 'result' && importData"
+      v-loading="loading"
       class="space-y-4"
     >
       <ElAlert
@@ -920,8 +1296,14 @@ async function handleConfirmImport() {
           <ElDescriptionsItem :label="$t('form-manager.importExport.formCode')">
             {{ importData.code }}
           </ElDescriptionsItem>
-          <ElDescriptionsItem :label="$t('form-manager.importExport.dbConfig')">
+          <ElDescriptionsItem :label="$t('form-manager.importExport.exportDbConfig')">
             {{ importData.db_config }}
+          </ElDescriptionsItem>
+          <ElDescriptionsItem
+            v-if="importData.main_table_database"
+            :label="$t('form-manager.importExport.exportDatabase')"
+          >
+            {{ importData.main_table_database }}
           </ElDescriptionsItem>
           <ElDescriptionsItem
             :label="$t('form-manager.importExport.mainTableName')"
@@ -936,6 +1318,99 @@ async function handleConfirmImport() {
         </ElDescriptions>
       </div>
 
+      <div>
+        <div class="mb-2 text-sm font-medium">
+          {{ $t('form-manager.importExport.importTarget') }}
+        </div>
+        <div class="bg-secondary space-y-3 rounded p-3">
+          <div>
+            <label class="text-muted-foreground mb-1.5 block text-xs">
+              {{ $t('form-manager.importExport.targetConnection') }}
+            </label>
+            <ElSelect
+              v-model="targetDbConfig"
+              filterable
+              class="w-full"
+              :disabled="loading"
+              :placeholder="
+                $t('form-manager.importExport.targetConnectionPlaceholder')
+              "
+              @change="handleSingleTargetConnectionChange"
+            >
+              <ElOption
+                v-for="conn in connectionList"
+                :key="conn.db_name"
+                :label="`${conn.display_name || conn.name} (${conn.db_name})`"
+                :value="conn.db_name"
+              />
+            </ElSelect>
+          </div>
+          <div>
+            <label class="text-muted-foreground mb-1.5 block text-xs">
+              {{
+                singleTargetIsOracleLike
+                  ? $t('form-manager.importExport.targetInstanceName')
+                  : $t('form-manager.importExport.targetDatabase')
+              }}
+            </label>
+            <ElInput
+              v-if="singleTargetIsOracleLike"
+              :model-value="singleTargetInstanceName"
+              disabled
+            />
+            <ElSelect
+              v-else-if="singleSupportsDatabaseCatalog"
+              v-model="targetDatabase"
+              filterable
+              clearable
+              allow-create
+              default-first-option
+              class="w-full"
+              :disabled="loading"
+              :loading="databaseOptionsLoading"
+              :placeholder="
+                $t('form-manager.importExport.targetDatabasePlaceholder')
+              "
+              @change="handleSingleTargetDatabaseSelectChange"
+            >
+              <ElOption
+                v-for="db in databaseOptions"
+                :key="db.name"
+                :label="db.name"
+                :value="db.name"
+              />
+            </ElSelect>
+            <ElInput
+              v-else
+              v-model="targetDatabase"
+              :disabled="loading"
+              :placeholder="
+                $t('form-manager.importExport.targetDatabaseInputPlaceholder')
+              "
+              @input="handleSingleTargetDatabaseInput"
+            />
+            <div class="text-muted-foreground mt-1 text-xs">
+              {{
+                singleTargetIsOracleLike
+                  ? singleTargetDbType === 'dameng'
+                    ? $t('form-manager.importExport.targetInstanceHintDameng')
+                    : $t('form-manager.importExport.targetInstanceHintOracle')
+                  : $t('form-manager.importExport.targetDatabaseHint')
+              }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <ElAlert
+        v-if="!checkResult && !loading"
+        type="error"
+        show-icon
+        :closable="false"
+        :title="$t('form-manager.importExport.checkFailed')"
+      />
+
+      <template v-if="checkResult">
       <ElAlert
         v-if="checkResult.code_exists"
         type="warning"
@@ -1002,13 +1477,15 @@ async function handleConfirmImport() {
                   v-if="!checkResult.main_table_check.exists"
                   size="small"
                   :type="
-                    checkResult.main_table_check.has_ddl ? 'success' : 'info'
+                    tableHasSchema(checkResult.main_table_check)
+                      ? 'success'
+                      : 'info'
                   "
                 >
                   {{
-                    checkResult.main_table_check.has_ddl
-                      ? $t('form-manager.importExport.hasDdl')
-                      : $t('form-manager.importExport.noDdl')
+                    tableHasSchema(checkResult.main_table_check)
+                      ? $t('form-manager.importExport.hasTableSchema')
+                      : $t('form-manager.importExport.noTableSchema')
                   }}
                 </ElTag>
               </div>
@@ -1016,7 +1493,7 @@ async function handleConfirmImport() {
             <div
               v-if="
                 checkResult.main_table_check.exists &&
-                checkResult.main_table_check.has_ddl
+                tableHasSchema(checkResult.main_table_check)
               "
               class="mt-2 border-t border-[var(--el-border-color-lighter)] pt-2"
             >
@@ -1099,19 +1576,19 @@ async function handleConfirmImport() {
                 <ElTag
                   v-if="!sub.exists"
                   size="small"
-                  :type="sub.has_ddl ? 'success' : 'info'"
+                  :type="tableHasSchema(sub) ? 'success' : 'info'"
                 >
                   {{
-                    sub.has_ddl
-                      ? $t('form-manager.importExport.hasDdl')
-                      : $t('form-manager.importExport.noDdl')
+                    tableHasSchema(sub)
+                      ? $t('form-manager.importExport.hasTableSchema')
+                      : $t('form-manager.importExport.noTableSchema')
                   }}
                 </ElTag>
               </div>
             </div>
             <div
               v-if="
-                sub.exists && sub.has_ddl && subTableRenames[sub.table_name]
+                sub.exists && tableHasSchema(sub) && subTableRenames[sub.table_name]
               "
               class="mt-2 border-t border-[var(--el-border-color-lighter)] pt-2"
             >
@@ -1195,24 +1672,39 @@ async function handleConfirmImport() {
           </div>
           <ElSwitch
             v-model="autoCreateTables"
-            :disabled="missingTablesWithoutDdl"
+            :disabled="missingTablesWithoutSchema"
           />
         </div>
         <ElAlert
-          v-if="crossDialectAutoCreate"
+          v-if="databaseWarnings.length"
           type="warning"
+          :closable="false"
+          show-icon
+          class="mb-3"
+        >
+          <template #title>
+            <div class="space-y-1">
+              <div v-for="(warn, idx) in databaseWarnings" :key="idx">
+                {{ warn }}
+              </div>
+            </div>
+          </template>
+        </ElAlert>
+        <ElAlert
+          v-if="crossDialectInfo"
+          type="info"
           :closable="false"
           show-icon
           class="mt-3"
           :title="
-            $t('form-manager.importExport.crossDialectAutoCreate', {
+            $t('form-manager.importExport.crossDialectInfo', {
               source: normalizeDbType(importData?.export_db_type || ''),
               target: normalizeDbType(checkResult?.target_db_type || ''),
             })
           "
         />
         <ElAlert
-          v-if="missingTablesWithoutDdl"
+          v-if="missingTablesWithoutSchema"
           class="mt-2"
           :title="$t('form-manager.importExport.cannotAutoCreate')"
           type="error"
@@ -1220,6 +1712,7 @@ async function handleConfirmImport() {
           :closable="false"
         />
       </div>
+      </template>
     </div>
 
     <!-- Step: 批量检查 (左右布局) -->
@@ -1373,9 +1866,15 @@ async function handleConfirmImport() {
                   {{ currentBatchItem.data.code }}
                 </ElDescriptionsItem>
                 <ElDescriptionsItem
-                  :label="$t('form-manager.importExport.dbConfig')"
+                  :label="$t('form-manager.importExport.exportDbConfig')"
                 >
                   {{ currentBatchItem.data.db_config }}
+                </ElDescriptionsItem>
+                <ElDescriptionsItem
+                  v-if="currentBatchItem.data.main_table_database"
+                  :label="$t('form-manager.importExport.exportDatabase')"
+                >
+                  {{ currentBatchItem.data.main_table_database }}
                 </ElDescriptionsItem>
                 <ElDescriptionsItem
                   :label="$t('form-manager.importExport.mainTableName')"
@@ -1388,6 +1887,109 @@ async function handleConfirmImport() {
                   {{ getFieldCount(currentBatchItem.data) }}
                 </ElDescriptionsItem>
               </ElDescriptions>
+            </div>
+
+            <div>
+              <div class="mb-2 text-sm font-medium">
+                {{ $t('form-manager.importExport.importTarget') }}
+              </div>
+              <div class="bg-secondary space-y-3 rounded p-3">
+                <div>
+                  <label class="text-muted-foreground mb-1.5 block text-xs">
+                    {{ $t('form-manager.importExport.targetConnection') }}
+                  </label>
+                  <ElSelect
+                    v-model="currentBatchItem.targetDbConfig"
+                    filterable
+                    class="w-full"
+                    :disabled="batchRightLoading"
+                    :placeholder="
+                      $t('form-manager.importExport.targetConnectionPlaceholder')
+                    "
+                    @change="
+                      (value: string) =>
+                        handleBatchTargetConnectionChange(
+                          currentBatchIndex,
+                          value,
+                        )
+                    "
+                  >
+                    <ElOption
+                      v-for="conn in connectionList"
+                      :key="conn.db_name"
+                      :label="`${conn.display_name || conn.name} (${conn.db_name})`"
+                      :value="conn.db_name"
+                    />
+                  </ElSelect>
+                </div>
+                <div>
+                  <label class="text-muted-foreground mb-1.5 block text-xs">
+                    {{
+                      isBatchTargetOracleLike(currentBatchItem)
+                        ? $t('form-manager.importExport.targetInstanceName')
+                        : $t('form-manager.importExport.targetDatabase')
+                    }}
+                  </label>
+                  <ElInput
+                    v-if="isBatchTargetOracleLike(currentBatchItem)"
+                    :model-value="getBatchTargetInstanceName(currentBatchItem)"
+                    disabled
+                  />
+                  <ElSelect
+                    v-else-if="
+                      supportsDatabaseCatalog(
+                        getTargetDbType(
+                          currentBatchItem.targetDbConfig,
+                          currentBatchItem.checkResult?.target_db_type,
+                        ),
+                      )
+                    "
+                    v-model="currentBatchItem.targetDatabase"
+                    filterable
+                    clearable
+                    allow-create
+                    default-first-option
+                    class="w-full"
+                    :disabled="batchRightLoading"
+                    :loading="databaseOptionsLoading"
+                    :placeholder="
+                      $t('form-manager.importExport.targetDatabasePlaceholder')
+                    "
+                    @change="
+                      handleBatchTargetDatabaseChange(currentBatchIndex)
+                    "
+                  >
+                    <ElOption
+                      v-for="db in databaseOptions"
+                      :key="db.name"
+                      :label="db.name"
+                      :value="db.name"
+                    />
+                  </ElSelect>
+                  <ElInput
+                    v-else
+                    v-model="currentBatchItem.targetDatabase"
+                    :disabled="batchRightLoading"
+                    :placeholder="
+                      $t(
+                        'form-manager.importExport.targetDatabaseInputPlaceholder',
+                      )
+                    "
+                    @input="
+                      handleBatchTargetDatabaseInput(currentBatchIndex)
+                    "
+                  />
+                  <div class="text-muted-foreground mt-1 text-xs">
+                    {{
+                      isBatchTargetOracleLike(currentBatchItem)
+                        ? getBatchTargetDbType(currentBatchItem) === 'dameng'
+                          ? $t('form-manager.importExport.targetInstanceHintDameng')
+                          : $t('form-manager.importExport.targetInstanceHintOracle')
+                        : $t('form-manager.importExport.targetDatabaseHint')
+                    }}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <ElAlert
@@ -1473,15 +2075,19 @@ async function handleConfirmImport() {
                         "
                         size="small"
                         :type="
-                          currentBatchItem.checkResult.main_table_check.has_ddl
+                          tableHasSchema(
+                            currentBatchItem.checkResult.main_table_check,
+                          )
                             ? 'success'
                             : 'info'
                         "
                       >
                         {{
-                          currentBatchItem.checkResult.main_table_check.has_ddl
-                            ? $t('form-manager.importExport.hasDdl')
-                            : $t('form-manager.importExport.noDdl')
+                          tableHasSchema(
+                            currentBatchItem.checkResult.main_table_check,
+                          )
+                            ? $t('form-manager.importExport.hasTableSchema')
+                            : $t('form-manager.importExport.noTableSchema')
                         }}
                       </ElTag>
                     </div>
@@ -1489,7 +2095,9 @@ async function handleConfirmImport() {
                   <div
                     v-if="
                       currentBatchItem.checkResult.main_table_check.exists &&
-                      currentBatchItem.checkResult.main_table_check.has_ddl
+                      tableHasSchema(
+                        currentBatchItem.checkResult.main_table_check,
+                      )
                     "
                     class="mt-2 border-t border-[var(--el-border-color-lighter)] pt-2"
                   >
@@ -1592,12 +2200,12 @@ async function handleConfirmImport() {
                       <ElTag
                         v-if="!sub.exists"
                         size="small"
-                        :type="sub.has_ddl ? 'success' : 'info'"
+                        :type="tableHasSchema(sub) ? 'success' : 'info'"
                       >
                         {{
-                          sub.has_ddl
-                            ? $t('form-manager.importExport.hasDdl')
-                            : $t('form-manager.importExport.noDdl')
+                          tableHasSchema(sub)
+                            ? $t('form-manager.importExport.hasTableSchema')
+                            : $t('form-manager.importExport.noTableSchema')
                         }}
                       </ElTag>
                     </div>
@@ -1605,7 +2213,7 @@ async function handleConfirmImport() {
                   <div
                     v-if="
                       sub.exists &&
-                      sub.has_ddl &&
+                      tableHasSchema(sub) &&
                       currentBatchItem.subTableRenames[sub.table_name]
                     "
                     class="mt-2 border-t border-[var(--el-border-color-lighter)] pt-2"
@@ -1718,17 +2326,37 @@ async function handleConfirmImport() {
                 </div>
                 <ElSwitch
                   v-model="currentBatchItem.autoCreateTables"
-                  :disabled="batchItemMissingDdl(currentBatchItem)"
+                  :disabled="batchItemMissingSchema(currentBatchItem)"
                 />
               </div>
               <ElAlert
-                v-if="batchItemCrossDialect(currentBatchItem)"
-                class="mt-2"
+                v-if="batchItemDatabaseWarnings(currentBatchItem).length"
                 type="warning"
+                :closable="false"
+                show-icon
+                class="mb-3"
+              >
+                <template #title>
+                  <div class="space-y-1">
+                    <div
+                      v-for="(warn, idx) in batchItemDatabaseWarnings(
+                        currentBatchItem,
+                      )"
+                      :key="idx"
+                    >
+                      {{ warn }}
+                    </div>
+                  </div>
+                </template>
+              </ElAlert>
+              <ElAlert
+                v-if="batchItemCrossDialectInfo(currentBatchItem)"
+                class="mt-2"
+                type="info"
                 show-icon
                 :closable="false"
                 :title="
-                  $t('form-manager.importExport.crossDialectAutoCreate', {
+                  $t('form-manager.importExport.crossDialectInfo', {
                     source: normalizeDbType(
                       currentBatchItem.data.export_db_type || '',
                     ),
@@ -1739,7 +2367,7 @@ async function handleConfirmImport() {
                 "
               />
               <ElAlert
-                v-if="batchItemMissingDdl(currentBatchItem)"
+                v-if="batchItemMissingSchema(currentBatchItem)"
                 class="mt-2"
                 :title="$t('form-manager.importExport.cannotAutoCreate')"
                 type="error"

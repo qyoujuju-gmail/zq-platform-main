@@ -8,4 +8,5 @@ export {
   addIcon,
   Icon as IconifyIcon,
   listIcons,
+  loadIcon,
 } from '@iconify/vue';

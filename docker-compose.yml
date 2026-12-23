@@ -18,9 +18,9 @@ services:
       retries: 5
       start_period: 30s
     ports:
-      - "5433:5432"
+      - "${DB_PORT_MAPPING:-5432}"
     networks:
-      - 1panel-network
+      - zq-network
 
   redis:
     image: redis:7-alpine
@@ -37,12 +37,67 @@ services:
     ports:
       - "${REDIS_PORT_MAPPING:-6379}"
     networks:
-      - 1panel-network
+      - zq-network
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.1
+    container_name: ${APP_NAME:-zq-platform}-qdrant
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    ports:
+      - "${QDRANT_PORT_MAPPING:-6333}"
+    networks:
+      - zq-network
+
+  elasticsearch:
+    build:
+      context: .
+      dockerfile: docker/elasticsearch/Dockerfile
+    image: zq-platform-elasticsearch:latest
+    container_name: ${APP_NAME:-zq-platform}-elasticsearch
+    hostname: elasticsearch
+    restart: unless-stopped
+    environment:
+      node.name: elasticsearch
+      cluster.name: ${APP_NAME:-zq-platform}-es
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      bootstrap.memory_lock: "false"
+      node.store.allow_mmap: ${ES_ALLOW_MMAP:-false}
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms512m -Xmx512m}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || bash -c ':> /dev/tcp/127.0.0.1/9200' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
+    ports:
+      - "${ES_PORT:-9200}:9200"
+    networks:
+      - zq-network
 
   backend:
     build:
       context: .
       dockerfile: docker/backend/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-2.1.0}
     image: zq-platform-backend:latest
     container_name: ${APP_NAME:-zq-platform}-backend
     restart: unless-stopped
@@ -51,26 +106,30 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
     environment:
       ENV: prod
       APP_NAME: ${APP_NAME:-zq-platform}
+      APP_VERSION: ${APP_VERSION:-2.1.0}
       DB_TYPE: postgresql
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-postgres}
       DB_PASSWORD: ${DB_PASSWORD:-postgres}
       DB_NAME: ${DB_NAME:-zq_platform}
+      DB_SCHEMA: ${DB_SCHEMA:-}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-redis123}
       REDIS_DB: 0
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-sk-403ff87e21c2469e81ef7cfd9a6a9ab8}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-your-secret-key-change-in-production}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-30}
       FILE_STORAGE_TYPE: ${FILE_STORAGE_TYPE:-local}
-      FILE_STORAGE_LOCAL_PATH: ${FILE_STORAGE_LOCAL_PATH:-/mnt/nas/gulei/uploads}
-      FILE_REGISTER_BASE_PATH: /mnt/nas/gulei
-      FILE_REGISTER_MAX_SIZE: 536870912
+      FILE_STORAGE_LOCAL_PATH: ${FILE_STORAGE_LOCAL_PATH:-/app/storage}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
@@ -80,21 +139,36 @@ services:
       CACHE_PREFIX: ${CACHE_PREFIX:-zq-platform:prod:}
       DINGTALK_REDIRECT_URI: ${DINGTALK_REDIRECT_URI:-}
       DINGTALK_H5_REDIRECT_URI: ${DINGTALK_H5_REDIRECT_URI:-}
+      VECTOR_STORE_TYPE: qdrant
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      QDRANT_GRPC_PORT: 6334
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT_PREFER_GRPC: ${QDRANT_PREFER_GRPC:-false}
+      FULLTEXT_STORE_TYPE: elasticsearch
+      ES_HOST: elasticsearch
+      ES_PORT: 9200
+      ES_USERNAME: ${ES_USERNAME:-}
+      ES_PASSWORD: ${ES_PASSWORD:-}
+      ES_INDEX_PREFIX: ${ES_INDEX_PREFIX:-zq_knowledge}
+      ES_USE_SSL: ${ES_USE_SSL:-false}
+      BASE_URL: ${BASE_URL:-http://localhost:8000}
     volumes:
       - backend_storage:/app/storage
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
-      - /vol1/1000/安装资料/古雷石化:/mnt/nas/gulei
     ports:
       - "${BACKEND_PORT_MAPPING:-8000}"
     networks:
-      - 1panel-network
+      - zq-network
+
 
   web:
     build:
       context: .
       dockerfile: docker/web/Dockerfile
       args:
+        APP_VERSION: ${APP_VERSION:-2.1.0}
         VITE_GLOB_API_URL: /basic-api
         VITE_APP_TITLE: ${APP_NAME:-zq-platform}
     image: zq-platform-web:latest
@@ -105,51 +179,21 @@ services:
     ports:
       - "${WEB_PORT:-80}:80"
     networks:
-      - 1panel-network
-
-  uniapp:
-    build:
-      context: .
-      dockerfile: docker/uniapp/Dockerfile
-    image: zq-platform-uniapp:latest
-    container_name: ${APP_NAME:-zq-platform}-uniapp
-    restart: unless-stopped
-    depends_on:
-      - backend
-    ports:
-      - "${UNIAPP_PORT:-90}:80"
-    networks:
-      - 1panel-network
-
-  nocodb:
-    image: nocodb/nocodb:latest
-    container_name: zq-platform-nocodb
-    restart: unless-stopped
-    environment:
-      NC_DB: "pg://zq-platform-postgres:5432?u=postgres&p=postgres&d=nocodb"
-      NC_PUBLIC_URL: "http://192.168.8.166:8080"
-      NC_AUTH_JWT_SECRET: "sk-403ff87e21c2469e81ef7cfd9a6a9ab8"
-      NC_DISABLE_TELE: "true"
-    ports:
-      - "8080:8080"
-    volumes:
-      - nocodb_data:/usr/app/data
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-    networks:
-      - 1panel-network
-
+      - zq-network
 
 volumes:
   postgres_data:
     name: ${APP_NAME:-zq-platform}-postgres-data
   redis_data:
     name: ${APP_NAME:-zq-platform}-redis-data
+  qdrant_data:
+    name: ${APP_NAME:-zq-platform}-qdrant-data
+  elasticsearch_data:
+    name: ${APP_NAME:-zq-platform}-elasticsearch-data
   backend_storage:
     name: ${APP_NAME:-zq-platform}-backend-storage
-  nocodb_data:
-    name: zq-platform-nocodb-data
 
 networks:
-  1panel-network:
-    external: true
+  zq-network:
+    name: ${APP_NAME:-zq-platform}-network
+    driver: bridge

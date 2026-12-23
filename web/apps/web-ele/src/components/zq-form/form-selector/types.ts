@@ -1,10 +1,16 @@
 export interface FormSelectorProps {
   modelValue?: null | string | string[];
   formCode?: string;
+  /** 选择弹窗使用的 list 视图 ID */
+  viewId?: string;
   /** 值字段，默认 id */
   valueField?: string;
-  /** 显示字段，默认 name */
+  /** 显示字段，默认 name（单字段遗留） */
   labelField?: string;
+  /** 显示字段（多选，按顺序用 labelSeparator 拼接） */
+  labelFields?: string[];
+  /** 多显示字段拼接符，默认 '-' */
+  labelSeparator?: string;
   /** 是否多选 */
   multiple?: boolean;
   /** 多选时是否折叠标签 */
@@ -27,12 +33,16 @@ export interface FormSelectorProps {
   externalSelectedValues?: string[];
   /** 弹窗列表初始过滤条件（FormDataList.initialFilters 格式） */
   initialFilters?: Record<string, { type: string; value: any }>;
-  /** 弹窗/栅格列表默认排序字段（多个用逗号分隔，透传列表接口 sortFields） */
+  /** 条件/SQL 模式过滤参数（合并到列表 API 查询） */
+  sourceFilterParams?: Record<string, any>;
+  /** 过滤依赖未就绪时不加载弹窗列表 */
+  sourceFiltersBlocked?: boolean;
+  /** 显示模式：table=原表格列表（默认），grid=栅格卡片 */
+  displayMode?: 'table' | 'grid';
+  /** 弹窗/栅格列表默认排序字段（多个用逗号分隔，透传列表接口 sortFields，本地补丁 §080） */
   sortFields?: string;
   /** 排序方向（多个用逗号分隔 asc/desc，与 sortFields 一一对应；不填后端默认 desc） */
   sortOrders?: string;
-  /** 显示模式：table=原表格列表（默认），grid=栅格卡片 */
-  displayMode?: 'table' | 'grid';
   /** 栅格列数（grid 模式，2–6） */
   gridColumns?: number;
   /** 栅格外观方案 */
@@ -49,8 +59,8 @@ export interface FormSelectorProps {
   emptySelectable?: boolean;
   /**
    * 弹窗过滤条件（item.formSelectorConfig.formFilters）是否「依赖就绪」：
-   * 由外层（PreviewItem）用 areFormDataFilterDepsReady 判定后传入。
-   * 为 false 时弹窗不加载数据，避免主表联动字段未填写导致全表拉取（性能坑）。
+   * 由外层（PreviewItem）判定后传入。为 false 时弹窗不加载数据，
+   * 避免主表联动字段未填写导致全表拉取（性能坑）。
    */
   filtersReady?: boolean;
   /** 依赖未就绪时展示的提示文案 */

@@ -11,12 +11,63 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from online_dev.page_manager.model import PageMeta
 from app.data_scope_utils import get_data_scope_filter, apply_data_scope_to_conditions
+from app.db_dialect import coerce_json_column_value
 
 logger = logging.getLogger(__name__)
 
 # 资源类型（用于数据权限配置）
 RESOURCE_TYPE = "page"
 RESOURCE_DISPLAY_NAME = "页面管理"
+
+PAGE_TYPE_DASHBOARD = "dashboard"
+PAGE_TYPE_CUSTOM = "custom"
+
+DEFAULT_CUSTOM_PAGE_CONFIG: Dict[str, Any] = {
+    "version": 1,
+    "templateHtml": '<div class="custom-page">\n  <h2 class="custom-page__title">自定义页面</h2>\n</div>',
+    "styleCss": (
+        ".custom-page { padding: 16px; color: var(--el-text-color-primary); }\n"
+        ".custom-page__title { margin: 0 0 12px; font-size: 18px; }"
+    ),
+    "mountedScript": "",
+    "updatedScript": "",
+    "unmountedScript": "",
+    "scriptDeps": [],
+    "widgets": [],
+}
+
+
+def normalize_page_type(value: Any) -> str:
+    normalized = str(value or PAGE_TYPE_DASHBOARD).strip()
+    if normalized not in (PAGE_TYPE_DASHBOARD, PAGE_TYPE_CUSTOM):
+        return PAGE_TYPE_DASHBOARD
+    return normalized
+
+
+def build_default_page_config(page_type: str) -> Dict[str, Any]:
+    if normalize_page_type(page_type) == PAGE_TYPE_CUSTOM:
+        return dict(DEFAULT_CUSTOM_PAGE_CONFIG)
+    return {}
+
+
+def resolve_page_config(page_type: Any, page_config: Any) -> Dict[str, Any]:
+    """空 dict 视为未提供配置，按 page_type 填充默认值。"""
+    normalized_type = normalize_page_type(page_type)
+    if page_config is None:
+        return build_default_page_config(normalized_type)
+    if isinstance(page_config, dict) and not page_config:
+        return build_default_page_config(normalized_type)
+    return page_config
+
+
+def infer_page_type_from_config(page_config: Any, page_type: Any = None) -> str:
+    """导入时：旧导出文件无 page_type 时，根据 page_config 结构推断。"""
+    normalized = normalize_page_type(page_type)
+    if normalized != PAGE_TYPE_DASHBOARD:
+        return normalized
+    if isinstance(page_config, dict) and page_config.get("version") == 1 and "templateHtml" in page_config:
+        return PAGE_TYPE_CUSTOM
+    return PAGE_TYPE_DASHBOARD
 
 
 class PageServiceException(Exception):
@@ -195,6 +246,11 @@ class PageService:
         if result.scalar_one_or_none():
             raise PageServiceException(f"页面编码已存在: {code}")
 
+        page_type = infer_page_type_from_config(
+            data.get("page_config"),
+            data.get("page_type"),
+        )
+
         # 从上下文获取用户信息
         from utils.context import get_current_user_info_from_context
         user_info = get_current_user_info_from_context()
@@ -203,9 +259,10 @@ class PageService:
             application_id=data.get("application_id"),
             name=data.get("name"),
             code=code,
+            page_type=page_type,
             category=data.get("category", ""),
             description=data.get("description", ""),
-            page_config=data.get("page_config", {}),
+            page_config=resolve_page_config(page_type, data.get("page_config")),
             sort=data.get("sort", 0),
             sys_creator_id=user_id or (user_info.get('user_id') if user_info else None),
             sys_modifier_id=user_id or (user_info.get('user_id') if user_info else None),
@@ -244,7 +301,7 @@ class PageService:
         if "sort" in data and data["sort"] is not None:
             page.sort = data["sort"]
         if "page_config" in data and data["page_config"] is not None:
-            page.page_config = data["page_config"]
+            page.page_config = resolve_page_config(page.page_type, data["page_config"])
 
         page.sys_modifier_id = user_id
 
@@ -349,7 +406,8 @@ class PageService:
                 # 更新现有菜单
                 existing_menu.name = publish_config.get("menu_name", page.name)
                 existing_menu.title = publish_config.get("menu_name", page.name)
-                existing_menu.parent_id = menu_parent_id
+                if "menu_parent_id" in publish_config:
+                    existing_menu.parent_id = menu_parent_id
                 existing_menu.icon = publish_config.get("menu_icon", "lucide:layout-dashboard")
                 existing_menu.order = publish_config.get("menu_order", 0)
                 existing_menu.type = "online_page"
@@ -431,6 +489,7 @@ class PageService:
             application_id=source.application_id,
             name=new_name or f"{source.name}_副本",
             code=new_code,
+            page_type=normalize_page_type(source.page_type),
             category=source.category,
             description=source.description,
             status="draft",
@@ -457,9 +516,11 @@ class PageService:
         return {
             "name": page.name,
             "code": page.code,
+            "page_type": normalize_page_type(page.page_type),
             "category": page.category,
             "description": page.description,
-            "page_config": page.page_config,
+            "page_config": coerce_json_column_value(page.page_config, {}) or {},
+            "status": page.status or "draft",
         }
 
     @staticmethod
@@ -490,6 +551,16 @@ class PageService:
         for field in required_fields:
             if not data.get(field):
                 raise PageServiceException(f"缺少必要字段: {field}")
+
+        page_type = infer_page_type_from_config(
+            data.get("page_config"),
+            data.get("page_type"),
+        )
+        data = {
+            **data,
+            "page_type": page_type,
+            "page_config": resolve_page_config(page_type, data.get("page_config")),
+        }
 
         return await PageService.create(db, data, user_id)
 

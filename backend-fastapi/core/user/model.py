@@ -56,6 +56,9 @@ class User(BaseModel):
     
     # 真实姓名
     name = Column(String(64), nullable=True, index=True, comment="真实姓名")
+
+    # 职位（钉钉通讯录 title 字段，同步时写入）
+    title = Column(String(128), nullable=True, comment="职位")
     
     # 性别：0-未知, 1-男, 2-女
     gender = Column(Integer, default=0, nullable=True, comment="性别")
@@ -103,18 +106,18 @@ class User(BaseModel):
     
     # OAuth 相关字段
     oauth_provider = Column(String(50), nullable=True, index=True, comment="OAuth提供商")
-    gitee_id = Column(String(200), unique=True, nullable=True, index=True, comment="Gitee用户ID")
-    github_id = Column(String(200), unique=True, nullable=True, index=True, comment="GitHub用户ID")
-    qq_id = Column(String(200), unique=True, nullable=True, index=True, comment="QQ用户openid")
-    google_id = Column(String(200), unique=True, nullable=True, index=True, comment="Google用户ID")
-    wechat_unionid = Column(String(200), unique=True, nullable=True, index=True, comment="微信UnionID")
+    gitee_id = Column(String(200), nullable=True, index=True, comment="Gitee用户ID")
+    github_id = Column(String(200), nullable=True, index=True, comment="GitHub用户ID")
+    qq_id = Column(String(200), nullable=True, index=True, comment="QQ用户openid")
+    google_id = Column(String(200), nullable=True, index=True, comment="Google用户ID")
+    wechat_unionid = Column(String(200), nullable=True, index=True, comment="微信UnionID")
     wechat_openid = Column(String(200), nullable=True, index=True, comment="微信OpenID")
-    microsoft_id = Column(String(200), unique=True, nullable=True, index=True, comment="Microsoft用户ID")
-    dingtalk_unionid = Column(String(200), unique=True, nullable=True, index=True, comment="钉钉UnionID")
-    dingtalk_userid = Column(String(200), unique=True, nullable=True, index=True, comment="钉钉用户UserID")
-    feishu_union_id = Column(String(200), unique=True, nullable=True, index=True, comment="飞书UnionID")
-    feishu_userid = Column(String(200), unique=True, nullable=True, index=True, comment="飞书用户OpenID")
-    wecom_userid = Column(String(200), unique=True, nullable=True, index=True, comment="企业微信UserID")
+    microsoft_id = Column(String(200), nullable=True, index=True, comment="Microsoft用户ID")
+    dingtalk_unionid = Column(String(200), nullable=True, index=True, comment="钉钉UnionID")
+    dingtalk_userid = Column(String(200), nullable=True, index=True, comment="钉钉用户UserID")
+    feishu_union_id = Column(String(200), nullable=True, index=True, comment="飞书UnionID")
+    feishu_userid = Column(String(200), nullable=True, index=True, comment="飞书用户OpenID")
+    wecom_userid = Column(String(200), nullable=True, index=True, comment="企业微信UserID")
     
     # 关系定义（使用primaryjoin指定逻辑关联，lazy='selectin'支持异步加载）
     dept = relationship("Dept", foreign_keys="User.dept_id", primaryjoin="User.dept_id == Dept.id", backref="users", lazy="selectin")

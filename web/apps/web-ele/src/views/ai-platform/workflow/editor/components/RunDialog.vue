@@ -33,14 +33,23 @@ const inputs = ref<Record<string, any>>({});
 const startNode = computed(() => props.nodes.find((n) => n.type === 'start'));
 const variables = computed(() => startNode.value?.data?.variables || []);
 
+function initInputsFromDefaults(force = false) {
+  const newInputs: Record<string, any> = {};
+  variables.value.forEach((v: any) => {
+    if (force) {
+      newInputs[v.variable] = v.default_value ?? '';
+    } else {
+      newInputs[v.variable] =
+        inputs.value[v.variable] || v.default_value || '';
+    }
+  });
+  inputs.value = newInputs;
+}
+
 watch(
   variables,
-  (vars) => {
-    const newInputs: Record<string, any> = {};
-    vars.forEach((v: any) => {
-      newInputs[v.variable] = inputs.value[v.variable] || v.default_value || '';
-    });
-    inputs.value = newInputs;
+  () => {
+    initInputsFromDefaults(false);
   },
   { immediate: true },
 );
@@ -48,8 +57,8 @@ watch(
 watch(
   () => props.visible,
   (val) => {
-    if (!val) {
-      inputs.value = {};
+    if (val) {
+      initInputsFromDefaults(true);
     }
   },
 );

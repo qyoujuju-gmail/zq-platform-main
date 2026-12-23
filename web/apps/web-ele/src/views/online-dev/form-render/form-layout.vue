@@ -2,7 +2,8 @@
 import type { FieldPermissions, FormPermissions } from '#/api/online-dev/form-data-api';
 import type { FormMeta } from '#/api/online-dev/form-manager';
 
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, provide, reactive, ref, watch } from 'vue';
+import { getRowPk, getRowUiKey, resolveFormPkField, resolveSubTablePkField } from '#/views/online-dev/form-render/utils/form-pk';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@vben/common-ui';
@@ -19,8 +20,11 @@ import {
 } from '#/api/online-dev/form-data-api';
 import { getFormByCodeApi } from '#/api/online-dev/form-manager';
 import PreviewItem from '#/components/form-design/components/PreviewItem.vue';
+import { ensureSubmitCodeGenerators } from '#/components/form-design/utils/ensureSubmitCodeGenerators';
 import { executeFormLifecycleHooks, runFormLoadPipeline } from '#/utils/form-lifecycle-hooks';
-import { useFormData } from '#/views/online-dev/form-manager/composables/useFormData';
+import { resolveFormContainerStyle } from '#/utils/form-container-style';
+import { useFormData, normalizeMultipleFieldsInFormData } from '#/views/online-dev/form-manager/composables/useFormData';
+import { applyRouteDefaultFormData } from '#/views/online-dev/form-render/utils/route-default-form-data';
 
 defineOptions({ name: 'FormLayout' });
 
@@ -39,6 +43,7 @@ const mode = computed(() => {
 const editId = computed(() => route.params.id as string | undefined);
 
 // 表单元数据
+const pkField = computed(() => resolveFormPkField(formMeta.value));
 const formMeta = ref<FormMeta | null>(null);
 const loading = ref(false);
 const saving = ref(false);
@@ -87,8 +92,8 @@ const isReadonly = computed(() => isFormReadonly.value);
 
 // 是否显示返回按钮
 const showBackButton = computed(() => {
-  const pageConfig = formMeta.value?.list_config?.page;
-  return pageConfig?.showBackButton ?? true;
+  const listCfg = formMeta.value?.list_config;
+  return listCfg?.layout?.showBackButton ?? listCfg?.page?.showBackButton ?? true;
 });
 
 // 表单配置
@@ -102,6 +107,25 @@ const formConf = computed(() => {
     }
   );
 });
+
+const formContainerStyle = computed(() =>
+  resolveFormContainerStyle(formConf.value, {
+    defaultPadding: 24,
+    defaultMaxWidth: '100%',
+    borderRadius: 8,
+    noBorderRadius: 8,
+  }),
+);
+
+provide(
+  'codeGeneratorFormItems',
+  computed(() => formConf.value?.items || []),
+);
+provide(
+  'formDesignTableConfigs',
+  computed(() => formConf.value?.tableConfigs || []),
+);
+provide('formRenderRef', formRef);
 
 async function loadFormPermissions() {
   if (!formCode.value) return;
@@ -153,14 +177,20 @@ async function applyFormDetail(id: string) {
   if (subTables) {
     Object.keys(subTables).forEach((key) => {
       if (Array.isArray(subTables[key])) {
+        const subPk = resolveSubTablePkField(formMeta.value, key);
         formData[key] = subTables[key].map((row: any) => ({
           ...row,
-          _id: row.id || `${Date.now()}_${Math.random()}`,
+          _id: getRowUiKey(row, subPk),
           _isEditing: false,
         }));
       }
     });
   }
+
+  normalizeMultipleFieldsInFormData(
+    formData,
+    formConf.value?.items || [],
+  );
 }
 
 // 加载表单元数据
@@ -183,11 +213,17 @@ async function loadFormMeta() {
       mode: mode.value,
       formCode: formCode.value,
       formData,
+      formItems: formMeta.value?.form_config?.items,
       editId: currentEditId,
       routeQuery: route.query as Record<string, any>,
       initForm: () => {
         if (formMeta.value?.form_config?.items) {
-          initFormData(formMeta.value.form_config.items);
+          initFormData(formMeta.value.form_config.items, formMeta.value.form_config.tableConfigs);
+        }
+      },
+      applyDefaults: () => {
+        if (mode.value === 'add') {
+          applyRouteDefaultFormData(formData, route.query as Record<string, any>);
         }
       },
       fetchDetail: currentEditId
@@ -223,8 +259,13 @@ async function handleSave() {
 
   saving.value = true;
   try {
+    await ensureSubmitCodeGenerators(
+      formMeta.value!.form_config.items,
+      formData,
+      formCode.value,
+    );
     const mainData = extractMainData(formMeta.value!.form_config.items);
-    const subTables = extractSubTables(formMeta.value!.form_config.items);
+    const subTables = extractSubTables(formMeta.value!.form_config.items, formMeta.value!.form_config.tableConfigs);
 
     const payload = {
       main: mainData,
@@ -244,6 +285,7 @@ async function handleSave() {
       {
         formCode: formCode.value,
         formData,
+        formItems: formMeta.value?.form_config?.items,
         savedId: hookMode === 'edit' ? editId.value : undefined,
         payload,
       },
@@ -262,7 +304,8 @@ async function handleSave() {
         {
           formCode: formCode.value,
           formData,
-          savedId: result?.id,
+          formItems: formMeta.value?.form_config?.items,
+          savedId: getRowPk(result, pkField.value),
           payload,
           response: result,
         },
@@ -270,14 +313,14 @@ async function handleSave() {
 
       ElMessage.success('创建成功');
 
-      if (action === 'editMode' && result?.id) {
-        const editPath = route.path.replace(/\/add$/, `/edit/${result.id}`);
+      if (action === 'editMode' && getRowPk(result, pkField.value) != null) {
+        const editPath = route.path.replace(/\/add$/, `/edit/${getRowPk(result, pkField.value)}`);
         router.replace(editPath);
         return;
       } else if (action === 'continueAdd') {
         resetFormData();
         if (formMeta.value?.form_config?.items) {
-          initFormData(formMeta.value.form_config.items);
+          initFormData(formMeta.value.form_config.items, formMeta.value.form_config.tableConfigs);
         }
         return;
       }
@@ -291,6 +334,7 @@ async function handleSave() {
         {
           formCode: formCode.value,
           formData,
+          formItems: formMeta.value?.form_config?.items,
           savedId: editId.value,
           payload,
         },
@@ -312,6 +356,7 @@ async function handleSave() {
       {
         formCode: formCode.value,
         formData,
+        formItems: formMeta.value?.form_config?.items,
         error,
       },
     );
@@ -323,6 +368,12 @@ async function handleSave() {
 
 // 返回列表页
 function handleBack() {
+  const returnPath = route.query.returnPath;
+  if (typeof returnPath === 'string' && returnPath.startsWith('/')) {
+    void router.push(returnPath);
+    return;
+  }
+
   // 检查是否为子应用模式
   const match = route.path.match(/^\/app\/([^/]+)/);
   const devMatch = route.path.match(/^\/app-dev\/([^/]+)/);
@@ -383,22 +434,7 @@ watch(
       <div
         v-if="!loading && formMeta"
         class="form-container"
-        :style="{
-          width: formConf.formWidth || '100%',
-          maxWidth: formConf.formMaxWidth || '100%',
-          padding: `${formConf.formPaddingTop ?? formConf.formPadding ?? 24}px ${formConf.formPaddingRight ?? formConf.formPadding ?? 24}px ${formConf.formPaddingBottom ?? formConf.formPadding ?? 24}px ${formConf.formPaddingLeft ?? formConf.formPadding ?? 24}px`,
-          margin: `${formConf.formMarginTop ?? formConf.formMargin ?? 0}px ${formConf.formMarginRight ?? formConf.formMargin ?? 0}px ${formConf.formMarginBottom ?? formConf.formMargin ?? 0}px ${formConf.formMarginLeft ?? formConf.formMargin ?? 0}px`,
-          backgroundColor: formConf.formBackground || 'var(--el-bg-color)',
-          border: formConf.formBorder
-            ? '1px solid var(--el-border-color)'
-            : 'none',
-          borderRadius: formConf.formBorder
-            ? `${formConf.formBorderRadius || 8}px`
-            : '8px',
-          boxShadow: formConf.formShadow
-            ? '0 2px 12px 0 rgba(0, 0, 0, 0.1)'
-            : 'none',
-        }"
+        :style="formContainerStyle"
       >
         <ElForm
           ref="formRef"
@@ -406,7 +442,6 @@ watch(
           :label-width="`${formConf.labelWidth || 100}px`"
           :label-position="formConf.labelPosition || 'right'"
           :size="formConf.size || 'default'"
-          :disabled="isReadonly"
           :style="{
             '--el-form-item-margin-bottom': `${formConf.itemSpacing || 18}px`,
           }"

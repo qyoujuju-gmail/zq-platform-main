@@ -77,6 +77,471 @@
     @apply z-[1];
   }
 
+  /*
+   * 浅色 / 深色 / 毛玻璃背景底图
+   * - 普通模式：写在 .bg-background-deep 上（light / dark 对称）
+   * - 毛玻璃：写在 html 上，并让 layout-root / content 透明，才能被 backdrop-filter 采样
+   */
+  html:not(.dark) .bg-background-deep,
+  html.dark .bg-background-deep {
+    background-image: var(--background-image, none);
+    background-attachment: fixed;
+  }
+
+  html.glass-layout,
+  html.glass-card {
+    --glass-saturate: 1.8;
+    background-color: hsl(var(--background-deep));
+    background-image: var(--background-image, none);
+    background-attachment: fixed;
+    background-repeat: no-repeat;
+    background-size: cover;
+  }
+
+  /* 毛玻璃布局：顶栏 / 侧栏 / 标签栏半透明模糊 */
+  html.glass-layout {
+    --glass-layout-blur: 20px;
+    --glass-opacity: 0.55;
+    --glass-sidebar-opacity: 0.38;
+  }
+
+  html.glass-card {
+    --glass-card-blur: 20px;
+    --glass-el-bg-opacity: 0.72;
+    --glass-el-bg-page-opacity: 0.72;
+    --glass-el-fill-blank-opacity: 0.72;
+    --glass-card-opacity: 0.72;
+    --glass-bg-opacity: 0.72;
+  }
+
+  html.glass-overlay {
+    --glass-overlay-blur: 20px;
+    --glass-saturate: 1.8;
+    --glass-overlay-opacity: 0.72;
+    --glass-popper-opacity: 0.8;
+    --glass-message-opacity: 0.8;
+    --glass-notification-opacity: 0.8;
+    --glass-loading-opacity: 0.72;
+  }
+
+  /* 壳层透明：避免实色挡住 html 底图，否则 blur 实色等于没模糊 */
+  html.glass-layout .layout-root,
+  html.glass-card .layout-root {
+    background-color: transparent !important;
+    background-image: none !important;
+  }
+
+  html.glass-card .layout-content {
+    background-color: transparent !important;
+    background-image: none !important;
+  }
+
+  /* 顶栏区域：仅透明，不做毛玻璃（保留 overflow-hidden，避免内容区出现整页 Y 滚动） */
+  html.glass-layout .layout-header-wrapper,
+  html.glass-layout .layout-header {
+    background-color: transparent !important;
+    background-image: none !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  /* 标签栏：半透明 + blur */
+  html.glass-layout .layout-tabbar {
+    background-color: hsl(
+      var(--background) / var(--glass-opacity)
+    ) !important;
+    background-image: none !important;
+    -webkit-backdrop-filter: blur(var(--glass-layout-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-layout-blur)) saturate(var(--glass-saturate));
+  }
+
+  /*
+   * 侧栏毛玻璃：blur 打在 ::before 上，不要打在侧栏元素本身。
+   * 原因：layout-sidebar-extra 嵌在 layout-sidebar 内；
+   * 父级带 backdrop-filter 时，fixed 第二列会被收成定位包含块，布局错乱。
+   * 注意：不要改子元素 position/overflow，否则会破坏第二列高度与底栏按钮。
+   */
+  html.glass-layout .layout-sidebar,
+  html.glass-layout .layout-sidebar-extra {
+    background-color: transparent !important;
+    background-image: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    isolation: isolate;
+    /* 菜单项不再铺实心白底，避免侧栏「一块块白卡片」 */
+    --menu-background-color: transparent;
+    --menu-item-background-color: transparent;
+    --menu-submenu-background-color: transparent;
+    --menu-item-hover-background-color: hsl(var(--foreground) / 6%);
+    --menu-submenu-hover-background-color: hsl(var(--foreground) / 6%);
+    --menu-item-active-background-color: hsl(var(--primary) / 14%);
+    --menu-submenu-active-background-color: hsl(var(--primary) / 10%);
+    --scroll-shadow: transparent;
+  }
+
+  html.glass-layout .layout-sidebar::before,
+  html.glass-layout .layout-sidebar-extra::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    background-color: hsl(var(--sidebar) / var(--glass-sidebar-opacity));
+    -webkit-backdrop-filter: blur(var(--glass-layout-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-layout-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-layout .layout-sidebar.bg-sidebar-deep::before {
+    background-color: hsl(
+      var(--sidebar-deep) / var(--glass-sidebar-opacity)
+    );
+  }
+
+  /*
+   * 双列时 aside 会被拉宽包住第二列：第一列 ::before 只盖 rail，
+   * 第二列自己的 ::before 负责半透明 + blur。
+   */
+  html.glass-layout .layout-sidebar:has(> .layout-sidebar-extra)::before {
+    right: auto;
+    width: var(--layout-sidebar-rail-width, 80px);
+  }
+
+  /* 双列第二列：贴齐第一列；保留原有 overflow-hidden / 高度，不改布局 */
+  html.glass-layout .layout-sidebar-extra {
+    border-color: transparent !important;
+    border-left: 1px solid hsl(var(--foreground) / 6%) !important;
+  }
+
+  /*
+   * 菜单组件在 .is-light / .is-dark 上会重写 --menu-*-background-color 为实色。
+   * 浅色已覆盖；深色（含 dark / semiDarkSidebar）也必须盖掉，否则菜单项成近黑实心块盖死侧栏玻璃。
+   */
+  html.glass-layout .layout-sidebar .is-light,
+  html.glass-layout .layout-sidebar-extra .is-light,
+  html.glass-layout .layout-sidebar .is-dark,
+  html.glass-layout .layout-sidebar-extra .is-dark {
+    --menu-background-color: transparent;
+    --menu-item-background-color: transparent;
+    --menu-submenu-background-color: transparent;
+    --menu-item-hover-background-color: hsl(var(--foreground) / 6%);
+    --menu-submenu-hover-background-color: hsl(var(--foreground) / 6%);
+    --menu-item-active-background-color: hsl(var(--primary) / 14%);
+    --menu-submenu-active-background-color: hsl(var(--primary) / 10%);
+  }
+
+  /*
+   * 卡片毛玻璃（独立开关 html.glass-card）
+   * 不依赖 .layout-content：表单设计器等 noBasicLayout 页面也能生效
+   * 注意：全局半透明 --el-bg-color 会被 Dialog/Drawer 等 teleport 弹层继承，
+   * 因此遮罩层毛玻璃关闭时必须在下方恢复实色（见 html:not(.glass-overlay)）
+   */
+  html.glass-card {
+    --el-bg-color: hsl(var(--background) / var(--glass-el-bg-opacity));
+    --el-bg-color-page: hsl(
+      var(--background-deep) / var(--glass-el-bg-page-opacity)
+    );
+    --el-fill-color-blank: hsl(
+      var(--background) / var(--glass-el-fill-blank-opacity)
+    );
+    --el-card-bg-color: hsl(var(--card) / var(--glass-card-opacity));
+  }
+
+  /*
+   * 遮罩层毛玻璃关闭：弹层 / 浮层强制恢复实色
+   * 避免继承卡片毛玻璃写入的半透明 --el-bg-color（表现为「关着却透明」）
+   */
+  html:not(.glass-overlay) .el-overlay {
+    --el-bg-color: hsl(var(--background));
+    --el-bg-color-overlay: hsl(var(--popover));
+    --el-bg-color-page: hsl(var(--background-deep));
+    --el-fill-color-blank: hsl(var(--background));
+    --el-card-bg-color: hsl(var(--card));
+    --el-dialog-bg-color: hsl(var(--background));
+  }
+
+  html:not(.glass-overlay) .el-overlay .el-dialog,
+  html:not(.glass-overlay) .el-overlay .el-drawer,
+  html:not(.glass-overlay) .el-overlay .el-message-box {
+    --el-bg-color: hsl(var(--background));
+    --el-dialog-bg-color: hsl(var(--background));
+    background: hsl(var(--background)) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  html:not(.glass-overlay) .el-overlay .el-card,
+  html:not(.glass-overlay) .el-overlay .bg-card,
+  html:not(.glass-overlay) .el-overlay .glass-card,
+  html:not(.glass-overlay) .el-overlay .bg-background {
+    --el-bg-color: hsl(var(--background));
+    --el-card-bg-color: hsl(var(--card));
+    background-color: hsl(var(--card)) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  html:not(.glass-overlay) .el-overlay .bg-background {
+    background-color: hsl(var(--background)) !important;
+  }
+
+  html:not(.glass-overlay) .el-popper {
+    --el-bg-color: hsl(var(--background));
+    --el-bg-color-overlay: hsl(var(--popover));
+    --el-card-bg-color: hsl(var(--card));
+    background-color: hsl(var(--popover)) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  /*
+   * Tooltip 默认 effect="dark"（.is-dark），主体背景已被上方规则改为浅色，
+   * 箭头 ::before 仍沿用 Element Plus 深色样式，需与主体对齐。
+   */
+  html:not(.glass-overlay) .el-popper.is-dark {
+    color: var(--el-text-color-regular);
+    border: 1px solid var(--el-border-color-light);
+  }
+
+  html:not(.glass-overlay) .el-popper.is-dark > .el-popper__arrow::before {
+    background: hsl(var(--popover)) !important;
+    border: 1px solid var(--el-border-color-light);
+    right: 0;
+  }
+
+  html:not(.glass-overlay) .el-popper .el-card,
+  html:not(.glass-overlay) .el-popper .bg-card,
+  html:not(.glass-overlay) .el-popper .glass-card {
+    background-color: hsl(var(--card)) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  html:not(.glass-overlay) .el-message.is-plain,
+  html:not(.glass-overlay) .el-notification {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  html.glass-card .el-card,
+  html.glass-card .bg-card,
+  html.glass-card .glass-card {
+    --el-card-bg-color: hsl(var(--card) / var(--glass-card-opacity));
+    --el-bg-color: hsl(var(--card) / var(--glass-el-bg-opacity));
+    --el-fill-color-blank: hsl(
+      var(--card) / var(--glass-el-fill-blank-opacity)
+    );
+    background-color: hsl(var(--card) / var(--glass-card-opacity)) !important;
+    -webkit-backdrop-filter: blur(var(--glass-card-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-card-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-card .bg-background:not(.layout-tabbar):not(.layout-header-wrapper) {
+    --el-bg-color: hsl(var(--background) / var(--glass-el-bg-opacity));
+    --el-fill-color-blank: hsl(
+      var(--background) / var(--glass-el-fill-blank-opacity)
+    );
+    background-color: hsl(
+      var(--background) / var(--glass-bg-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-card-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-card-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-card .el-card > .el-card__header,
+  html.glass-card .el-card > .el-card__body {
+    background-color: transparent;
+  }
+
+  /*
+   * 遮罩层毛玻璃（独立开关 html.glass-overlay）
+   * 半透明 + blur 才能看出毛玻璃；默认约 72%~80%
+   */
+  html.glass-overlay .el-overlay {
+    --el-bg-color: hsl(var(--background) / var(--glass-overlay-opacity));
+    --el-bg-color-overlay: hsl(var(--popover) / var(--glass-overlay-opacity));
+    --el-bg-color-page: hsl(
+      var(--background-deep) / var(--glass-overlay-opacity)
+    );
+    --el-fill-color-blank: hsl(
+      var(--background) / var(--glass-overlay-opacity)
+    );
+    --el-card-bg-color: hsl(var(--card) / var(--glass-overlay-opacity));
+    --el-dialog-bg-color: hsl(
+      var(--background) / var(--glass-overlay-opacity)
+    );
+    /* 略透的遮罩，让 Dialog 的 backdrop-filter 能采到背后内容 */
+    background-color: hsl(0 0% 0% / 0.28);
+  }
+
+  html.glass-overlay .el-overlay .el-card,
+  html.glass-overlay .el-overlay .bg-card,
+  html.glass-overlay .el-overlay .glass-card,
+  html.glass-overlay .el-overlay .el-dialog,
+  html.glass-overlay .el-overlay .el-drawer,
+  html.glass-overlay .el-overlay .el-message-box {
+    --el-dialog-bg-color: hsl(
+      var(--background) / var(--glass-overlay-opacity)
+    );
+    background: hsl(
+      var(--background) / var(--glass-overlay-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-overlay .el-overlay .bg-background {
+    background-color: hsl(
+      var(--background) / var(--glass-overlay-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-overlay .el-popper {
+    --el-bg-color: hsl(var(--background) / var(--glass-popper-opacity));
+    --el-bg-color-overlay: hsl(var(--popover) / var(--glass-popper-opacity));
+    --el-bg-color-page: hsl(
+      var(--background-deep) / var(--glass-popper-opacity)
+    );
+    --el-fill-color-blank: hsl(var(--background) / var(--glass-popper-opacity));
+    --el-card-bg-color: hsl(var(--card) / var(--glass-popper-opacity));
+    background-color: hsl(var(--popover) / var(--glass-popper-opacity)) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-overlay .el-popper.is-dark {
+    color: var(--el-text-color-regular);
+    border: 1px solid var(--el-border-color-light);
+  }
+
+  html.glass-overlay .el-popper.is-dark > .el-popper__arrow::before {
+    background: hsl(var(--popover) / var(--glass-popper-opacity)) !important;
+    border: 1px solid var(--el-border-color-light);
+    right: 0;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  /*
+   * 箭头 ::before 为旋转 45° 的方块，内缘边框必须透明，否则会透进 Tooltip 主体内。
+   * 不可对 border-color 使用 !important，否则会覆盖 EP 按 placement 设置的透明边。
+   */
+  html:not(.glass-overlay) .el-popper.is-dark[data-popper-placement^='top']
+    > .el-popper__arrow::before,
+  html.glass-overlay .el-popper.is-dark[data-popper-placement^='top']
+    > .el-popper__arrow::before {
+    border-left-color: transparent;
+    border-top-color: transparent;
+  }
+
+  html:not(.glass-overlay) .el-popper.is-dark[data-popper-placement^='bottom']
+    > .el-popper__arrow::before,
+  html.glass-overlay .el-popper.is-dark[data-popper-placement^='bottom']
+    > .el-popper__arrow::before {
+    border-bottom-color: transparent;
+    border-right-color: transparent;
+  }
+
+  html:not(.glass-overlay) .el-popper.is-dark[data-popper-placement^='left']
+    > .el-popper__arrow::before,
+  html.glass-overlay .el-popper.is-dark[data-popper-placement^='left']
+    > .el-popper__arrow::before {
+    border-bottom-color: transparent;
+    border-left-color: transparent;
+  }
+
+  html:not(.glass-overlay) .el-popper.is-dark[data-popper-placement^='right']
+    > .el-popper__arrow::before,
+  html.glass-overlay .el-popper.is-dark[data-popper-placement^='right']
+    > .el-popper__arrow::before {
+    border-right-color: transparent;
+    border-top-color: transparent;
+  }
+
+  html.glass-overlay .el-popper .el-card,
+  html.glass-overlay .el-popper .bg-card,
+  html.glass-overlay .el-popper .glass-card {
+    background-color: hsl(
+      var(--card) / var(--glass-popper-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-overlay .el-popper .bg-background {
+    background-color: hsl(
+      var(--background) / var(--glass-popper-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-overlay .el-message {
+    --el-bg-color: hsl(var(--background) / var(--glass-message-opacity));
+    --el-message-bg-color: hsl(
+      var(--background) / var(--glass-message-opacity)
+    );
+    background-color: hsl(
+      var(--background) / var(--glass-message-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-overlay .el-notification {
+    --el-bg-color: hsl(var(--background) / var(--glass-notification-opacity));
+    --el-notification-bg-color: hsl(
+      var(--background) / var(--glass-notification-opacity)
+    );
+    background-color: hsl(
+      var(--background) / var(--glass-notification-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  html.glass-overlay .el-loading-mask {
+    --el-bg-color: hsl(var(--background) / var(--glass-loading-opacity));
+    --el-mask-color: hsl(var(--background) / var(--glass-loading-opacity));
+    background-color: hsl(
+      var(--background) / var(--glass-loading-opacity)
+    ) !important;
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur))
+      saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-overlay-blur)) saturate(var(--glass-saturate));
+  }
+
+  /* 侧栏 / 标签栏阴影（默认关闭，由偏好开关） */
+  html.layout-shadow {
+    --layout-shadow-intensity: 0.24;
+    --layout-shadow-blur: 16px;
+  }
+
+  html.layout-shadow .layout-sidebar,
+  html.layout-shadow .layout-sidebar-extra {
+    box-shadow: 4px 0 var(--layout-shadow-blur)
+      hsl(0 0% 0% / var(--layout-shadow-intensity));
+  }
+
+  html.layout-shadow .layout-tabbar {
+    box-shadow: 0 4px var(--layout-shadow-blur)
+      hsl(0 0% 0% / var(--layout-shadow-intensity));
+  }
+
   input::placeholder,
   textarea::placeholder {
     @apply opacity-100;

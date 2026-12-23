@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 /**
  * 页面查看弹窗组件
  * 用于在自定义按钮点击后显示页面内容
@@ -11,7 +12,6 @@ import { ElEmpty, ElMessage } from 'element-plus';
 
 import { getPageByCodeApi } from '#/api/online-dev/page-manager';
 import DashboardRenderer from '#/components/dashboard-design/DashboardRenderer.vue';
-import { ZqDialog } from '#/components/zq-dialog';
 
 interface Props {
   modelValue: boolean;

@@ -282,7 +282,13 @@ class SmsLoginService:
         data: UserCreate,
     ) -> Tuple[Optional[User], Optional[str]]:
         try:
-            user = await UserService.create(db, data)
+            user, _ = await UserService.create(db, data)
+            # 短信自动建号无登录上下文，创建人/修改人回填为用户自身
+            if not user.sys_creator_id:
+                user.sys_creator_id = user.id
+                user.sys_modifier_id = user.id
+                await db.commit()
+                await db.refresh(user)
             return user, None
         except IntegrityError:
             await db.rollback()

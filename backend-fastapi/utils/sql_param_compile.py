@@ -7,6 +7,8 @@ from typing import Any, Dict, Set
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects import mysql, mssql, oracle, postgresql
 
+from app.db_dialect import normalize_db_type
+
 _SQL_PARAM_PATTERN = re.compile(r":(\w+)")
 
 _DIALECTS = {
@@ -16,6 +18,8 @@ _DIALECTS = {
     "sqlserver": mssql.dialect(),
     "mssql": mssql.dialect(),
     "oracle": oracle.dialect(),
+    "dameng": oracle.dialect(),
+    "dm": oracle.dialect(),
 }
 
 
@@ -48,12 +52,11 @@ def compile_sql_with_named_params(
 
     注意：仅用于已校验过的参数（表单/数据源内部使用），勿用于未过滤的用户原始 SQL。
     """
-    dialect = _DIALECTS.get((db_type or "postgresql").lower(), postgresql.dialect())
+    dialect = _DIALECTS.get(normalize_db_type(db_type), postgresql.dialect())
     stmt = text(sql)
-    filtered_params = filter_params_for_sql(sql, params or {})
-    if filtered_params:
+    if params:
         stmt = stmt.bindparams(
-            *[bindparam(key, value=value) for key, value in filtered_params.items()]
+            *[bindparam(key, value=value) for key, value in params.items()]
         )
     return str(
         stmt.compile(dialect=dialect, compile_kwargs={"literal_binds": True})

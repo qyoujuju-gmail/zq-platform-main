@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { VbenFormSchema } from '#/adapter/form';
 import type { SystemPostApi } from '#/api/system/post';
 
@@ -7,7 +8,6 @@ import { computed, ref } from 'vue';
 import { $t } from '@vben/locales';
 
 import { useVbenForm } from '#/adapter/form';
-import { ZqDialog } from '#/components/zq-dialog';
 
 const emit = defineEmits<{
   success: [];

@@ -3,12 +3,12 @@
 """
 应用管理Schema
 """
-from datetime import datetime
 from typing import Optional, List, Dict, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.base_schema import CSTDatetime
+from app.db_dialect import parse_json_value
 
 
 class ApplicationBase(BaseModel):
@@ -22,6 +22,7 @@ class ApplicationBase(BaseModel):
     home_path: Optional[str] = Field(default=None, description="应用首页路径")
     config: Optional[Dict[str, Any]] = Field(default_factory=dict, description="应用配置")
     system_menu_ids: Optional[List[str]] = Field(default_factory=list, description="开发模式下显示的系统菜单ID列表")
+    sort: Optional[int] = Field(default=0, description="排序（数值越小越靠前）")
 
 
 class ApplicationCreate(ApplicationBase):
@@ -42,6 +43,7 @@ class ApplicationUpdate(BaseModel):
     config: Optional[Dict[str, Any]] = Field(default=None, description="应用配置")
     team_ids: Optional[List[str]] = Field(default=None, description="团队成员ID列表")
     system_menu_ids: Optional[List[str]] = Field(default=None, description="开发模式下显示的系统菜单ID列表")
+    sort: Optional[int] = Field(default=None, description="排序（数值越小越靠前）")
 
 
 class ApplicationResponse(ApplicationBase):
@@ -60,6 +62,18 @@ class ApplicationResponse(ApplicationBase):
 
     model_config = ConfigDict(from_attributes=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_json_fields(cls, data: Any) -> Any:
+        if hasattr(data, "__table__"):
+            data = {column.name: getattr(data, column.name) for column in data.__table__.columns}
+        if not isinstance(data, dict):
+            return data
+        data["config"] = parse_json_value(data.get("config"), {}) or {}
+        data["team_ids"] = parse_json_value(data.get("team_ids"), []) or []
+        data["system_menu_ids"] = parse_json_value(data.get("system_menu_ids"), []) or []
+        return data
+
 
 class ApplicationListResponse(BaseModel):
     """应用列表响应Schema（简化版）"""
@@ -75,9 +89,20 @@ class ApplicationListResponse(BaseModel):
     version: int = 1
     owner_id: Optional[str] = None
     system_menu_ids: Optional[List[str]] = []
+    sort: int = 0
     sys_create_datetime: Optional[CSTDatetime] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_json_fields(cls, data: Any) -> Any:
+        if hasattr(data, "__table__"):
+            data = {column.name: getattr(data, column.name) for column in data.__table__.columns}
+        if not isinstance(data, dict):
+            return data
+        data["system_menu_ids"] = parse_json_value(data.get("system_menu_ids"), []) or []
+        return data
 
 
 class ApplicationStatsResponse(BaseModel):

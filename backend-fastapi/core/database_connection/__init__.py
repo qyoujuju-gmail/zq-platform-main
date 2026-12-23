@@ -1,5 +1,1 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-from core.database_connection.api import router
-
-__all__ = ["router"]
+"""社区版数据库连接：仅解析平台默认库，不提供多库管理 API。"""

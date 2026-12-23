@@ -58,8 +58,16 @@ function buildForeignKeyActionsSql(
   constraint: TableConstraintDefinition,
   dbType?: string,
 ): string {
-  const db = (dbType || 'postgresql').toLowerCase();
-  const supportsOnUpdate = db !== 'sqlserver' && db !== 'oracle' && db !== 'mssql';
+  const db = (dbType || 'postgresql').toLowerCase().trim();
+  const supportsOnUpdate =
+    db !== 'sqlserver' &&
+    db !== 'oracle' &&
+    db !== 'dameng' &&
+    db !== 'mssql' &&
+    db !== 'sql server' &&
+    db !== 'azure_sql' &&
+    db !== 'azuresql' &&
+    db !== 'azure sql';
 
   const parts: string[] = [];
   if (constraint.onDelete) {
@@ -73,6 +81,18 @@ function buildForeignKeyActionsSql(
 
 export function normalizeConstraintType(type: string): string {
   const normalized = type.toLowerCase().replaceAll('_', ' ').trim();
+  if (normalized === 'p') {
+    return 'primary';
+  }
+  if (normalized === 'r') {
+    return 'foreign';
+  }
+  if (normalized === 'u') {
+    return 'unique';
+  }
+  if (normalized === 'c') {
+    return 'check';
+  }
   if (normalized === 'primary key' || normalized === 'primary') {
     return 'primary';
   }
@@ -247,13 +267,25 @@ export function mapConstraintFromApi(
 }
 
 function quoteIdentifier(name: string, dbType: string): string {
-  if (dbType === 'mysql') {
+  const db = (dbType || '').toLowerCase().trim();
+  if (db === 'mysql') {
     return `\`${name}\``;
   }
-  if (dbType === 'sqlserver' || dbType === 'sql server') {
+  if (
+    db === 'sqlserver' ||
+    db === 'sql server' ||
+    db === 'mssql' ||
+    db === 'azure_sql' ||
+    db === 'azuresql' ||
+    db === 'azure sql'
+  ) {
     return `[${name}]`;
   }
-  if (dbType === 'oracle' || dbType === 'postgresql') {
+  if (
+    db === 'oracle' ||
+    db === 'dameng' ||
+    db === 'postgresql'
+  ) {
     return `"${name.replace(/"/g, '""')}"`;
   }
   return `"${name}"`;

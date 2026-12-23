@@ -14,7 +14,10 @@ import {
 } from 'element-plus';
 
 import { getFilesInfo } from '#/api/core/file';
-import { downloadFileById } from '#/composables/useFileUrl';
+import {
+  downloadFileById,
+  type FormFileContext,
+} from '#/composables/useFileUrl';
 
 interface FileInfo {
   id: string;
@@ -25,7 +28,16 @@ interface FileInfo {
 
 const props = defineProps<{
   fileIds: string[];
+  formCode?: string;
+  recordPk?: string | number | null;
 }>();
+
+const formFileContext = computed<FormFileContext | undefined>(() => {
+  if (props.formCode && props.recordPk != null && props.recordPk !== '') {
+    return { formCode: props.formCode, pk: String(props.recordPk) };
+  }
+  return undefined;
+});
 
 const downloadingFiles = ref<Set<string>>(new Set());
 const filesInfo = ref<FileInfo[]>([]);
@@ -52,7 +64,10 @@ async function loadFilesInfo() {
 
   loading.value = true;
   try {
-    const result = await getFilesInfo(props.fileIds);
+    const ctx = formFileContext.value;
+    const result = ctx
+      ? await getFilesInfo(props.fileIds, ctx)
+      : await getFilesInfo(props.fileIds);
     filesInfo.value = result.map((item: any) => ({
       id: item.id,
       name: item.name || '未知文件',
@@ -86,7 +101,8 @@ async function handleDownload(file: FileInfo) {
 
   downloadingFiles.value.add(file.id);
   try {
-    await downloadFileById(file.id, file.name || 'download');
+    const ctx = formFileContext.value;
+    await downloadFileById(file.id, file.name || 'download', 3600, ctx);
   } catch (error) {
     console.error('下载文件失败:', error);
     ElMessage.error('下载文件失败');
@@ -95,9 +111,9 @@ async function handleDownload(file: FileInfo) {
   }
 }
 
-// 监听 fileIds 变化时重置加载状态
+// 监听 fileIds / 业务上下文变化时重置加载状态
 watch(
-  () => props.fileIds,
+  () => [props.fileIds, props.formCode, props.recordPk] as const,
   () => {
     hasLoadedInfo.value = false;
     filesInfo.value = [];

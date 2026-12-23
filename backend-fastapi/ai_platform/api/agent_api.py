@@ -18,6 +18,8 @@ from ai_platform.models import (
     Agent, AgentConversation, AgentMessage,
     LLMModel, AIWorkflow,
 )
+from ai_platform.models.mcp import McpServer
+from ai_platform.mcp.agent_tools import normalize_tool_config
 from core.application.model import Application
 from ai_platform.schemas.agent_schema import (
     AgentCreate,
@@ -218,16 +220,14 @@ async def create_agent(data: AgentCreate, db: AsyncSession = Depends(get_db)):
     
     # 创建智能体
     agent_data = data.model_dump()
+    agent_data["mcp_server_ids"] = await _validate_mcp_server_ids(
+        db, agent_data.get("mcp_server_ids")
+    )
+    agent_data["tool_config"] = normalize_tool_config(agent_data.get("tool_config"))
     agent = Agent(**agent_data)
     
-    # 自动填充创建人和部门
-    from utils.context import get_current_user_info_from_context
-    user_info = get_current_user_info_from_context()
-    if user_info:
-        if not agent.sys_creator_id:
-            agent.sys_creator_id = user_info.get('user_id')
-        if not agent.sys_dept_id and user_info.get('dept_id'):
-            agent.sys_dept_id = user_info.get('dept_id')
+    from app.base_service import BaseService
+    BaseService.apply_create_audit_fields(agent)
     
     db.add(agent)
     await db.commit()
@@ -267,6 +267,15 @@ async def update_agent(
         )
         if not workflow_result.scalar_one_or_none():
             raise HTTPException(status_code=400, detail="工作流不存在")
+
+    if "mcp_server_ids" in update_data:
+        update_data["mcp_server_ids"] = await _validate_mcp_server_ids(
+            db, update_data.get("mcp_server_ids")
+        )
+    if "tool_config" in update_data:
+        update_data["tool_config"] = normalize_tool_config(
+            update_data.get("tool_config")
+        )
     
     for key, value in update_data.items():
         setattr(agent, key, value)
@@ -291,6 +300,35 @@ async def delete_agent(agent_id: str, db: AsyncSession = Depends(get_db)):
     await db.commit()
     
     return ResponseModel(message="删除成功")
+
+
+@router.get("/{agent_id}/tools/preview", summary="预览智能体将暴露的工具")
+async def preview_agent_tools(agent_id: str, db: AsyncSession = Depends(get_db)):
+    """返回 Agent 当前配置下可用的工具列表（调试用）"""
+    result = await db.execute(
+        select(Agent).where(Agent.id == agent_id, Agent.is_deleted == False)
+    )
+    agent = result.scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=404, detail="智能体不存在")
+    from ai_platform.services.agent_tool_service import AgentToolService
+    from ai_platform.mcp.protocol import McpToolError
+
+    try:
+        service = AgentToolService(db)
+        specs = await service.build_tool_specs(agent)
+    except McpToolError as exc:
+        raise HTTPException(status_code=400, detail=exc.message or exc.code)
+    return [
+        {
+            "name": s.name,
+            "description": s.description,
+            "risk": s.risk,
+            "source": s.source,
+            "parameters": s.parameters or {},
+        }
+        for s in specs
+    ]
 
 
 @router.get("/{agent_id}/export", summary="导出智能体配置")
@@ -827,6 +865,7 @@ async def chat_with_agent_by_id(
             application_id=data.application_id,
             form_code=data.form_code,
             attachments=attachments,
+            re_chat=data.re_chat,
         ):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
@@ -951,6 +990,7 @@ async def chat_with_agent(
             application_id=data.application_id,
             form_code=data.form_code,
             attachments=attachments,
+            re_chat=data.re_chat,
         ):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
@@ -966,6 +1006,31 @@ async def chat_with_agent(
 
 
 # ==================== Helper Functions ====================
+
+async def _validate_mcp_server_ids(db: AsyncSession, server_ids: Optional[List[str]]) -> List[str]:
+    """校验并归一化外部 MCP ID 列表。"""
+    if not server_ids:
+        return []
+    if not isinstance(server_ids, list):
+        raise HTTPException(status_code=400, detail="mcp_server_ids 格式无效")
+    normalized = [str(x).strip() for x in server_ids if str(x).strip()]
+    if not normalized:
+        return []
+    result = await db.execute(
+        select(McpServer.id).where(
+            McpServer.id.in_(normalized),
+            McpServer.is_deleted == False,  # noqa: E712
+        )
+    )
+    found = {row[0] for row in result.all()}
+    missing = [sid for sid in normalized if sid not in found]
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"外部 MCP 服务不存在: {', '.join(missing[:5])}",
+        )
+    return normalized
+
 
 async def _build_agent_response(agent: Agent, db: AsyncSession) -> dict:
     """构建智能体输出"""
@@ -992,6 +1057,8 @@ async def _build_agent_response(agent: Agent, db: AsyncSession) -> dict:
     
     return {
         "id": agent.id,
+        "application_id": agent.application_id,
+        "is_global": agent.is_global or False,
         "name": agent.name,
         "code": agent.code,
         "description": agent.description or "",
@@ -1017,6 +1084,8 @@ async def _build_agent_response(agent: Agent, db: AsyncSession) -> dict:
         "enable_streaming": agent.enable_streaming if agent.enable_streaming is not None else True,
         "knowledge_base_ids": agent.knowledge_base_ids or [],
         "knowledge_config": agent.knowledge_config or {},
+        "mcp_server_ids": getattr(agent, "mcp_server_ids", None) or [],
+        "tool_config": normalize_tool_config(getattr(agent, "tool_config", None)),
         "conversation_count": agent.conversation_count or 0,
         "message_count": agent.message_count or 0,
         "total_tokens": agent.total_tokens or 0,

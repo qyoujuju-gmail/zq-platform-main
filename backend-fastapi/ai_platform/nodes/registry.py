@@ -127,6 +127,10 @@ def _load_builtin_nodes():
         form_publish_node,
         form_data_node,
         knowledge_retrieval_node,
+        message_push_node,
+        excel_parse_node,
+        word_generate_node,
+        text_to_schema_node,
     )
 
 

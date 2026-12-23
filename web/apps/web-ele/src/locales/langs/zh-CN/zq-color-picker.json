@@ -1,0 +1,9 @@
+{
+  "presetDefault": "默认",
+  "presetSuccess": "成功",
+  "presetWarning": "警告",
+  "presetInfo": "信息",
+  "presetDanger": "危险",
+  "customColor": "自定义",
+  "clearColor": "清除颜色"
+}

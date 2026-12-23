@@ -102,6 +102,8 @@ class BaseVectorStore(ABC):
         top_k: int = 10,
         score_threshold: float = 0.0,
         filter_conditions: Optional[Dict[str, Any]] = None,
+        exclude_segment_ids: Optional[List[str]] = None,
+        exclude_paragraph_ids: Optional[List[str]] = None,
     ) -> List[VectorSearchResult]:
         """
         向量相似度搜索

@@ -66,6 +66,12 @@ export interface ZqDrawerProps extends Partial<DrawerProps> {
 
   /** 插入 body，默认 true */
   appendToBody?: boolean;
+
+  /** 内容区内边距，默认 true */
+  bodyPadding?: boolean;
+
+  /** 关闭前的回调，调用 done() 才真正关闭 */
+  beforeClose?: (done: () => void) => void;
 }
 
 export interface ZqDrawerEmits {

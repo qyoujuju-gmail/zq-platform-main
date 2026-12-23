@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { TreeNode } from '../types';
 
-import type { ZqTabItem } from '#/components/zq-tabs';
 
 import { computed, ref } from 'vue';
 
@@ -10,7 +9,7 @@ import { $t } from '@vben/locales';
 
 import { ElButton, ElEmpty, ElMessage } from 'element-plus';
 
-import { ZqTabs } from '#/components/zq-tabs';
+import { ZqTabs, type ZqTabItem } from '@zq/ui';
 import { testDatabaseConnectionApi } from '#/api/core/database-manager';
 
 import { useDatabaseManagerActions } from '../composables/use-database-manager-actions';
@@ -370,7 +369,7 @@ async function handlePanelRefresh() {
           />
           <div class="min-h-0 flex-1 overflow-auto">
             <TableStructure v-show="currentTab === 'structure'" :node="node" />
-            <TableData v-show="currentTab === 'data'" :node="node" />
+            <TableData v-if="currentTab === 'data'" :node="node" />
           </div>
         </div>
 
@@ -383,7 +382,7 @@ async function handlePanelRefresh() {
           />
           <div class="min-h-0 flex-1 overflow-auto">
             <ViewStructure v-show="currentTab === 'structure'" :node="node" />
-            <TableData v-show="currentTab === 'data'" :node="node" />
+            <TableData v-if="currentTab === 'data'" :node="node" />
             <SqlExecutor v-show="currentTab === 'sql'" :node="node" />
           </div>
         </div>

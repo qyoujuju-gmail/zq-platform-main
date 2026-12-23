@@ -57,7 +57,10 @@
   "fullPathKey": "完整路径作为Key",
   "fullPathKeyHelp": "设为“否”时，路径参数变化不会刷新组件（适用于带动态参数的页面）",
   "isSystem": "系统菜单",
-  "isSystemHelp": "系统菜单在所有应用（主应用和子应用）中都可见",
+  "isSystemHelp": "系统目录可作为共享脚手架，其下可挂各应用菜单；系统菜单不能挂在应用菜单下。开发模式（/app-dev）展示系统菜单，正式子应用（/app）展示应用菜单并自动带上系统祖先目录。",
   "appMenu": "应用菜单",
-  "systemMenu": "系统菜单"
+  "systemMenu": "系统菜单",
+  "systemScaffold": "系统",
+  "hasAppChildren": "含应用",
+  "hasAppChildrenHint": "该目录下仍有应用菜单（请在「应用菜单」Tab 中查看）。删除前需先处理这些子菜单。"
 }

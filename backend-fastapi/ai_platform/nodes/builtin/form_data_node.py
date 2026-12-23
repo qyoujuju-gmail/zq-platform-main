@@ -928,7 +928,22 @@ class FormSchemaToLLMNode(BaseFormDataNode):
             label = item.get('label', field)
             
             # 跳过布局组件，递归处理其子项
-            if item_type in ('grid', 'tabs', 'collapse', 'divider', 'alert', 'timeline', 'text', 'html', 'spacer', 'title', 'steps'):
+            if item_type in (
+                'grid',
+                'tabs',
+                'zq-tabs',
+                'collapse',
+                'zq-collapse',
+                'divider',
+                'alert',
+                'timeline',
+                'text',
+                'html',
+                'spacer',
+                'title',
+                'steps',
+                'button',
+            ):
                 if item.get('columns'):
                     for col in item['columns']:
                         schema_fields.extend(
@@ -949,6 +964,15 @@ class FormSchemaToLLMNode(BaseFormDataNode):
                                 in_sub_table,
                             )
                         )
+                if item.get('children'):
+                    schema_fields.extend(
+                        self._extract_fields(
+                            item.get('children', []),
+                            include_fields,
+                            exclude_fields,
+                            in_sub_table,
+                        )
+                    )
                 continue
             
             # 子表组件

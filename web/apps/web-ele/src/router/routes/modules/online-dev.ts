@@ -73,6 +73,72 @@ const routes: RouteRecordRaw[] = [
     component: () =>
       import('#/views/online-dev/page-manager/editor/index.vue'),
   },
+  {
+    meta: {
+      hideInMenu: true,
+      title: '自定义页面设计器',
+      noBasicLayout: true,
+    },
+    name: 'CustomPageDesignEditor',
+    path: '/online-dev/page-manager/custom-editor/:id',
+    component: () =>
+      import('#/views/online-dev/page-manager/custom-editor/index.vue'),
+  },
+  {
+    meta: {
+      hideInMenu: true,
+      title: '自定义页面设计器',
+      noBasicLayout: true,
+    },
+    name: 'SubAppCustomPageDesignEditor',
+    path: '/app/:appCode/online-dev/page-manager/custom-editor/:id',
+    component: () =>
+      import('#/views/online-dev/page-manager/custom-editor/index.vue'),
+  },
+  {
+    meta: {
+      hideInMenu: true,
+      title: '自定义页面设计器',
+      noBasicLayout: true,
+    },
+    name: 'SubAppDevCustomPageDesignEditor',
+    path: '/app-dev/:appCode/online-dev/page-manager/custom-editor/:id',
+    component: () =>
+      import('#/views/online-dev/page-manager/custom-editor/index.vue'),
+  },
+  {
+    meta: {
+      hideInMenu: true,
+      title: '自定义页面预览',
+      noBasicLayout: true,
+    },
+    name: 'CustomPagePreview',
+    path: '/online-dev/page-manager/custom-preview',
+    component: () =>
+      import('#/views/online-dev/page-manager/custom-preview/index.vue'),
+  },
+  {
+    meta: {
+      hideInMenu: true,
+      title: '自定义页面预览',
+      noBasicLayout: true,
+    },
+    name: 'SubAppCustomPagePreview',
+    path: '/app/:appCode/online-dev/page-manager/custom-preview',
+    component: () =>
+      import('#/views/online-dev/page-manager/custom-preview/index.vue'),
+  },
+  {
+    meta: {
+      hideInMenu: true,
+      title: '自定义页面预览',
+      noBasicLayout: true,
+    },
+    name: 'SubAppDevCustomPagePreview',
+    path: '/app-dev/:appCode/online-dev/page-manager/custom-preview',
+    component: () =>
+      import('#/views/online-dev/page-manager/custom-preview/index.vue'),
+  },
 ];
 
 export default routes;

@@ -23,6 +23,8 @@ const props = withDefaults(
     loading?: boolean;
     formCode?: string;
     class?: string;
+    /** 嵌入弹窗等容器时撑满父级高度，不依赖 layout CSS 变量 */
+    fillContainer?: boolean;
   }>(),
   {
     dynamicOptions: () => ({}),
@@ -30,6 +32,7 @@ const props = withDefaults(
     heightOffset: 26,
     showMargin: true,
     loading: false,
+    fillContainer: false,
   },
 );
 
@@ -92,8 +95,8 @@ function handleReset() {
   <FuPage
     ref="fuPageRef"
     class="form-data-split-layout"
-    :class="props.class"
-    auto-content-height
+    :class="[props.class, fillContainer ? 'h-full min-h-0' : '']"
+    :auto-content-height="!fillContainer"
     :left-width="leftWidth"
     :left-min-width="leftMinWidth"
     :left-max-width="leftMaxWidth"
@@ -108,7 +111,7 @@ function handleReset() {
     :show-left-toggle="false"
     :show-collapsed-expand-rail="sidebarCollapsible"
     :collapsed-expand-label="$t('form-manager.listDesign.sidebarExpand')"
-    :height-offset="heightOffset"
+    :height-offset="fillContainer ? 0 : heightOffset"
     :show-margin="showMargin"
     @left-collapsed-change="onLeftCollapsedChange"
   >

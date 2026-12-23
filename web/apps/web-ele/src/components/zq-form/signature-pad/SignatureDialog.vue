@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 import { RotateCcw } from '@vben/icons';
@@ -7,7 +8,6 @@ import { $t } from '@vben/locales';
 import { ElButton, ElMessage } from 'element-plus';
 
 import { uploadFile as uploadFileApi } from '#/api/core/file';
-import { ZqDialog } from '#/components/zq-dialog';
 
 interface Props {
   visible: boolean;

@@ -18,11 +18,13 @@ import {
 } from 'element-plus';
 
 import { getWorkflowListApi } from '#/api/ai-platform/ai-platform';
+import { useAppContextStore } from '#/store/app-context';
 
 import SmartInput from '../components/SmartInput.vue';
 
 const props = defineProps<{ data: any; nodeId: string }>();
 const emit = defineEmits(['update']);
+const appContextStore = useAppContextStore();
 
 const label = ref(
   props.data.label || $t('ai-platform.workflow.panels.subflow.label'),
@@ -104,7 +106,12 @@ const removeResultVar = (index: number) => {
 // 在新标签页打开子流程
 const openSubflow = () => {
   if (subflowId.value) {
-    window.open(`/ai-platform/workflow/editor/${subflowId.value}`, '_blank');
+    window.open(
+      appContextStore.getContextPath(
+        `/logic-engine/workflow/editor/${subflowId.value}`,
+      ),
+      '_blank',
+    );
   }
 };
 

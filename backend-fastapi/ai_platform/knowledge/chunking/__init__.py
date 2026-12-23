@@ -8,6 +8,13 @@ from .fixed import FixedChunker
 from .qa_chunker import QAChunker
 from .sentence import SentenceChunker
 from .auto import AutoChunker
+from .hierarchical import (
+    ParagraphResult,
+    hierarchical_chunk,
+    flatten_to_segments,
+    should_use_hierarchical,
+    DEFAULT_PARAGRAPH_SIZE,
+)
 
 __all__ = [
     'BaseChunker',
@@ -19,6 +26,11 @@ __all__ = [
     'SentenceChunker',
     'AutoChunker',
     'get_chunker',
+    'ParagraphResult',
+    'hierarchical_chunk',
+    'flatten_to_segments',
+    'should_use_hierarchical',
+    'DEFAULT_PARAGRAPH_SIZE',
 ]
 
 

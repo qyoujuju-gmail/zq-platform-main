@@ -1,10 +1,4 @@
-# 行尾符规范：shell 脚本必须 LF，否则 Linux 容器里 entrypoint 无法执行
+# Docker 启动脚本必须使用 LF，否则容器内 exec 会报 no such file or directory
 *.sh text eol=lf
-*.py text eol=lf
-*.sql text eol=lf
-*.yml text eol=lf
-*.yaml text eol=lf
-
-# Windows 专用文件保持 CRLF
-*.bat text eol=crlf
-*.ps1 text eol=crlf
+docker/backend/** text eol=lf
+docker/dameng/** text eol=lf

@@ -35,6 +35,8 @@ const props = withDefaults(defineProps<ZqDrawerProps>(), {
   destroyOnClose: true,
   closeOnClickModal: false,
   appendToBody: true,
+  bodyPadding: true,
+  beforeClose: undefined,
 });
 
 const emit = defineEmits<ZqDrawerEmits>();
@@ -79,6 +81,9 @@ const drawerClass = computed(() => {
   if (isFullscreen.value) {
     classes.push('is-fullscreen');
   }
+  if (props.showFooter) {
+    classes.push('has-footer');
+  }
   return classes.join(' ');
 });
 
@@ -116,8 +121,18 @@ function toggleFullscreen() {
   isFullscreen.value = !isFullscreen.value;
 }
 
+function runBeforeClose(onDone: () => void) {
+  if (props.beforeClose) {
+    props.beforeClose(onDone);
+    return;
+  }
+  onDone();
+}
+
 function handleClose() {
-  visible.value = false;
+  runBeforeClose(() => {
+    visible.value = false;
+  });
 }
 
 function handleCancel() {
@@ -174,6 +189,7 @@ defineExpose(expose);
     :destroy-on-close="destroyOnClose"
     :close-on-click-modal="closeOnClickModal"
     :append-to-body="appendToBody"
+    :before-close="beforeClose"
     v-bind="attrs"
     @open="handleOpen"
     @opened="handleOpened"
@@ -210,9 +226,17 @@ defineExpose(expose);
       </div>
     </template>
 
-    <div v-loading="innerLoading" class="zq-drawer-body relative">
-      <ElScrollbar :style="scrollbarStyle" :max-height="scrollbarMaxHeight">
-        <div class="px-1">
+    <div
+      v-loading="innerLoading"
+      class="zq-drawer-body relative"
+      :class="{ 'is-flush': !bodyPadding }"
+    >
+      <ElScrollbar
+        :style="scrollbarStyle"
+        :max-height="scrollbarMaxHeight"
+        :class="{ 'h-full': !bodyPadding }"
+      >
+        <div :class="bodyPadding ? 'px-1' : 'h-full min-h-0'">
           <slot></slot>
         </div>
       </ElScrollbar>

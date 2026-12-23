@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, ref, watch, watchEffect } from 'vue';
 
 import { Grip, IconifyIcon, listIcons } from '@vben/icons';
@@ -6,12 +7,15 @@ import { $t } from '@vben/locales';
 
 import { ElEmpty, ElInput, ElPagination, ElScrollbar } from 'element-plus';
 
-import { ZqDialog } from '#/components/zq-dialog';
 
 import { fetchIconsData } from './icons';
 
 interface Props {
   pageSize?: number;
+  /** 每行显示的图标数量 */
+  columnsPerRow?: number;
+  /** 每页显示的行数 */
+  rowsPerPage?: number;
   /** 图标集的名字 */
   prefix?: string;
   /** 是否自动请求API以获得图标集的数据.提供prefix时有效 */
@@ -32,7 +36,9 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   prefix: 'ant-design',
-  pageSize: 54,
+  columnsPerRow: 10,
+  rowsPerPage: 8,
+  pageSize: undefined,
   icons: () => [],
   iconClass: 'size-4',
   autoFetchApi: true,
@@ -99,9 +105,17 @@ const filteredList = computed(() => {
 
 const total = computed(() => filteredList.value.length);
 
+const effectivePageSize = computed(
+  () => props.pageSize ?? props.columnsPerRow * props.rowsPerPage,
+);
+
+const gridStyle = computed(() => ({
+  gridTemplateColumns: `repeat(${props.columnsPerRow}, 1fr)`,
+}));
+
 const paginationList = computed(() => {
-  const start = (currentPage.value - 1) * props.pageSize;
-  return filteredList.value.slice(start, start + props.pageSize);
+  const start = (currentPage.value - 1) * effectivePageSize.value;
+  return filteredList.value.slice(start, start + effectivePageSize.value);
 });
 
 watchEffect(() => {
@@ -200,7 +214,7 @@ defineExpose({ openDialog });
         <!-- 图标网格 -->
         <template v-if="paginationList.length > 0">
           <ElScrollbar class="zq-icon-picker-scrollbar">
-            <div class="zq-icon-picker-grid">
+            <div class="zq-icon-picker-grid" :style="gridStyle">
               <button
                 v-for="(item, index) in paginationList"
                 :key="index"
@@ -216,10 +230,10 @@ defineExpose({ openDialog });
           </ElScrollbar>
 
           <!-- 分页 -->
-          <div v-if="total > pageSize" class="zq-icon-picker-pagination">
+          <div v-if="total > effectivePageSize" class="zq-icon-picker-pagination">
             <ElPagination
               v-model:current-page="currentPage"
-              :page-size="pageSize"
+              :page-size="effectivePageSize"
               :total="total"
               layout="prev, pager, next"
               small
@@ -276,12 +290,11 @@ defineExpose({ openDialog });
   }
 
   &-scrollbar {
-    max-height: 360px;
+    overflow: hidden;
   }
 
   &-grid {
     display: grid;
-    grid-template-columns: repeat(9, 1fr);
     gap: 4px;
     padding: 4px 2px;
   }

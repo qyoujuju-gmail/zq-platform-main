@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 
-import { Eye, RotateCw, Save } from '@vben/icons';
+import { Eye, Plus, RotateCw, Save } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
   ElButton,
-  ElDialog,
   ElForm,
   ElFormItem,
   ElInput,
@@ -14,21 +13,17 @@ import {
   ElMessageBox,
 } from 'element-plus';
 
-import { CodeEditor } from '#/components/zq-form/code-editor';
-import { ZqTabs } from '#/components/zq-tabs';
-import type { ZqTabItem } from '#/components/zq-tabs';
+import { ZqTabs, type ZqTabItem } from '@zq/ui';
 
 import {
   executeDDLApi,
   getTableStructureApi,
 } from '#/api/core/database-manager';
+import { ZqDialog } from '#/components/zq-dialog';
+import { CodeEditor } from '#/components/zq-form/code-editor';
 import {
   buildFieldAlterSql,
   buildTableCommentAlterSql,
-  detectColumnRenames,
-  extractDroppedColumns,
-  renameColumnsInList,
-  renameColumnsInText,
   type ColumnFieldDefinition,
 } from '#/utils/column-sql';
 import {
@@ -38,11 +33,16 @@ import {
 } from '#/utils/constraint-sql';
 import { mapDbColumnToField } from '#/utils/database-types';
 import { buildIndexAlterSql, mapIndexFromApi } from '#/utils/index-sql';
+import {
+  validateTableNameCode,
+  type TableNameErrorKey,
+} from '#/utils/field-name-validator';
+import { buildTableRenameSql } from '#/utils/table-ddl-sql';
 
 import ConstraintEditor from './constraint-editor.vue';
 import FieldEditor from './field-editor.vue';
 import IndexEditor from './index-editor.vue';
-import { quoteIdentifier, quoteTable } from '../utils/sql-identifier';
+import { quoteTable } from '../utils/sql-identifier';
 
 interface Props {
   visible: boolean;
@@ -60,6 +60,11 @@ interface Emits {
 
 const props = defineProps<Props>();
 const emit = defineEmits<Emits>();
+
+const dialogVisible = computed({
+  get: () => props.visible,
+  set: (value: boolean) => emit('update:visible', value),
+});
 
 // 字段定义
 interface FieldDefinition extends ColumnFieldDefinition {}
@@ -87,6 +92,7 @@ const systemFieldNames = [
 const loading = ref(false);
 const saving = ref(false);
 const editTableName = ref('');
+const tableNameError = ref('');
 const tableComment = ref('');
 const fields = ref<FieldDefinition[]>([]);
 const indexes = ref<IndexDefinition[]>([]);
@@ -112,6 +118,7 @@ const hasChanges = computed(() => {
 const sqlPreviewVisible = ref(false);
 const generatedSQL = ref('');
 const fieldEditorRef = ref<InstanceType<typeof FieldEditor>>();
+const indexEditorRef = ref<InstanceType<typeof IndexEditor>>();
 const constraintEditorRef = ref<InstanceType<typeof ConstraintEditor>>();
 const activeTab = ref('fields');
 
@@ -120,6 +127,44 @@ const tabItems = computed<ZqTabItem[]>(() => [
   { key: 'indexes', label: $t('database-manager.indexManagement') },
   { key: 'constraints', label: $t('database-manager.constraintManagement') },
 ]);
+
+function getTableNameErrorMessage(errorKey: TableNameErrorKey): string {
+  return $t(`database-manager.${errorKey}`);
+}
+
+/** 修改表时：保留原表名；重命名时校验新表名格式 */
+function validateEditTableName(showMessage = false): boolean {
+  const trimmed = editTableName.value.trim();
+  if (!trimmed) {
+    tableNameError.value = getTableNameErrorMessage('tableNameRequired');
+    if (showMessage) {
+      ElMessage.warning(tableNameError.value);
+    }
+    return false;
+  }
+
+  const originalName = originalData.value?.tableName;
+  if (originalName && trimmed === originalName) {
+    tableNameError.value = '';
+    return true;
+  }
+
+  const result = validateTableNameCode(trimmed);
+  if (!result.valid && result.errorKey) {
+    tableNameError.value = getTableNameErrorMessage(result.errorKey);
+    if (showMessage) {
+      ElMessage.warning(tableNameError.value);
+    }
+    return false;
+  }
+
+  tableNameError.value = '';
+  return true;
+}
+
+function handleTableNameInput() {
+  tableNameError.value = '';
+}
 
 async function loadTableStructure() {
   if (!props.dbName || !props.tableName) {
@@ -187,63 +232,17 @@ function generateSQL(): string {
   const sqlStatements: string[] = [];
   const dbType = props.dbType?.toLowerCase() || 'postgresql';
   const tableRef = (name: string) => quoteTable(props.schema, name, dbType);
-  const colRef = (name: string) => quoteIdentifier(name, dbType);
-
-  // 列改名后，索引/约束里存的列名会变成陈旧引用（它们是各自由 API 读来的独立字符串，
-  // 不跟 fields 联动）。**两侧都要**按改名映射重写：
-  //   - 只改「当前」侧 → diff 会误判成「索引定义变了」，白白重建一遍索引
-  //   - 两侧都改 → diff 正确认定「相对于改名后的库，索引没变」，不产生多余 DDL
-  const columnRenames = detectColumnRenames(
-    originalData.value.fields,
-    fields.value,
-  );
-  const applyRenamesToIndexes = (list: IndexDefinition[]) =>
-    columnRenames.length
-      ? list.map((idx) => ({
-          ...idx,
-          columns: renameColumnsInList(idx.columns, columnRenames) ?? [],
-        }))
-      : list;
-  const applyRenamesToConstraints = (list: ConstraintDefinition[]) =>
-    columnRenames.length
-      ? list.map((cst) => ({
-          ...cst,
-          columns: renameColumnsInList(cst.columns, columnRenames),
-          referencedColumns: renameColumnsInList(
-            cst.referencedColumns,
-            columnRenames,
-          ),
-          definition: renameColumnsInText(cst.definition, columnRenames),
-        }))
-      : list;
 
   // 检查表名是否变化
   if (editTableName.value !== originalData.value.tableName) {
-    switch (dbType) {
-      case 'mysql': {
-        sqlStatements.push(
-          `RENAME TABLE ${tableRef(originalData.value.tableName)} TO ${tableRef(editTableName.value)};`,
-        );
-
-        break;
-      }
-      case 'postgresql':
-      case 'oracle': {
-        sqlStatements.push(
-          `ALTER TABLE ${tableRef(originalData.value.tableName)} RENAME TO ${colRef(editTableName.value)};`,
-        );
-
-        break;
-      }
-      case 'sqlserver': {
-        sqlStatements.push(
-          `EXEC sp_rename '${props.schema ? `${props.schema}.` : ''}${originalData.value.tableName}', '${editTableName.value}';`,
-        );
-
-        break;
-      }
-      // No default
-    }
+    sqlStatements.push(
+      buildTableRenameSql(
+        originalData.value.tableName,
+        editTableName.value,
+        dbType,
+        props.schema,
+      ),
+    );
   }
 
   // 检查注释是否变化
@@ -274,8 +273,8 @@ function generateSQL(): string {
 
   sqlStatements.push(
     ...buildIndexAlterSql(
-      applyRenamesToIndexes(originalData.value.indexes as IndexDefinition[]),
-      applyRenamesToIndexes(indexes.value),
+      originalData.value.indexes as IndexDefinition[],
+      indexes.value,
       tableRef(editTableName.value),
       dbType,
       props.schema,
@@ -284,10 +283,8 @@ function generateSQL(): string {
 
   sqlStatements.push(
     ...buildConstraintAlterSql(
-      applyRenamesToConstraints(
-        originalData.value.constraints as ConstraintDefinition[],
-      ),
-      applyRenamesToConstraints(constraints.value),
+      originalData.value.constraints as ConstraintDefinition[],
+      constraints.value,
       tableRef(editTableName.value),
       dbType,
       props.schema,
@@ -297,35 +294,11 @@ function generateSQL(): string {
   return sqlStatements.join('\n\n');
 }
 
-/**
- * 执行 DDL 前，若本次会 DROP COLUMN，就把要删的列名逐条列出让人确认。
- * 刻意从**生成的 SQL 文本**里反推、不依赖改名判断 —— 这是独立于改名逻辑的一道兜底，
- * 能挡住手动删列、以及改名识别万一漏掉的场景。
- */
-async function confirmIfDroppingColumns(sql: string): Promise<boolean> {
-  const dropped = extractDroppedColumns([sql]);
-  if (!dropped.length) return true;
-
-  try {
-    await ElMessageBox.confirm(
-      $t('database-manager.confirmDropColumns', {
-        columns: dropped.map((name) => `「${name}」`).join('、'),
-      }),
-      $t('database-manager.confirmDropColumnsTitle'),
-      {
-        confirmButtonText: $t('database-manager.confirmDropColumnsConfirm'),
-        cancelButtonText: $t('database-manager.cancel'),
-        type: 'warning',
-      },
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // 预览SQL
 function handlePreviewSQL() {
+  if (!validateEditTableName(true)) {
+    return;
+  }
   if (!fieldEditorRef.value?.validateAll()) {
     return;
   }
@@ -345,6 +318,10 @@ function handlePreviewSQL() {
 async function handleSave() {
   if (!hasChanges.value) {
     ElMessage.info($t('database-manager.noChangesDetected'));
+    return;
+  }
+
+  if (!validateEditTableName(true)) {
     return;
   }
 
@@ -372,10 +349,6 @@ async function handleSave() {
     const sql = generateSQL();
     if (!sql) {
       ElMessage.warning($t('database-manager.noSQLGenerated'));
-      return;
-    }
-
-    if (!(await confirmIfDroppingColumns(sql))) {
       return;
     }
 
@@ -415,10 +388,6 @@ async function handleExecuteFromPreview() {
   const sql = generatedSQL.value.trim();
   if (!sql) {
     ElMessage.warning($t('database-manager.noSQLGenerated'));
-    return;
-  }
-
-  if (!(await confirmIfDroppingColumns(sql))) {
     return;
   }
 
@@ -491,22 +460,31 @@ watch(
     constraints.value = [];
     originalData.value = null;
     editTableName.value = '';
+    tableNameError.value = '';
     tableComment.value = '';
   },
 );
 </script>
 
 <template>
-  <ElDialog
-    :model-value="visible"
+  <ZqDialog
+    v-model="dialogVisible"
     :title="$t('database-manager.designTable', { tableName })"
-    fullscreen
-    :before-close="handleClose"
-    @update:model-value="emit('update:visible', $event)"
+    default-fullscreen
+    :draggable="false"
+    content-height="100%"
+    :show-confirm-button="false"
+    :show-cancel-button="false"
+    :before-close="
+      (done) => {
+        handleClose();
+        done();
+      }
+    "
   >
     <div
       v-loading="loading"
-      class="table-editor-modal-body flex flex-col gap-4 pr-3"
+      class="table-editor-modal-body flex h-full flex-col gap-4"
     >
       <!-- 基本信息 -->
       <ElForm label-width="72px">
@@ -527,11 +505,15 @@ watch(
           <ElFormItem
             class="table-meta-item min-w-[200px] flex-1"
             :label="$t('database-manager.tableNameLabel')"
+            required
+            :error="tableNameError"
           >
             <ElInput
               v-model="editTableName"
               :placeholder="$t('database-manager.tableNamePlaceholder')"
               :disabled="loading"
+              @input="handleTableNameInput"
+              @blur="validateEditTableName()"
             />
           </ElFormItem>
         </div>
@@ -548,7 +530,44 @@ watch(
 
       <!-- 字段/索引/约束 -->
       <div class="border-border flex min-h-0 flex-1 flex-col rounded border p-3">
-        <ZqTabs v-model="activeTab" :items="tabItems" class="mb-3 flex-shrink-0" />
+        <div class="mb-3 flex flex-shrink-0 items-center justify-between gap-3">
+          <ZqTabs
+            v-model="activeTab"
+            :items="tabItems"
+            width="fit-content"
+            :item-width="120"
+          />
+          <ElButton
+            v-if="activeTab === 'fields'"
+            type="primary"
+            size="small"
+            :disabled="loading"
+            @click="fieldEditorRef?.addField()"
+          >
+            <Plus :size="14" />
+            <span class="ml-1">{{ $t('database-manager.addField') }}</span>
+          </ElButton>
+          <ElButton
+            v-else-if="activeTab === 'indexes'"
+            type="primary"
+            size="small"
+            :disabled="loading"
+            @click="indexEditorRef?.addIndex()"
+          >
+            <Plus :size="14" />
+            <span class="ml-1">{{ $t('database-manager.addIndex') }}</span>
+          </ElButton>
+          <ElButton
+            v-else-if="activeTab === 'constraints'"
+            type="primary"
+            size="small"
+            :disabled="loading"
+            @click="constraintEditorRef?.addConstraint()"
+          >
+            <Plus :size="14" />
+            <span class="ml-1">{{ $t('database-manager.addConstraint') }}</span>
+          </ElButton>
+        </div>
         <div class="table-modal-panel min-h-0 flex-1">
           <div v-show="activeTab === 'fields'" class="h-full">
             <FieldEditor
@@ -562,6 +581,7 @@ watch(
           </div>
           <div v-show="activeTab === 'indexes'" class="h-full">
             <IndexEditor
+              ref="indexEditorRef"
               v-model:indexes="indexes"
               :fields="fields"
               :disabled="loading"
@@ -620,11 +640,12 @@ watch(
     </template>
 
     <!-- SQL预览对话框 -->
-    <ElDialog
+    <ZqDialog
       v-model="sqlPreviewVisible"
       :title="$t('database-manager.sqlPreview')"
       width="800px"
-      append-to-body
+      :show-confirm-button="false"
+      :show-cancel-button="false"
     >
       <div class="sql-preview">
         <CodeEditor
@@ -654,16 +675,16 @@ watch(
             </ElButton>
             <ElButton
               type="primary"
-              @click="handleExecuteFromPreview"
               :loading="saving"
+              @click="handleExecuteFromPreview"
             >
               {{ $t('database-manager.executeSql') }}
             </ElButton>
           </div>
         </div>
       </template>
-    </ElDialog>
-  </ElDialog>
+    </ZqDialog>
+  </ZqDialog>
 </template>
 
 <style scoped>
@@ -672,7 +693,7 @@ watch(
 }
 
 .table-editor-modal-body {
-  height: calc(100vh - 120px);
+  min-height: 0;
 }
 
 .table-modal-panel {

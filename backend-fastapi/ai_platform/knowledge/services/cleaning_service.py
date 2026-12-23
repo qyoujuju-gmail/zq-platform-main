@@ -44,6 +44,26 @@ class CleaningService:
     }
 
     @classmethod
+    def normalize_rules(cls, process_rules: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """兼容前端扁平格式与标准 pre_processing_rules 格式"""
+        if not process_rules:
+            return DEFAULT_PROCESS_RULES
+        if process_rules.get('pre_processing_rules'):
+            return process_rules
+
+        flat_keys = [k for k in process_rules if k in cls.RULE_PROCESSORS]
+        if not flat_keys:
+            return process_rules
+
+        enabled_map = {k: bool(process_rules[k]) for k in flat_keys}
+        merged = []
+        for default_rule in DEFAULT_PROCESS_RULES['pre_processing_rules']:
+            rule_id = default_rule['id']
+            enabled = enabled_map[rule_id] if rule_id in enabled_map else default_rule['enabled']
+            merged.append({'id': rule_id, 'enabled': enabled})
+        return {'pre_processing_rules': merged}
+
+    @classmethod
     def clean(cls, text: str, process_rules: Optional[Dict[str, Any]] = None) -> str:
         """
         根据预处理规则清洗文本
@@ -58,7 +78,7 @@ class CleaningService:
         if not text:
             return text
 
-        rules = process_rules or DEFAULT_PROCESS_RULES
+        rules = cls.normalize_rules(process_rules)
         pre_rules = rules.get("pre_processing_rules", [])
 
         original_length = len(text)

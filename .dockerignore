@@ -29,10 +29,14 @@ Thumbs.db
 
 # Node
 **/node_modules/
+**/.pnpm-store-local/
+**/.pnpm-store/
 **/dist/
-!docker/uniapp/h5/
 !docker/web/index/
 **/.turbo/
+
+# Not needed in any image build
+user-docs/
 
 # Environment files
 .env

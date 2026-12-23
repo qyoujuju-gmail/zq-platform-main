@@ -7,7 +7,7 @@ import hashlib
 import os
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
-from typing import BinaryIO, Tuple, Optional, Generator
+from typing import BinaryIO, Tuple, Optional
 
 from app.config import settings
 
@@ -46,13 +46,6 @@ class StorageBackend(ABC):
         """获取文件大小"""
         pass
 
-    def get_file_stream(self, file_path: str) -> Optional[BinaryIO]:
-        """
-        获取文件二进制流（用于导出打包等场景）。
-        默认实现返回 None，各后端按需重写。
-        """
-        return None
-
     def calculate_md5(self, file: BinaryIO) -> str:
         """计算文件MD5"""
         md5_hash = hashlib.md5()
@@ -75,16 +68,6 @@ class LocalStorageBackend(StorageBackend):
     def __init__(self, base_path: str = None):
         self.base_path = base_path or os.path.join(os.getcwd(), 'media', 'file_manager')
         os.makedirs(self.base_path, exist_ok=True)
-
-    def _resolve_path(self, file_path: str) -> str:
-        """
-        解析文件路径。
-        注册文件（来自 NAS）的 storage_path 是绝对路径，直接返回。
-        上传文件（正常流程）的 storage_path 是相对路径，拼接 base_path。
-        """
-        if os.path.isabs(file_path):
-            return file_path
-        return os.path.join(self.base_path, file_path)
 
     def save(self, file: BinaryIO, filename: str, folder_path: str = '') -> Tuple[str, str]:
         # 生成唯一文件名
@@ -114,41 +97,26 @@ class LocalStorageBackend(StorageBackend):
         return relative_path, url
 
     def delete(self, file_path: str) -> bool:
-        full_path = self._resolve_path(file_path)
+        full_path = os.path.join(self.base_path, file_path)
         if os.path.exists(full_path):
             os.remove(full_path)
             return True
         return False
 
     def exists(self, file_path: str) -> bool:
-        full_path = self._resolve_path(file_path)
+        full_path = os.path.join(self.base_path, file_path)
         return os.path.exists(full_path)
-
-    def calculate_md5_by_path(self, file_path: str) -> str:
-        """通过文件路径直接计算 MD5"""
-        md5_hash = hashlib.md5()
-        with open(file_path, 'rb') as f:
-            for chunk in iter(lambda: f.read(4096), b""):
-                md5_hash.update(chunk)
-        return md5_hash.hexdigest()
 
     def get_url(self, file_path: str) -> str:
         return f"/api/file_manager/file/download?path={file_path}"
 
     def get_size(self, file_path: str) -> int:
-        full_path = self._resolve_path(file_path)
+        full_path = os.path.join(self.base_path, file_path)
         return os.path.getsize(full_path) if os.path.exists(full_path) else 0
 
     def get_full_path(self, file_path: str) -> str:
         """获取文件完整路径"""
-        return self._resolve_path(file_path)
-
-    def get_file_stream(self, file_path: str) -> Optional[BinaryIO]:
-        """本地存储直接返回文件对象"""
-        full_path = self._resolve_path(file_path)
-        if os.path.exists(full_path):
-            return open(full_path, 'rb')
-        return None
+        return os.path.join(self.base_path, file_path)
 
 
 class OSSStorageBackend(StorageBackend):
@@ -271,9 +239,19 @@ class MinioStorageBackend(StorageBackend):
         except:
             return False
 
+    def _public_url(self, url: str) -> str:
+        """一体机等场景：把内网 endpoint 改写成 Nginx 可访问的前缀。"""
+        public = (getattr(settings, "MINIO_PUBLIC_BASE_URL", None) or "").strip().rstrip("/")
+        if not public or not url:
+            return url
+        prefix = f"{'https' if self.secure else 'http'}://{self.endpoint}"
+        if url.startswith(prefix):
+            return public + url[len(prefix):]
+        return url
+
     def get_url(self, file_path: str) -> str:
         protocol = 'https' if self.secure else 'http'
-        return f"{protocol}://{self.endpoint}/{self.bucket_name}/{file_path}"
+        return self._public_url(f"{protocol}://{self.endpoint}/{self.bucket_name}/{file_path}")
 
     def get_size(self, file_path: str) -> int:
         try:
@@ -293,7 +271,7 @@ class MinioStorageBackend(StorageBackend):
                 file_path,
                 expires=expires
             )
-            return url
+            return self._public_url(url)
         except Exception as e:
             raise Exception(f"Failed to generate presigned URL: {str(e)}")
 
@@ -308,14 +286,32 @@ class MinioStorageBackend(StorageBackend):
                 file_path,
                 expires=expires
             )
-            return url
+            return self._public_url(url)
         except Exception as e:
             raise Exception(f"Failed to generate presigned upload URL: {str(e)}")
 
-    def get_file_content(self, file_path: str):
-        """获取文件内容"""
+    def get_file_content(
+        self,
+        file_path: str,
+        offset: int = 0,
+        length: Optional[int] = None,
+    ):
+        """
+        获取文件内容流（支持 Range）
+        :param offset: 起始字节
+        :param length: 读取长度，None 表示到文件末尾
+        """
         try:
-            response = self.client.get_object(self.bucket_name, file_path)
+            kwargs = {}
+            if offset or length is not None:
+                kwargs["offset"] = offset
+                if length is not None:
+                    kwargs["length"] = length
+            response = self.client.get_object(
+                self.bucket_name,
+                file_path,
+                **kwargs,
+            )
             return response
         except Exception as e:
             raise Exception(f"Failed to get file content: {str(e)}")

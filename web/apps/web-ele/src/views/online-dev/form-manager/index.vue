@@ -1,5 +1,9 @@
 <script lang="ts" setup>
-import type { FormMetaListItem } from '#/api/online-dev/form-manager';
+import { ZqDialog } from '#/components/zq-dialog';
+import type {
+  FormMetaListItem,
+  FormPublishedView,
+} from '#/api/online-dev/form-manager';
 
 import { onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -52,24 +56,33 @@ import {
 } from 'element-plus';
 
 import {
-  getPreferencesConfigApi,
-  updatePreferencesConfigApi,
-} from '#/api/core/ui-config';
-import {
   copyFormApi,
   createFormApi,
   deleteFormApi,
   exportFormConfigApi,
+  getFormDetailApi,
   getFormListApi,
   unpublishFormApi,
   updateFormApi,
 } from '#/api/online-dev/form-manager';
+import {
+  getPreferencesConfigApi,
+  updatePreferencesConfigApi,
+} from '#/api/core/ui-config';
 import GradientColorPicker from '#/components/dashboard-design/components/GradientColorPicker.vue';
-import { ZqDialog } from '#/components/zq-dialog';
+
 import { ZqIconPicker } from '#/components/zq-form/zq-icon-picker';
 import { useAppContextStore } from '#/store/app-context';
+import { copyTextToClipboard } from '#/utils/copy-to-clipboard';
+import { FORM_VIEW_REGISTRY } from '#/views/online-dev/form-manager/views/registry';
+import {
+  formViewMenuPath,
+  getPublishedViewRecords,
+  normalizeViewsConfig,
+} from '#/views/online-dev/form-manager/views/views-config';
+import { formPublicSharePath } from '#/views/online-dev/form-manager/views/types';
+import { WORKFLOW_ICONS } from '#/constants/workflow-icons';
 
-import { WORKFLOW_ICONS } from './components/workflow-icons';
 import ApiInfoDialog from './modules/api-info-dialog.vue';
 import ImportDialog from './modules/import-dialog.vue';
 import PreviewDialog from './modules/preview-dialog.vue';
@@ -108,6 +121,7 @@ const showApiInfoDialog = ref(false);
 const apiInfoForm = ref<FormMetaListItem | null>(null);
 const showSetHomeDialog = ref(false);
 const setHomeForm = ref<FormMetaListItem | null>(null);
+const setHomeView = ref<FormPublishedView | null>(null);
 const setHomeLoading = ref(false);
 const showImportDialog = ref(false);
 const selectMode = ref(false);
@@ -315,16 +329,50 @@ function handlePublished() {
 // 停用表单
 async function handleUnpublish(item: FormMetaListItem) {
   try {
-    await ElMessageBox.confirm(
-      $t('form-manager.unpublishConfirmMessage'),
-      $t('form-manager.unpublishConfirmTitle'),
-      { type: 'warning', dangerouslyUseHTMLString: true },
+    const detail = await getFormDetailApi(item.id);
+    const viewsConfig = normalizeViewsConfig(
+      detail.views_config,
+      detail.list_config,
     );
+    const publishedRecords = getPublishedViewRecords(
+      viewsConfig,
+      detail.list_config,
+      detail.status,
+    );
+
+    let viewsHtml = '';
+    if (publishedRecords.length > 0) {
+      const rows = publishedRecords
+        .map((record) => {
+          const view = viewsConfig.views.find((v) => v.id === record.view_id);
+          const viewName = view?.name || record.view_id;
+          const viewType = view?.type || record.view_type || 'list';
+          const typeLabel = $t(
+            FORM_VIEW_REGISTRY[viewType as keyof typeof FORM_VIEW_REGISTRY]?.labelKey ||
+              FORM_VIEW_REGISTRY.list.labelKey,
+          );
+          const menuPath =
+            record.menu_path || formViewMenuPath(item.code, record.view_id);
+          const menuName = view?.publish?.menu_name || viewName;
+          return `<li style="margin-bottom:8px;"><strong>${viewName}</strong>（${typeLabel}）<br/><span style="color:var(--el-text-color-secondary);font-size:12px;">${$t('form-manager.publishDialog.menuName')}：${menuName}</span><br/><span style="font-family:monospace;font-size:12px;color:var(--el-text-color-secondary);">${menuPath}</span></li>`;
+        })
+        .join('');
+      viewsHtml = `<ul style="margin:12px 0;padding-left:20px;">${rows}</ul>`;
+    } else {
+      viewsHtml = `<p style="margin:12px 0;color:var(--el-text-color-secondary);">${$t('form-manager.unpublishNoViews')}</p>`;
+    }
+
+    const message = `${$t('form-manager.unpublishConfirmIntro')}<br/><br/>${$t('form-manager.unpublishAllViewsWarning')}${viewsHtml}<br/>${$t('form-manager.unpublishConfirmFooter')}`;
+
+    await ElMessageBox.confirm(message, $t('form-manager.unpublishConfirmTitle'), {
+      type: 'warning',
+      dangerouslyUseHTMLString: true,
+    });
     await unpublishFormApi(item.id);
     ElMessage.success($t('form-manager.unpublishSuccess', { name: item.name }));
     fetchList();
   } catch {
-    // 用户取消
+    // 用户取消或请求失败
   }
 }
 
@@ -352,12 +400,107 @@ async function handleCopy(item: FormMetaListItem) {
   }
 }
 
-// 访问表单
-function handleVisit(item: FormMetaListItem) {
-  const appCode = appContextStore.currentApp?.code || '';
-  const path = `/app/${appCode}/form-render/${item.code}`;
-  const routeData = router.resolve(path);
+// 访问表单：解析出目标视图的运行时路径（带应用前缀）
+function buildViewVisitPath(
+  item: FormMetaListItem,
+  view: FormPublishedView,
+): string {
+  const basePath = view.menu_path || formViewMenuPath(item.code, view.view_id);
+  const code = item.application_code || appContextStore.appCode;
+  return code ? `/app/${code}${basePath}` : basePath;
+}
+
+function openViewInNewTab(item: FormMetaListItem, view: FormPublishedView) {
+  const routeData = router.resolve(buildViewVisitPath(item, view));
   window.open(routeData.href, '_blank');
+}
+
+// 访问表单（单视图直达；多视图由二级菜单指定视图）
+function handleVisit(item: FormMetaListItem) {
+  const views = item.published_views || [];
+  if (views.length === 0) {
+    ElMessage.warning($t('form-manager.noPublishedViews'));
+    return;
+  }
+  openViewInNewTab(item, views[0]);
+}
+
+function handleVisitView(item: FormMetaListItem, viewId: string) {
+  const view = (item.published_views || []).find((v) => v.view_id === viewId);
+  if (view) {
+    openViewInNewTab(item, view);
+  }
+}
+
+function getPublicShareViews(item: FormMetaListItem): FormPublishedView[] {
+  const fromPublic = item.public_share_views || [];
+  if (fromPublic.length > 0) {
+    return fromPublic.filter((view) => !!view.share_token);
+  }
+  // 兼容旧接口：回退到已发布菜单视图中的公开项
+  return (item.published_views || []).filter(
+    (view) =>
+      view.view_type === 'form' &&
+      view.access_mode === 'public' &&
+      !!view.share_token,
+  );
+}
+
+function buildPublicShareUrl(view: FormPublishedView): string {
+  if (!view.share_token) return '';
+  return `${window.location.origin}${formPublicSharePath(view.share_token)}`;
+}
+
+async function copyPublicShareLink(view: FormPublishedView) {
+  const url = buildPublicShareUrl(view);
+  if (!url) {
+    ElMessage.warning($t('form-manager.views.publish.noPublicShare'));
+    return;
+  }
+  if (view.share_expired) {
+    ElMessage.warning($t('form-manager.views.formDesigner.shareLinkExpired'));
+    return;
+  }
+  const copied = await copyTextToClipboard(url);
+  if (copied) {
+    ElMessage.success($t('form-manager.views.formDesigner.shareLinkCopied'));
+    return;
+  }
+  ElMessage.error($t('form-manager.views.formDesigner.shareLinkCopyFailed'));
+}
+
+async function handleCopyPublicShare(item: FormMetaListItem) {
+  const views = getPublicShareViews(item).filter((view) => !view.share_expired);
+  if (views.length === 0) {
+    ElMessage.warning($t('form-manager.views.formDesigner.shareLinkExpired'));
+    return;
+  }
+  await copyPublicShareLink(views[0]!);
+}
+
+async function handleCopyPublicShareView(
+  item: FormMetaListItem,
+  viewId: string,
+) {
+  const view = getPublicShareViews(item).find((v) => v.view_id === viewId);
+  if (!view) {
+    ElMessage.warning($t('form-manager.views.publish.noPublicShare'));
+    return;
+  }
+  await copyPublicShareLink(view);
+}
+
+// 视图类型对应图标（二级菜单展示）
+function getPublicShareViewLabel(view: FormPublishedView): string {
+  if (view.share_expired) {
+    return `${view.name} (${$t('form-manager.views.formDesigner.shareExpiredBadge')})`;
+  }
+  return view.name;
+}
+
+function getViewIcon(viewType?: string): string {
+  const key = (viewType || 'list') as keyof typeof FORM_VIEW_REGISTRY;
+  return (FORM_VIEW_REGISTRY[key] || FORM_VIEW_REGISTRY.list).icon;
 }
 
 // 查看 API 信息
@@ -366,14 +509,31 @@ function handleApiInfo(item: FormMetaListItem) {
   showApiInfoDialog.value = true;
 }
 
-// 设为首页
+// 设为首页（单视图直接；多视图由二级菜单指定视图）
 function handleSetHome(item: FormMetaListItem) {
+  const views = item.published_views || [];
+  if (views.length === 0) {
+    ElMessage.warning($t('form-manager.noPublishedViews'));
+    return;
+  }
   setHomeForm.value = item;
+  setHomeView.value = views[0];
+  showSetHomeDialog.value = true;
+}
+
+function handleSetHomeView(item: FormMetaListItem, viewId: string) {
+  const view = (item.published_views || []).find((v) => v.view_id === viewId);
+  if (!view) return;
+  setHomeForm.value = item;
+  setHomeView.value = view;
   showSetHomeDialog.value = true;
 }
 
 function getSetHomePath(item: FormMetaListItem): string {
-  const basePath = `/form-render/${item.code}`;
+  const view = setHomeView.value;
+  const basePath = view
+    ? view.menu_path || formViewMenuPath(item.code, view.view_id)
+    : `/form-render/${item.code}`;
   const code = item.application_code || appContextStore.appCode;
   return code ? `/app/${code}${basePath}` : basePath;
 }
@@ -482,6 +642,10 @@ function handleCommand(command: string, form: FormMetaListItem) {
       handleVisit(form);
       break;
     }
+    case 'copyPublicShare': {
+      void handleCopyPublicShare(form);
+      break;
+    }
     case 'copy': {
       handleCopy(form);
       break;
@@ -494,7 +658,8 @@ function handleCommand(command: string, form: FormMetaListItem) {
       handlePreview(form);
       break;
     }
-    case 'publish': {
+    case 'publish':
+    case 'managePublish': {
       handlePublish(form);
       break;
     }
@@ -674,12 +839,104 @@ onMounted(() => {
                       </ElButton>
                       <template #dropdown>
                         <ElDropdownMenu>
+                          <!-- 访问表单：单视图直达 -->
                           <ElDropdownItem
-                            v-if="form.status === 'published'"
+                            v-if="
+                              form.status === 'published' &&
+                              (form.published_views?.length || 0) <= 1
+                            "
                             command="visit"
                           >
                             <ExternalLink class="mr-2 h-4 w-4" />
                             {{ $t('form-manager.visit') }}
+                          </ElDropdownItem>
+                          <!-- 访问表单：多视图二级菜单 -->
+                          <ElDropdownItem
+                            v-else-if="form.status === 'published'"
+                          >
+                            <ElDropdown
+                              placement="right-start"
+                              trigger="hover"
+                              @command="
+                                (viewId: string) =>
+                                  handleVisitView(form, viewId)
+                              "
+                            >
+                              <span class="flex w-full items-center">
+                                <ExternalLink class="mr-2 h-4 w-4" />
+                                {{ $t('form-manager.visit') }}
+                                <IconifyIcon
+                                  icon="lucide:chevron-right"
+                                  class="ml-auto h-3.5 w-3.5"
+                                />
+                              </span>
+                              <template #dropdown>
+                                <ElDropdownMenu>
+                                  <ElDropdownItem
+                                    v-for="view in form.published_views"
+                                    :key="view.view_id"
+                                    :command="view.view_id"
+                                  >
+                                    <IconifyIcon
+                                      :icon="getViewIcon(view.view_type)"
+                                      class="mr-2 h-4 w-4"
+                                    />
+                                    {{ view.name }}
+                                  </ElDropdownItem>
+                                </ElDropdownMenu>
+                              </template>
+                            </ElDropdown>
+                          </ElDropdownItem>
+                          <!-- 复制公开分享链接：单链接直达 -->
+                          <ElDropdownItem
+                            v-if="
+                              form.status === 'published' &&
+                              getPublicShareViews(form).length === 1
+                            "
+                            command="copyPublicShare"
+                          >
+                            <Copy class="mr-2 h-4 w-4" />
+                            {{ $t('form-manager.copyPublicShare') }}
+                          </ElDropdownItem>
+                          <!-- 复制公开分享链接：多链接二级菜单 -->
+                          <ElDropdownItem
+                            v-else-if="
+                              form.status === 'published' &&
+                              getPublicShareViews(form).length > 1
+                            "
+                          >
+                            <ElDropdown
+                              placement="right-start"
+                              trigger="hover"
+                              @command="
+                                (viewId: string) =>
+                                  handleCopyPublicShareView(form, viewId)
+                              "
+                            >
+                              <span class="flex w-full items-center">
+                                <Copy class="mr-2 h-4 w-4" />
+                                {{ $t('form-manager.copyPublicShare') }}
+                                <IconifyIcon
+                                  icon="lucide:chevron-right"
+                                  class="ml-auto h-3.5 w-3.5"
+                                />
+                              </span>
+                              <template #dropdown>
+                                <ElDropdownMenu>
+                                  <ElDropdownItem
+                                    v-for="view in getPublicShareViews(form)"
+                                    :key="view.view_id"
+                                    :command="view.view_id"
+                                  >
+                                    <IconifyIcon
+                                      :icon="getViewIcon(view.view_type)"
+                                      class="mr-2 h-4 w-4"
+                                    />
+                                    {{ getPublicShareViewLabel(view) }}
+                                  </ElDropdownItem>
+                                </ElDropdownMenu>
+                              </template>
+                            </ElDropdown>
                           </ElDropdownItem>
                           <ElDropdownItem command="preview">
                             <Eye class="mr-2 h-4 w-4" />
@@ -706,17 +963,63 @@ onMounted(() => {
                           </ElDropdownItem>
                           <ElDropdownItem
                             v-if="form.status === 'published'"
+                            command="managePublish"
+                          >
+                            <Settings class="mr-2 h-4 w-4" />
+                            {{ $t('form-manager.managePublish') }}
+                          </ElDropdownItem>
+                          <ElDropdownItem
+                            v-if="form.status === 'published'"
                             command="unpublish"
                           >
                             <Square class="mr-2 h-4 w-4" />
                             {{ $t('form-manager.unpublish') }}
                           </ElDropdownItem>
+                          <!-- 设为首页：单视图直接 -->
                           <ElDropdownItem
-                            v-if="form.status === 'published'"
+                            v-if="
+                              form.status === 'published' &&
+                              (form.published_views?.length || 0) <= 1
+                            "
                             command="setHome"
                           >
                             <Home class="mr-2 h-4 w-4" />
                             {{ $t('form-manager.setAsHome') }}
+                          </ElDropdownItem>
+                          <!-- 设为首页：多视图二级菜单 -->
+                          <ElDropdownItem v-else-if="form.status === 'published'">
+                            <ElDropdown
+                              placement="right-start"
+                              trigger="hover"
+                              @command="
+                                (viewId: string) =>
+                                  handleSetHomeView(form, viewId)
+                              "
+                            >
+                              <span class="flex w-full items-center">
+                                <Home class="mr-2 h-4 w-4" />
+                                {{ $t('form-manager.setAsHome') }}
+                                <IconifyIcon
+                                  icon="lucide:chevron-right"
+                                  class="ml-auto h-3.5 w-3.5"
+                                />
+                              </span>
+                              <template #dropdown>
+                                <ElDropdownMenu>
+                                  <ElDropdownItem
+                                    v-for="view in form.published_views"
+                                    :key="view.view_id"
+                                    :command="view.view_id"
+                                  >
+                                    <IconifyIcon
+                                      :icon="getViewIcon(view.view_type)"
+                                      class="mr-2 h-4 w-4"
+                                    />
+                                    {{ view.name }}
+                                  </ElDropdownItem>
+                                </ElDropdownMenu>
+                              </template>
+                            </ElDropdown>
                           </ElDropdownItem>
                         </ElDropdownMenu>
                       </template>
@@ -1019,6 +1322,13 @@ onMounted(() => {
         <p class="text-sm">
           {{ $t('form-manager.setAsHomeConfirm', { name: setHomeForm?.name }) }}
         </p>
+        <div
+          v-if="setHomeView"
+          class="text-muted-foreground flex items-center gap-1.5 text-xs"
+        >
+          <IconifyIcon :icon="getViewIcon(setHomeView.view_type)" class="h-3.5 w-3.5" />
+          {{ $t('form-manager.setAsHomeView', { view: setHomeView.name }) }}
+        </div>
         <div class="bg-secondary rounded p-3">
           <div class="text-muted-foreground text-xs">
             {{ $t('form-manager.setAsHomePath') }}

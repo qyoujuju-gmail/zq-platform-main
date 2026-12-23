@@ -1,0 +1,50 @@
+[
+ {
+  "config_group": "weld",
+  "config_key": "commission_group_fields",
+  "config_value": "welding_method",
+  "description": "委托单分组依据（逗号分隔的 weld_joint 字段名，如 welding_method 或 welding_method,spec）",
+  "is_secret": false,
+  "status": true,
+  "id": "3f410de25866452b89b38",
+  "sort": 0,
+  "is_deleted": false,
+  "sys_create_datetime": "2026-10-09T00:06:28.690326",
+  "sys_update_datetime": "2026-10-09T00:06:28.690326",
+  "sys_creator_id": null,
+  "sys_modifier_id": null,
+  "sys_dept_id": null
+ },
+ {
+  "config_group": "weld",
+  "config_key": "project_code",
+  "config_value": "ASD-HHKS",
+  "description": "检测委托项目码",
+  "is_secret": false,
+  "status": true,
+  "id": "f02436eb20574faf89f37",
+  "sort": 0,
+  "is_deleted": false,
+  "sys_create_datetime": "2026-10-08T01:05:50.999022",
+  "sys_update_datetime": "2026-10-08T01:05:50.999022",
+  "sys_creator_id": null,
+  "sys_modifier_id": null,
+  "sys_dept_id": null
+ },
+ {
+  "config_group": "weld",
+  "config_key": "welder_coverage_by_batch",
+  "config_value": "",
+  "description": "焊工覆盖口径开关：启用=本批次（必须在本张批次单里抽到才算覆盖）／停用=累计（默认，一个焊工号曾经被抽检过即算覆盖）",
+  "is_secret": false,
+  "status": false,
+  "id": "cfg_weldcover105001",
+  "sort": 10,
+  "is_deleted": false,
+  "sys_create_datetime": "2026-10-12T15:41:34.348308",
+  "sys_update_datetime": "2026-10-12T16:00:37.637172",
+  "sys_creator_id": "local",
+  "sys_modifier_id": "local",
+  "sys_dept_id": null
+ }
+]

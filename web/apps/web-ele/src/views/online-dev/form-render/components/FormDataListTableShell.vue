@@ -15,12 +15,15 @@ const props = withDefaults(
     heightOffset?: number;
     showMargin?: boolean;
     formCode?: string;
+    /** 嵌入弹窗等容器时撑满父级高度，不依赖 layout CSS 变量 */
+    fillContainer?: boolean;
   }>(),
   {
     dynamicOptions: () => ({}),
     filterModel: () => ({}),
     heightOffset: 26,
     showMargin: true,
+    fillContainer: false,
   },
 );
 
@@ -40,14 +43,25 @@ const emit = defineEmits<{
     :form-code="formCode"
     :dynamic-options="dynamicOptions"
     :model-value="filterModel"
-    :height-offset="heightOffset"
+    :height-offset="fillContainer ? 0 : heightOffset"
     :show-margin="showMargin"
+    :fill-container="fillContainer"
     @update:model-value="emit('update:filterModel', $event)"
     @search="emit('search')"
     @reset="emit('reset')"
   >
     <slot></slot>
   </FormDataSplitLayout>
+
+  <div
+    v-else-if="fillContainer"
+    class="flex h-full min-h-0 flex-col overflow-hidden pb-3"
+    :class="showMargin ? 'mx-3 mt-3' : ''"
+  >
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <slot></slot>
+    </div>
+  </div>
 
   <Page
     v-else

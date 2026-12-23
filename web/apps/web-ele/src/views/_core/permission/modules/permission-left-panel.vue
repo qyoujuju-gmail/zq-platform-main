@@ -36,6 +36,10 @@ const isSearching = ref(false);
 
 let searchTimer: null | ReturnType<typeof setTimeout> = null;
 
+function getMenuLabel(menu: MenuTreeNode) {
+  return menu.title ? $t(menu.title) : menu.name;
+}
+
 /**
  * 加载完整菜单树数据
  */
@@ -58,7 +62,7 @@ async function fetchMenuList() {
         const firstMenu = treeData.value[0];
         if (firstMenu) {
           selectedMenuId.value = firstMenu.id;
-          emit('select', firstMenu.id);
+          emit('select', firstMenu.id, getMenuLabel(firstMenu));
         }
       }
     }
@@ -107,7 +111,7 @@ async function toggleNodeExpanded(menu: MenuTreeNode) {
  */
 function onMenuSelect(menu: MenuTreeNode) {
   selectedMenuId.value = menu.id;
-  emit('select', menu.id, menu.name);
+  emit('select', menu.id, getMenuLabel(menu));
 }
 
 /**

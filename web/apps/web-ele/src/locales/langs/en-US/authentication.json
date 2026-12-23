@@ -11,6 +11,8 @@
   "captcha": "Captcha",
   "captchaTip": "Please enter the captcha",
   "captchaLoadError": "Failed to load captcha",
+  "passwordEncryptError": "Failed to encrypt password, please refresh and try again",
+  "passwordEncryptTooLong": "Password is too long to encrypt, please use a shorter one",
   "sendCodeSuccess": "Verification code sent",
   "sendCodeFailed": "Failed to send verification code",
   "smsLoginDisabled": "SMS login is not enabled",

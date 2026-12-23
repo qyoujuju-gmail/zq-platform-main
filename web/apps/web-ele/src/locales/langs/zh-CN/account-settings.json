@@ -1,3 +1,19 @@
 {
-  "passwordLengthHint": "密码长度为 6-20 个字符"
+  "passwordLengthHint": "密码长度为 6-64 个字符",
+  "passwordLengthHintBasic": "密码长度为 {0}-{1} 个字符",
+  "passwordHintLength": "长度 {0}-{1} 位",
+  "passwordHintLowercase": "含小写字母",
+  "passwordHintUppercase": "含大写字母",
+  "passwordHintDigit": "含数字",
+  "passwordHintSpecial": "含特殊字符",
+  "passwordHintNoUsername": "不能包含用户名",
+  "passwordErrorMinLength": "密码长度不能少于 {0} 位",
+  "passwordErrorMaxLength": "密码长度不能超过 {0} 位",
+  "passwordErrorLowercase": "密码须包含小写字母",
+  "passwordErrorUppercase": "密码须包含大写字母",
+  "passwordErrorDigit": "密码须包含数字",
+  "passwordErrorSpecial": "密码须包含特殊字符",
+  "passwordErrorUsername": "密码不能包含用户名",
+  "passwordErrorBcryptBytes": "密码过长（存储加密有效长度限制），请缩短后重试",
+  "passwordErrorEncryptBytes": "密码过长，无法加密传输登录，请缩短后重试"
 }

@@ -137,6 +137,11 @@ class UIConfigService(BaseService[UIConfig, UIConfigCreate, UIConfigUpdate]):
             from core.operation_log.config_service import OperationLogConfigService
             await OperationLogConfigService.refresh(db)
 
+        # 密码传输加密属于平台级安全配置，挂在主应用 preferences
+        if application_id is None:
+            from core.auth.password_config_service import PasswordConfigService
+            await PasswordConfigService.refresh(db)
+
         return config
     
     @classmethod

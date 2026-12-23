@@ -1,0 +1,22 @@
+/*
+ * Tippy shells for mark-editor floating panels.
+ * Default tippy theme is dark + arrow; content components already paint their own surface.
+ * Keep box transparent so glass / panel styles on children are visible.
+ */
+.tippy-box[data-theme~='zq-mark'],
+.tippy-box[data-theme~='zq-slash'] {
+  background-color: transparent !important;
+  color: inherit !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.tippy-box[data-theme~='zq-mark'] .tippy-content,
+.tippy-box[data-theme~='zq-slash'] .tippy-content {
+  padding: 0 !important;
+}
+
+.tippy-box[data-theme~='zq-mark'] .tippy-arrow,
+.tippy-box[data-theme~='zq-slash'] .tippy-arrow {
+  display: none !important;
+}

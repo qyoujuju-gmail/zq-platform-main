@@ -14,6 +14,7 @@ import {
   ElCard,
   ElEmpty,
   ElMessage,
+  ElMessageBox,
   ElOption,
   ElPopconfirm,
   ElScrollbar,
@@ -21,13 +22,13 @@ import {
   ElTooltip,
 } from 'element-plus';
 
-import { getDeptTreeApi } from '#/api/core/dept';
 import {
   batchUpdateRoleResourceScopesApi,
   DATA_SCOPE_OPTIONS,
   getResourceTypesApi,
   getRoleResourceScopesApi,
 } from '#/api/core/resource-scope';
+import { DeptSelector } from '#/components/zq-form/dept-selector';
 import { useAppContextStore } from '#/store/app-context';
 
 const props = defineProps<Props>();
@@ -46,7 +47,6 @@ interface Props {
 const loading = ref(false);
 const saving = ref(false);
 const resourceTypes = ref<ResourceType[]>([]);
-const deptTree = ref<any[]>([]);
 const configs = ref<ResourceScopeConfig[]>([]);
 
 // 数据权限范围选项
@@ -67,16 +67,6 @@ async function loadResourceTypes() {
   } catch (error) {
     console.error('Failed to load resource types:', error);
     ElMessage.error($t('role.resourceScope.loadResourceTypesFailed'));
-  }
-}
-
-// 加载部门树
-async function loadDeptTree() {
-  try {
-    deptTree.value = await getDeptTreeApi();
-  } catch (error) {
-    console.error('Failed to load department tree:', error);
-    ElMessage.error($t('role.resourceScope.loadDeptsFailed'));
   }
 }
 
@@ -160,6 +150,22 @@ async function saveConfigs() {
     }
   }
 
+  if (configs.value.length === 0) {
+    try {
+      await ElMessageBox.confirm(
+        $t('role.resourceScope.clearAllConfirm'),
+        $t('common.prompt'),
+        {
+          confirmButtonText: $t('common.confirm'),
+          cancelButtonText: $t('common.cancel'),
+          type: 'warning',
+        },
+      );
+    } catch {
+      return;
+    }
+  }
+
   saving.value = true;
   try {
     await batchUpdateRoleResourceScopesApi({
@@ -192,7 +198,6 @@ watch(
 
 onMounted(() => {
   loadResourceTypes();
-  loadDeptTree();
   if (props.roleId) {
     loadRoleResourceScopes();
   }
@@ -302,25 +307,17 @@ defineExpose({
 
             <!-- 自定义部门 -->
             <div class="flex-1">
-              <ElSelect
+              <DeptSelector
                 v-if="config.data_scope === 4"
-                v-model="config.dept_ids"
-                clearable
+                :model-value="config.dept_ids || []"
+                class="w-full"
                 collapse-tags
                 collapse-tags-tooltip
-                filterable
                 multiple
                 :placeholder="$t('role.resourceScope.selectDept')"
                 size="small"
-                style="width: 100%"
-              >
-                <ElOption
-                  v-for="dept in deptTree"
-                  :key="dept.id"
-                  :label="dept.name"
-                  :value="dept.id"
-                />
-              </ElSelect>
+                @update:model-value="(value) => (config.dept_ids = value)"
+              />
               <span v-else class="text-xs text-gray-400">
                 {{ getDataScopeLabel(config.data_scope) }}
               </span>

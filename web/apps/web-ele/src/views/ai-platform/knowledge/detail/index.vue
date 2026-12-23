@@ -1,5 +1,9 @@
 <script setup lang="ts">
+
+import { ZqTabs } from '@zq/ui';
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
+  BatchCreateSegmentInput,
   ChunkPreviewItem,
   HitStatItem,
   HitStatsResponse,
@@ -9,8 +13,10 @@ import type {
   KnowledgeDocumentListItem,
   KnowledgeRetrievalResult,
   KnowledgeSegment,
+  KnowledgeTerm,
   ModelListItem,
   RetrievalLog,
+  SplitPatternItem,
 } from '#/api/ai-platform/ai-platform';
 
 import {
@@ -33,6 +39,7 @@ import {
   Edit,
   Eye,
   FileText,
+  Languages,
   Layers,
   Minus,
   Plus,
@@ -71,11 +78,15 @@ import {
 
 import {
   batchAddKnowledgeDocumentsApi,
+  batchCreateDocumentsApi,
+  batchCreateTermsApi,
   chunkPreviewApi,
   createAnnotationApi,
+  createTermApi,
   deleteAnnotationApi,
   deleteKnowledgeDocumentApi,
   deleteKnowledgeSegmentApi,
+  deleteTermApi,
   getActiveModelsApi,
   getAnnotationListApi,
   getHitStatsApi,
@@ -83,20 +94,30 @@ import {
   getKnowledgeDocumentListApi,
   getKnowledgeSegmentListApi,
   getRetrievalLogsApi,
+  downloadTableTemplateApi,
+  getSplitPatternApi,
+  getTermListApi,
+  importQaDocumentApi,
+  importTableDocumentApi,
+  importWebDocumentsApi,
   reindexAllDocumentsApi,
   reindexAnnotationsApi,
   reindexKnowledgeDocumentApi,
+  rebuildFulltextIndexApi,
+  refreshTermKeywordsApi,
   retrieveKnowledgeApi,
   toggleKnowledgeDocumentApi,
   updateAnnotationApi,
   updateKnowledgeBaseApi,
   updateKnowledgeSegmentApi,
+  updateTermApi,
 } from '#/api/ai-platform/ai-platform';
 import { getFileTypeIcon } from '#/assets/file-icons';
-import { ZqDialog } from '#/components/zq-dialog';
 import FileSelector from '#/components/zq-form/file-selector/file-selector.vue';
-import { ZqTabs } from '#/components/zq-tabs/index';
+import { IMAGE_PREVIEW_Z_INDEX } from '#/components/zq-form/shared/imagePreviewZIndex';
+import KnowledgeModuleHelp from './KnowledgeModuleHelp.vue';
 import { getFileUrl } from '#/composables/useFileUrl';
+import { openFileSmart } from '#/utils/file-preview';
 import { useAppContextStore } from '#/store/app-context';
 
 const route = useRoute();
@@ -127,6 +148,11 @@ const tabItems = computed(() => [
     key: 'annotations',
     label: $t('ai-platform.knowledge.annotation.title'),
     icon: BookMarked,
+  },
+  {
+    key: 'terms',
+    label: $t('ai-platform.knowledge.term.title'),
+    icon: Languages,
   },
   {
     key: 'hitStats',
@@ -292,8 +318,7 @@ async function handlePreviewDoc(doc: KnowledgeDocumentListItem) {
     docPreviewVisible.value = true;
   } else {
     const ext = getDocFileExt(doc);
-    const query = new URLSearchParams({ name: doc.name || '', ext });
-    window.open(`/file-preview/${doc.file_id}?${query.toString()}`, '_blank');
+    await openFileSmart(doc.file_id, doc.name, ext);
   }
 }
 
@@ -316,7 +341,11 @@ async function handleDeleteDoc(doc: KnowledgeDocumentListItem) {
 async function handleReindex(doc: KnowledgeDocumentListItem) {
   try {
     await reindexKnowledgeDocumentApi(kbId.value, doc.id);
-    ElMessage.success($t('ai-platform.knowledge.document.reindexSuccess'));
+    ElMessage.success(
+      doc.source_type === 'web'
+        ? $t('ai-platform.knowledge.web.syncSuccess')
+        : $t('ai-platform.knowledge.document.reindexSuccess'),
+    );
     fetchDocuments();
   } catch {
     // ignore
@@ -338,22 +367,268 @@ async function handleToggleDoc(
 // 添加文档弹窗
 const addDocFileIds = ref<string[]>([]);
 const fileSelectorRef = ref<InstanceType<any> | null>(null);
+const pendingImportFileIds = ref<string[]>([]);
+
+const importWizardVisible = ref(false);
+const importWizardLoading = ref(false);
+const importWizardPreviewLoading = ref(false);
+const importWizardFileId = ref('');
+const importWizardDocName = ref('');
+const importWizardChunks = ref<BatchCreateSegmentInput[]>([]);
+const importWizardTotal = ref(0);
+const importWizardParagraphCount = ref(0);
+const importWizardParserUsed = ref('');
+const importWizardOcrUsed = ref(false);
+const splitPatternOptions = ref<SplitPatternItem[]>([]);
+const importWizardPatterns = ref<string[]>([]);
+const importWizardWithFilter = ref(false);
+const importWizardPreviewStale = ref(false);
+
+function splitPatternLabel(item: SplitPatternItem) {
+  const key = item.label.replace('ai-platform.knowledge.splitPattern.', '');
+  return $t(`ai-platform.knowledge.splitPattern.${key}`);
+}
+
+async function loadSplitPatterns() {
+  if (splitPatternOptions.value.length > 0) return;
+  try {
+    splitPatternOptions.value = await getSplitPatternApi(kbId.value);
+  } catch {
+    splitPatternOptions.value = [];
+  }
+}
 
 function handleOpenAddDoc() {
   fileSelectorRef.value?.openModal();
 }
 
+async function openImportWizard(fileIds: string[]) {
+  if (fileIds.length === 0) return;
+  if (fileIds.length > 1) {
+    ElMessage.info($t('ai-platform.knowledge.importWizard.multiFileHint'));
+  }
+  pendingImportFileIds.value = [...fileIds];
+  importWizardFileId.value = fileIds[0] || '';
+  importWizardDocName.value = `document-${importWizardFileId.value.slice(0, 8)}`;
+  importWizardChunks.value = [];
+  importWizardTotal.value = 0;
+  importWizardParagraphCount.value = 0;
+  importWizardParserUsed.value = '';
+  importWizardOcrUsed.value = false;
+  importWizardPatterns.value = [];
+  importWizardWithFilter.value = false;
+  importWizardPreviewStale.value = false;
+  importWizardVisible.value = true;
+  await loadSplitPatterns();
+  await handleImportWizardPreview();
+}
+
 async function handleAddDocChange(val: string | string[] | undefined) {
   const ids = Array.isArray(val) ? val : (val ? [val] : []);
   if (ids.length === 0) return;
+  addDocFileIds.value = [];
+  await openImportWizard(ids);
+}
+
+async function handleImportWizardPreview() {
+  if (!importWizardFileId.value) return;
+  importWizardPreviewLoading.value = true;
   try {
-    await batchAddKnowledgeDocumentsApi(kbId.value, ids);
-    ElMessage.success($t('ai-platform.knowledge.document.addSuccess'));
-    addDocFileIds.value = [];
+    const res = await chunkPreviewApi(kbId.value, {
+      file_id: importWizardFileId.value,
+      source_type: 'file',
+      chunk_strategy: kbDetail.value?.chunk_strategy || 'recursive',
+      chunk_size: kbDetail.value?.chunk_size || 500,
+      chunk_overlap: kbDetail.value?.chunk_overlap || 50,
+      paragraph_size: kbDetail.value?.paragraph_size || 4096,
+      process_rules: kbDetail.value?.process_rules,
+      patterns: importWizardPatterns.value.length
+        ? importWizardPatterns.value
+        : undefined,
+      with_filter: importWizardWithFilter.value,
+    });
+    importWizardChunks.value = res.chunks.map((chunk) => ({
+      content: chunk.content,
+      answer: chunk.answer,
+      paragraph_title: chunk.paragraph_title,
+      paragraph_position: chunk.paragraph_position,
+      metadata: chunk.metadata,
+    }));
+    importWizardTotal.value = res.total;
+    importWizardParagraphCount.value = res.paragraph_count;
+    importWizardParserUsed.value = res.parser_used || '';
+    importWizardOcrUsed.value = !!res.ocr_used;
+    importWizardPreviewStale.value = false;
+  } catch {
+    ElMessage.error($t('ai-platform.knowledge.chunkPreview.error'));
+  } finally {
+    importWizardPreviewLoading.value = false;
+  }
+}
+
+function handleRemoveImportChunk(index: number) {
+  importWizardChunks.value.splice(index, 1);
+  importWizardTotal.value = importWizardChunks.value.length;
+}
+
+async function handleImportWizardConfirm() {
+  if (!importWizardDocName.value.trim()) {
+    ElMessage.warning($t('ai-platform.knowledge.importWizard.docNamePlaceholder'));
+    return;
+  }
+  if (importWizardPreviewStale.value) {
+    ElMessage.warning($t('ai-platform.knowledge.importWizard.previewStale'));
+    return;
+  }
+  if (importWizardChunks.value.length === 0) {
+    ElMessage.warning($t('ai-platform.knowledge.importWizard.noChunks'));
+    return;
+  }
+  const confirmedSegments = importWizardChunks.value
+    .map((c) => ({ ...c, content: c.content.trim() }))
+    .filter((c) => c.content);
+  if (confirmedSegments.length === 0) {
+    ElMessage.warning($t('ai-platform.knowledge.importWizard.noChunks'));
+    return;
+  }
+  importWizardLoading.value = true;
+  try {
+    await batchCreateDocumentsApi(kbId.value, [
+      {
+        name: importWizardDocName.value.trim(),
+        source_file_id: importWizardFileId.value,
+        source_type: 'file',
+        mode: 'segments',
+        segments: confirmedSegments,
+        index_options: {
+          chunk_strategy: kbDetail.value?.chunk_strategy || 'recursive',
+          chunk_size: kbDetail.value?.chunk_size || 500,
+          chunk_overlap: kbDetail.value?.chunk_overlap || 50,
+          paragraph_size: kbDetail.value?.paragraph_size || 4096,
+          patterns: importWizardPatterns.value,
+          with_filter: importWizardWithFilter.value,
+          process_rules: kbDetail.value?.process_rules,
+        },
+      },
+    ]);
+    ElMessage.success($t('ai-platform.knowledge.importWizard.confirmSuccess'));
+    importWizardVisible.value = false;
+    pendingImportFileIds.value = [];
     fetchDocuments();
     loadDetail();
   } catch {
     // ignore
+  } finally {
+    importWizardLoading.value = false;
+  }
+}
+
+async function handleImportWizardQuick() {
+  const ids = pendingImportFileIds.value.length
+    ? pendingImportFileIds.value
+    : importWizardFileId.value
+      ? [importWizardFileId.value]
+      : [];
+  if (ids.length === 0) return;
+  importWizardLoading.value = true;
+  try {
+    await batchAddKnowledgeDocumentsApi(kbId.value, ids);
+    ElMessage.success($t('ai-platform.knowledge.importWizard.quickImportSuccess'));
+    importWizardVisible.value = false;
+    pendingImportFileIds.value = [];
+    fetchDocuments();
+    loadDetail();
+  } catch {
+    // ignore
+  } finally {
+    importWizardLoading.value = false;
+  }
+}
+
+watch(importWizardPatterns, () => {
+  if (importWizardChunks.value.length > 0) {
+    importWizardPreviewStale.value = true;
+  }
+});
+
+watch(importWizardWithFilter, () => {
+  if (importWizardChunks.value.length > 0) {
+    importWizardPreviewStale.value = true;
+  }
+});
+
+const qaFileIds = ref<string[]>([]);
+const tableFileIds = ref<string[]>([]);
+const qaFileSelectorRef = ref<InstanceType<any> | null>(null);
+const tableFileSelectorRef = ref<InstanceType<any> | null>(null);
+const webImportForm = reactive({
+  follow_links: true,
+  selector: '',
+  url: '',
+});
+
+async function handleQaImportChange(val: string | string[] | undefined) {
+  const id = Array.isArray(val) ? val[0] : val;
+  if (!id) return;
+  try {
+    await importQaDocumentApi(kbId.value, { file_id: id });
+    ElMessage.success($t('ai-platform.knowledge.import.qaSuccess'));
+    qaFileIds.value = [];
+    fetchDocuments();
+    loadDetail();
+  } catch {
+    // ignore
+  }
+}
+
+async function handleTableImportChange(val: string | string[] | undefined) {
+  const id = Array.isArray(val) ? val[0] : val;
+  if (!id) return;
+  try {
+    await importTableDocumentApi(kbId.value, { file_id: id });
+    ElMessage.success($t('ai-platform.knowledge.import.tableSuccess'));
+    tableFileIds.value = [];
+    fetchDocuments();
+    loadDetail();
+  } catch {
+    // ignore
+  }
+}
+
+async function handleWebImport() {
+  if (!webImportForm.url.trim()) {
+    ElMessage.warning($t('ai-platform.knowledge.web.urlPlaceholder'));
+    return;
+  }
+  try {
+    await importWebDocumentsApi(kbId.value, {
+      url: webImportForm.url.trim(),
+      selector: webImportForm.selector.trim(),
+      follow_links: webImportForm.follow_links,
+    });
+    ElMessage.success($t('ai-platform.knowledge.web.importSuccess'));
+    webImportForm.url = '';
+    fetchDocuments();
+    loadDetail();
+  } catch {
+    // ignore
+  }
+}
+
+async function handleDownloadTemplate(type: 'qa' | 'table') {
+  try {
+    const blob = await downloadTableTemplateApi(type);
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download =
+      type === 'table'
+        ? 'knowledge_table_template.xlsx'
+        : 'knowledge_qa_template.xlsx';
+    link.click();
+    window.URL.revokeObjectURL(url);
+  } catch {
+    ElMessage.error($t('ai-platform.knowledge.import.templateDownloadFailed'));
   }
 }
 
@@ -495,9 +770,12 @@ async function handleOpenChunkPreview(doc: KnowledgeDocumentListItem) {
   try {
     const res = await chunkPreviewApi(kbId.value, {
       file_id: doc.file_id,
+      source_type: doc.source_type || 'file',
       chunk_strategy: kbDetail.value?.chunk_strategy || 'recursive',
       chunk_size: kbDetail.value?.chunk_size || 500,
       chunk_overlap: kbDetail.value?.chunk_overlap || 50,
+      paragraph_size: kbDetail.value?.paragraph_size || 4096,
+      process_rules: kbDetail.value?.process_rules,
     });
     chunkPreviewResults.value = res.chunks;
     chunkPreviewTotal.value = res.total;
@@ -517,6 +795,41 @@ const retrievalMode = ref('');
 const rerankApplied = ref(false);
 const retrievalMetadataFilters = ref<Array<{ key: string; value: string }>>([]);
 const expandedParentIds = ref<Set<string>>(new Set());
+const retrievalExcludeHistory = ref<{
+  paragraphIds: string[];
+  query: string;
+  segmentIds: string[];
+}>({
+  query: '',
+  segmentIds: [],
+  paragraphIds: [],
+});
+
+function mergeRetrievalExcludeHistory(results: KnowledgeRetrievalResult[]) {
+  const segmentIds = new Set(retrievalExcludeHistory.value.segmentIds);
+  const paragraphIds = new Set(retrievalExcludeHistory.value.paragraphIds);
+  for (const result of results) {
+    if (result.segment_id) {
+      segmentIds.add(result.segment_id);
+    }
+    if (result.paragraph_id) {
+      paragraphIds.add(result.paragraph_id);
+    }
+  }
+  retrievalExcludeHistory.value = {
+    query: retrievalQuery.value.trim(),
+    segmentIds: [...segmentIds],
+    paragraphIds: [...paragraphIds],
+  };
+}
+
+function resetRetrievalExcludeHistory() {
+  retrievalExcludeHistory.value = {
+    query: retrievalQuery.value.trim(),
+    segmentIds: [],
+    paragraphIds: [],
+  };
+}
 
 function addRetrievalMetadataFilter() {
   retrievalMetadataFilters.value.push({ key: '', value: '' });
@@ -543,7 +856,7 @@ function getMatchSourceType(source?: string) {
   return map[source || ''] || 'info';
 }
 
-async function handleRetrieve() {
+async function handleRetrieve(reChat = false) {
   if (!retrievalQuery.value.trim()) return;
   retrievalLoading.value = true;
   expandedParentIds.value.clear();
@@ -558,15 +871,32 @@ async function handleRetrieve() {
         metadataFilter[f.key.trim()] = f.value;
       }
     }
+
+    const currentQuery = retrievalQuery.value.trim();
+    if (
+      !reChat ||
+      retrievalExcludeHistory.value.query !== currentQuery
+    ) {
+      resetRetrievalExcludeHistory();
+    }
+
     const res = await retrieveKnowledgeApi({
-      query: retrievalQuery.value,
+      query: currentQuery,
       knowledge_base_ids: [kbId.value],
       metadata_filter: metadataFilter,
+      re_chat: reChat,
+      exclude_segment_ids: reChat
+        ? retrievalExcludeHistory.value.segmentIds
+        : undefined,
+      exclude_paragraph_ids: reChat
+        ? retrievalExcludeHistory.value.paragraphIds
+        : undefined,
     });
     retrievalResults.value = res.results;
     retrievalElapsed.value = res.elapsed_time;
     retrievalMode.value = res.retrieval_mode || '';
     rerankApplied.value = res.rerank_applied || false;
+    mergeRetrievalExcludeHistory(res.results);
   } catch {
     // ignore
   } finally {
@@ -694,6 +1024,129 @@ async function handleReindexAnnotations() {
   }
 }
 
+// ==================== 术语表 ====================
+const termLoading = ref(false);
+const termList = ref<KnowledgeTerm[]>([]);
+const termSearch = ref('');
+const termPagination = reactive({ current: 1, pageSize: 20, total: 0 });
+
+async function fetchTerms() {
+  termLoading.value = true;
+  try {
+    const res = await getTermListApi(kbId.value, {
+      page: termPagination.current,
+      pageSize: termPagination.pageSize,
+      keyword: termSearch.value || undefined,
+    });
+    termList.value = res.items;
+    termPagination.total = res.total;
+  } catch {
+    // ignore
+  } finally {
+    termLoading.value = false;
+  }
+}
+
+const addTermDialogVisible = ref(false);
+const editTermDialogVisible = ref(false);
+const batchTermDialogVisible = ref(false);
+const termForm = reactive({
+  id: '',
+  content: '',
+});
+const batchTermText = ref('');
+
+function handleAddTerm() {
+  termForm.id = '';
+  termForm.content = '';
+  addTermDialogVisible.value = true;
+}
+
+function handleEditTerm(item: KnowledgeTerm) {
+  termForm.id = item.id;
+  termForm.content = item.content;
+  editTermDialogVisible.value = true;
+}
+
+function handleOpenBatchTerm() {
+  batchTermText.value = '';
+  batchTermDialogVisible.value = true;
+}
+
+async function handleSaveTerm() {
+  if (!termForm.content.trim()) {
+    ElMessage.warning($t('ai-platform.knowledge.term.contentPlaceholder'));
+    return;
+  }
+  try {
+    if (termForm.id) {
+      await updateTermApi(kbId.value, termForm.id, {
+        content: termForm.content.trim(),
+      });
+      ElMessage.success($t('ai-platform.knowledge.term.saveSuccess'));
+      editTermDialogVisible.value = false;
+    } else {
+      await createTermApi(kbId.value, { content: termForm.content.trim() });
+      ElMessage.success($t('ai-platform.knowledge.term.createSuccess'));
+      addTermDialogVisible.value = false;
+    }
+    fetchTerms();
+  } catch {
+    // ignore
+  }
+}
+
+async function handleBatchCreateTerms() {
+  const contents = batchTermText.value
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (contents.length === 0) {
+    ElMessage.warning($t('ai-platform.knowledge.term.batchPlaceholder'));
+    return;
+  }
+  try {
+    await batchCreateTermsApi(kbId.value, { contents });
+    ElMessage.success($t('ai-platform.knowledge.term.batchCreateSuccess'));
+    batchTermDialogVisible.value = false;
+    fetchTerms();
+  } catch {
+    // ignore
+  }
+}
+
+async function handleDeleteTerm(item: KnowledgeTerm) {
+  try {
+    await ElMessageBox.confirm(
+      $t('ai-platform.knowledge.term.deleteConfirm'),
+      $t('ai-platform.knowledge.term.delete'),
+      { type: 'warning' },
+    );
+    await deleteTermApi(kbId.value, item.id);
+    ElMessage.success($t('ai-platform.knowledge.term.deleteSuccess'));
+    fetchTerms();
+  } catch {
+    // cancelled
+  }
+}
+
+async function handleRefreshTermKeywords() {
+  try {
+    await ElMessageBox.confirm(
+      $t('ai-platform.knowledge.term.refreshKeywordsConfirm'),
+      $t('ai-platform.knowledge.term.refreshKeywords'),
+      { type: 'warning' },
+    );
+    termLoading.value = true;
+    await refreshTermKeywordsApi(kbId.value);
+    ElMessage.success($t('ai-platform.knowledge.term.refreshKeywordsSuccess'));
+  } catch {
+    // cancelled
+  } finally {
+    termLoading.value = false;
+  }
+}
+
 let annotationPollingTimer: null | ReturnType<typeof setInterval> = null;
 
 function startAnnotationPolling() {
@@ -765,15 +1218,65 @@ async function fetchRetrievalLogs() {
 }
 
 // ==================== 设置 ====================
-const settingsForm = reactive<KnowledgeBaseUpdateInput>({
-  process_rules: { remove_extra_spaces: false, remove_urls_emails: false },
+function getProcessRuleEnabled(
+  rules: Record<string, any> | undefined,
+  ruleId: string,
+): boolean {
+  if (!rules) return false;
+  if (Array.isArray(rules.pre_processing_rules)) {
+    const rule = rules.pre_processing_rules.find(
+      (item: { id?: string }) => item.id === ruleId,
+    );
+    return !!rule?.enabled;
+  }
+  return !!rules[ruleId];
+}
+
+function buildProcessRulesPayload(toggles: {
+  remove_extra_spaces: boolean;
+  remove_urls_emails: boolean;
+}) {
+  return {
+    pre_processing_rules: [
+      { id: 'remove_extra_spaces', enabled: toggles.remove_extra_spaces },
+      { id: 'remove_urls_emails', enabled: toggles.remove_urls_emails },
+      { id: 'remove_html_tags', enabled: false },
+      { id: 'remove_consecutive_newlines', enabled: true },
+      { id: 'remove_trailing_whitespace', enabled: true },
+    ],
+  };
+}
+
+const processRuleToggles = reactive({
+  remove_extra_spaces: false,
+  remove_urls_emails: false,
 });
+
+const settingsForm = reactive<KnowledgeBaseUpdateInput>({});
 const allModels = ref<ModelListItem[]>([]);
 const embeddingModels = computed(() =>
   allModels.value.filter((m) => m.model_type === 'embedding'),
 );
 const rerankModels = computed(() =>
   allModels.value.filter((m) => m.model_type === 'rerank'),
+);
+const scoreThresholdTooltip = computed(() => {
+  const mode = settingsForm.retrieval_mode || 'hybrid';
+  if (mode === 'vector') {
+    return $t('ai-platform.knowledge.scoreThresholdTooltipVector');
+  }
+  if (mode === 'fulltext') {
+    return $t('ai-platform.knowledge.scoreThresholdTooltipFulltext');
+  }
+  if (settingsForm.rerank_enabled) {
+    return $t('ai-platform.knowledge.scoreThresholdTooltipHybridRerank');
+  }
+  return $t('ai-platform.knowledge.scoreThresholdTooltipHybrid');
+});
+const scoreThresholdInactive = computed(
+  () =>
+    (settingsForm.retrieval_mode || 'hybrid') === 'hybrid' &&
+    !settingsForm.rerank_enabled,
 );
 const settingsLoading = ref(false);
 
@@ -797,6 +1300,7 @@ function initSettingsForm() {
   settingsForm.chunk_strategy = kb.chunk_strategy;
   settingsForm.chunk_size = kb.chunk_size;
   settingsForm.chunk_overlap = kb.chunk_overlap;
+  settingsForm.paragraph_size = kb.paragraph_size || 4096;
   settingsForm.retrieval_mode = kb.retrieval_mode;
   settingsForm.top_k = kb.top_k;
   settingsForm.score_threshold = kb.score_threshold;
@@ -804,27 +1308,53 @@ function initSettingsForm() {
   settingsForm.rerank_model_id = kb.rerank_model_id;
   settingsForm.retrieval_weight = kb.retrieval_weight;
   settingsForm.indexing_technique = kb.indexing_technique;
-  settingsForm.process_rules = kb.process_rules || {};
+  processRuleToggles.remove_extra_spaces = getProcessRuleEnabled(
+    kb.process_rules,
+    'remove_extra_spaces',
+  );
+  processRuleToggles.remove_urls_emails = getProcessRuleEnabled(
+    kb.process_rules,
+    'remove_urls_emails',
+  );
 }
 
 // Embedding模型切换引导
 const originalEmbeddingModelId = ref('');
+const originalChunkSettings = ref({
+  chunk_strategy: 'recursive',
+  chunk_size: 500,
+  chunk_overlap: 50,
+  paragraph_size: 4096,
+});
 
 function initSettingsOriginalModel() {
   if (kbDetail.value) {
     originalEmbeddingModelId.value = kbDetail.value.embedding_model_id || '';
+    originalChunkSettings.value = {
+      chunk_strategy: kbDetail.value.chunk_strategy || 'recursive',
+      chunk_size: kbDetail.value.chunk_size || 500,
+      chunk_overlap: kbDetail.value.chunk_overlap || 50,
+      paragraph_size: kbDetail.value.paragraph_size || 4096,
+    };
   }
+}
+
+function hasChunkSettingsChanged() {
+  return (
+    settingsForm.chunk_strategy !== originalChunkSettings.value.chunk_strategy ||
+    settingsForm.chunk_size !== originalChunkSettings.value.chunk_size ||
+    settingsForm.chunk_overlap !== originalChunkSettings.value.chunk_overlap ||
+    settingsForm.paragraph_size !== originalChunkSettings.value.paragraph_size
+  );
 }
 
 async function handleSaveSettings() {
   const embeddingModelChanged =
     settingsForm.embedding_model_id !== originalEmbeddingModelId.value;
+  const chunkSettingsChanged = hasChunkSettingsChanged();
+  const hasIndexedDocuments = (kbDetail.value?.segment_count || 0) > 0;
 
-  if (
-    embeddingModelChanged &&
-    kbDetail.value &&
-    (kbDetail.value.segment_count || 0) > 0
-  ) {
+  if (embeddingModelChanged && kbDetail.value && hasIndexedDocuments) {
     try {
       await ElMessageBox.confirm(
         $t('ai-platform.knowledge.settings.embeddingModelChangeWarning'),
@@ -840,17 +1370,36 @@ async function handleSaveSettings() {
     } catch {
       return;
     }
+  } else if (chunkSettingsChanged && kbDetail.value && hasIndexedDocuments) {
+    try {
+      await ElMessageBox.confirm(
+        $t('ai-platform.knowledge.settings.chunkConfigChangeWarning'),
+        $t('ai-platform.knowledge.settings.chunkConfigChangeTitle'),
+        {
+          type: 'warning',
+          confirmButtonText: $t(
+            'ai-platform.knowledge.settings.saveAndReindex',
+          ),
+          cancelButtonText: $t('common.cancel'),
+        },
+      );
+    } catch {
+      return;
+    }
   }
 
   settingsLoading.value = true;
   try {
-    await updateKnowledgeBaseApi(kbId.value, settingsForm);
+    await updateKnowledgeBaseApi(kbId.value, {
+      ...settingsForm,
+      process_rules: buildProcessRulesPayload(processRuleToggles),
+    });
     ElMessage.success($t('ai-platform.knowledge.saveSuccess'));
 
     if (
-      embeddingModelChanged &&
+      (embeddingModelChanged || chunkSettingsChanged) &&
       kbDetail.value &&
-      (kbDetail.value.segment_count || 0) > 0
+      hasIndexedDocuments
     ) {
       await reindexAllDocumentsApi(kbId.value);
       ElMessage.success($t('ai-platform.knowledge.document.reindexAllSuccess'));
@@ -858,11 +1407,36 @@ async function handleSaveSettings() {
     }
 
     originalEmbeddingModelId.value = settingsForm.embedding_model_id || '';
+    originalChunkSettings.value = {
+      chunk_strategy: settingsForm.chunk_strategy || 'recursive',
+      chunk_size: settingsForm.chunk_size || 500,
+      chunk_overlap: settingsForm.chunk_overlap || 50,
+      paragraph_size: settingsForm.paragraph_size || 4096,
+    };
     loadDetail();
   } catch {
     // ignore
   } finally {
     settingsLoading.value = false;
+  }
+}
+
+const fulltextRebuildLoading = ref(false);
+
+async function handleRebuildFulltextIndex() {
+  try {
+    await ElMessageBox.confirm(
+      $t('ai-platform.knowledge.settings.fulltextRebuildConfirm'),
+      $t('ai-platform.knowledge.settings.fulltextRebuild'),
+      { type: 'warning' },
+    );
+    fulltextRebuildLoading.value = true;
+    await rebuildFulltextIndexApi(kbId.value);
+    ElMessage.success($t('ai-platform.knowledge.settings.fulltextRebuildSuccess'));
+  } catch {
+    // cancelled or failed
+  } finally {
+    fulltextRebuildLoading.value = false;
   }
 }
 
@@ -882,6 +1456,10 @@ watch(activeTab, (tab) => {
         else stopAnnotationPolling();
       });
 
+      break;
+    }
+    case 'terms': {
+      fetchTerms();
       break;
     }
     case 'documents': {
@@ -951,14 +1529,12 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <div class="bg-background flex h-full flex-col p-4">
-        <ZqTabs
-          v-model="activeTab"
-          :items="tabItems"
-          class="mb-4 flex-shrink-0"
-        />
+      <div class="bg-background flex h-full p-4">
+        <div class="bg-background mr-3 flex-shrink-0 rounded-[8px]">
+          <ZqTabs v-model="activeTab" :items="tabItems" vertical />
+        </div>
 
-        <ElScrollbar class="flex-1">
+        <ElScrollbar class="min-w-0 flex-1">
           <!-- 文档 Tab -->
           <div v-if="activeTab === 'documents'">
             <div class="mb-4 flex items-center justify-between">
@@ -978,15 +1554,56 @@ onBeforeUnmount(() => {
                 </ElInput>
               </div>
               <div class="flex items-center gap-2">
+                <KnowledgeModuleHelp module="documents" />
                 <ElButton size="small" @click="handleReindexAll">
                   <RefreshCw class="mr-1 h-3.5 w-3.5" />
                   {{ $t('ai-platform.knowledge.document.reindexAll') }}
                 </ElButton>
-                <ElButton type="primary" size="small" @click="handleOpenAddDoc">
-                  <Plus class="mr-1 h-3.5 w-3.5" />
-                  {{ $t('ai-platform.knowledge.document.add') }}
-                </ElButton>
+                <template v-if="kbDetail?.knowledge_type === 'web'">
+                  <ElButton type="primary" size="small" @click="handleWebImport">
+                    <Plus class="mr-1 h-3.5 w-3.5" />
+                    {{ $t('ai-platform.knowledge.web.import') }}
+                  </ElButton>
+                </template>
+                <template v-else>
+                  <ElButton size="small" @click="qaFileSelectorRef?.openModal()">
+                    {{ $t('ai-platform.knowledge.import.qa') }}
+                  </ElButton>
+                  <ElButton size="small" @click="tableFileSelectorRef?.openModal()">
+                    {{ $t('ai-platform.knowledge.import.table') }}
+                  </ElButton>
+                  <ElButton size="small" @click="handleDownloadTemplate('qa')">
+                    {{ $t('ai-platform.knowledge.import.qaTemplate') }}
+                  </ElButton>
+                  <ElButton type="primary" size="small" @click="handleOpenAddDoc">
+                    <Plus class="mr-1 h-3.5 w-3.5" />
+                    {{ $t('ai-platform.knowledge.document.add') }}
+                  </ElButton>
+                </template>
               </div>
+            </div>
+
+            <div
+              v-if="kbDetail?.knowledge_type === 'web'"
+              class="bg-muted/30 mb-4 rounded-lg border p-4"
+            >
+              <ElForm label-position="top" class="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <ElFormItem :label="$t('ai-platform.knowledge.web.url')">
+                  <ElInput
+                    v-model="webImportForm.url"
+                    :placeholder="$t('ai-platform.knowledge.web.urlPlaceholder')"
+                  />
+                </ElFormItem>
+                <ElFormItem :label="$t('ai-platform.knowledge.web.selector')">
+                  <ElInput
+                    v-model="webImportForm.selector"
+                    :placeholder="$t('ai-platform.knowledge.web.selectorPlaceholder')"
+                  />
+                </ElFormItem>
+                <ElFormItem :label="$t('ai-platform.knowledge.web.followLinks')">
+                  <ElSwitch v-model="webImportForm.follow_links" />
+                </ElFormItem>
+              </ElForm>
             </div>
 
             <div v-loading="docLoading">
@@ -1054,6 +1671,7 @@ onBeforeUnmount(() => {
                         "
                       />
                       <ElTooltip
+                        v-if="doc.file_id && doc.source_type !== 'web'"
                         :content="
                           $t('ai-platform.knowledge.chunkPreview.title')
                         "
@@ -1067,7 +1685,11 @@ onBeforeUnmount(() => {
                         </ElButton>
                       </ElTooltip>
                       <ElTooltip
-                        :content="$t('ai-platform.knowledge.document.reindex')"
+                        :content="
+                          doc.source_type === 'web'
+                            ? $t('ai-platform.knowledge.web.sync')
+                            : $t('ai-platform.knowledge.document.reindex')
+                        "
                       >
                         <ElButton text size="small" @click="handleReindex(doc)">
                           <RefreshCw class="h-3.5 w-3.5" />
@@ -1109,7 +1731,8 @@ onBeforeUnmount(() => {
 
           <!-- 分段 Tab -->
           <div v-if="activeTab === 'segments'">
-            <div class="mb-4 flex flex-col gap-2">
+            <div class="mb-4 flex items-start justify-between gap-2">
+              <div class="flex min-w-0 flex-1 flex-col gap-2">
               <div class="flex items-center gap-2">
                 <ElInput
                   v-model="segSearch"
@@ -1159,7 +1782,8 @@ onBeforeUnmount(() => {
                   </ElCheckboxButton>
                 </ElCheckboxGroup>
               </div>
-              <div class="flex items-center gap-2"></div>
+              </div>
+              <KnowledgeModuleHelp module="segments" class="flex-shrink-0" />
             </div>
 
             <div v-loading="segLoading">
@@ -1305,7 +1929,8 @@ onBeforeUnmount(() => {
 
           <!-- 召回测试 Tab -->
           <div v-if="activeTab === 'retrieval'">
-            <div class="mb-4 flex flex-col gap-2">
+            <div class="mb-4 flex items-start justify-between gap-2">
+              <div class="flex min-w-0 flex-1 flex-col gap-2">
               <div class="flex items-center gap-2">
                 <ElInput
                   v-model="retrievalQuery"
@@ -1314,12 +1939,23 @@ onBeforeUnmount(() => {
                   "
                   clearable
                   class="flex-1"
-                  @keyup.enter="handleRetrieve"
+                  @keyup.enter="handleRetrieve(false)"
                 />
+                <ElTooltip
+                  :content="$t('ai-platform.knowledge.retrieval.reChatHint')"
+                  placement="top"
+                >
+                  <ElButton
+                    :loading="retrievalLoading"
+                    @click="handleRetrieve(true)"
+                  >
+                    {{ $t('ai-platform.knowledge.retrieval.reChat') }}
+                  </ElButton>
+                </ElTooltip>
                 <ElButton
                   type="primary"
                   :loading="retrievalLoading"
-                  @click="handleRetrieve"
+                  @click="handleRetrieve(false)"
                 >
                   {{ $t('ai-platform.knowledge.retrieval.test') }}
                 </ElButton>
@@ -1366,6 +2002,8 @@ onBeforeUnmount(() => {
                   {{ $t('ai-platform.knowledge.metadata.addFilter') }}
                 </ElButton>
               </div>
+              </div>
+              <KnowledgeModuleHelp module="retrieval" class="flex-shrink-0" />
             </div>
 
             <div v-if="retrievalResults.length > 0">
@@ -1469,6 +2107,7 @@ onBeforeUnmount(() => {
                 </ElInput>
               </div>
               <div class="flex items-center gap-2">
+                <KnowledgeModuleHelp module="annotations" />
                 <ElButton size="small" @click="handleReindexAnnotations">
                   <RefreshCw class="mr-1 h-3.5 w-3.5" />
                   {{ $t('ai-platform.knowledge.annotation.reindex') }}
@@ -1569,13 +2208,104 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- 术语表 Tab -->
+          <div v-if="activeTab === 'terms'">
+            <div class="text-muted-foreground mb-4 text-sm">
+              {{ $t('ai-platform.knowledge.term.hint') }}
+            </div>
+            <div class="mb-4 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <ElInput
+                  v-model="termSearch"
+                  :placeholder="
+                    $t('ai-platform.knowledge.term.searchPlaceholder')
+                  "
+                  clearable
+                  class="w-64"
+                  @keyup.enter="fetchTerms"
+                  @clear="
+                    () => {
+                      termPagination.current = 1;
+                      fetchTerms();
+                    }
+                  "
+                >
+                  <template #prefix>
+                    <Search class="h-4 w-4" />
+                  </template>
+                </ElInput>
+              </div>
+              <div class="flex items-center gap-2">
+                <KnowledgeModuleHelp module="terms" />
+                <ElButton size="small" @click="handleRefreshTermKeywords">
+                  <RefreshCw class="mr-1 h-3.5 w-3.5" />
+                  {{ $t('ai-platform.knowledge.term.refreshKeywords') }}
+                </ElButton>
+                <ElButton size="small" @click="handleOpenBatchTerm">
+                  <Plus class="mr-1 h-3.5 w-3.5" />
+                  {{ $t('ai-platform.knowledge.term.batchAdd') }}
+                </ElButton>
+                <ElButton type="primary" size="small" @click="handleAddTerm">
+                  <Plus class="mr-1 h-3.5 w-3.5" />
+                  {{ $t('ai-platform.knowledge.term.add') }}
+                </ElButton>
+              </div>
+            </div>
+
+            <div v-loading="termLoading">
+              <div v-if="termList.length > 0" class="flex flex-col gap-2">
+                <ElCard
+                  v-for="term in termList"
+                  :key="term.id"
+                  shadow="never"
+                  :body-style="{ padding: '12px 16px' }"
+                >
+                  <div class="flex items-center justify-between">
+                    <span class="text-sm font-medium">{{ term.content }}</span>
+                    <div class="flex items-center gap-1">
+                      <ElButton text size="small" @click="handleEditTerm(term)">
+                        <Edit class="h-3.5 w-3.5" />
+                      </ElButton>
+                      <ElButton
+                        text
+                        size="small"
+                        @click="handleDeleteTerm(term)"
+                      >
+                        <Trash2 class="h-3.5 w-3.5" />
+                      </ElButton>
+                    </div>
+                  </div>
+                </ElCard>
+              </div>
+              <ElEmpty v-else :description="$t('common.noData')" />
+            </div>
+
+            <div
+              v-if="termPagination.total > termPagination.pageSize"
+              class="mt-4 flex justify-end"
+            >
+              <ElPagination
+                v-model:current-page="termPagination.current"
+                v-model:page-size="termPagination.pageSize"
+                :total="termPagination.total"
+                layout="total, prev, pager, next"
+                background
+                size="small"
+                @current-change="fetchTerms"
+              />
+            </div>
+          </div>
+
           <!-- 命中统计 Tab -->
           <div v-if="activeTab === 'hitStats'">
-            <div class="mb-4 flex items-center gap-4">
-              <ElSwitch v-model="hitStatsIncludeZero" @change="fetchHitStats" />
-              <span class="text-sm">{{
-                $t('ai-platform.knowledge.hitStats.includeZero')
-              }}</span>
+            <div class="mb-4 flex items-center justify-between gap-4">
+              <div class="flex items-center gap-4">
+                <ElSwitch v-model="hitStatsIncludeZero" @change="fetchHitStats" />
+                <span class="text-sm">{{
+                  $t('ai-platform.knowledge.hitStats.includeZero')
+                }}</span>
+              </div>
+              <KnowledgeModuleHelp module="hitStats" />
             </div>
 
             <div v-loading="hitStatsLoading">
@@ -1655,7 +2385,7 @@ onBeforeUnmount(() => {
 
           <!-- 检索日志 Tab -->
           <div v-if="activeTab === 'retrievalLogs'">
-            <div class="mb-4 flex items-center gap-2">
+            <div class="mb-4 flex items-center justify-between gap-2">
               <ElInput
                 v-model="logSearch"
                 :placeholder="
@@ -1669,6 +2399,7 @@ onBeforeUnmount(() => {
                   <Search class="h-4 w-4" />
                 </template>
               </ElInput>
+              <KnowledgeModuleHelp module="retrievalLogs" />
             </div>
 
             <div v-loading="logLoading">
@@ -1762,6 +2493,9 @@ onBeforeUnmount(() => {
 
           <!-- 设置 Tab -->
           <div v-if="activeTab === 'settings'">
+            <div class="mb-4 flex justify-end">
+              <KnowledgeModuleHelp module="settings" />
+            </div>
             <div class="mx-auto max-w-2xl">
               <ElForm label-position="top">
                 <h3 class="mb-4 text-base font-medium">
@@ -1945,6 +2679,30 @@ onBeforeUnmount(() => {
                   <ElFormItem>
                     <template #label>
                       <div class="flex items-center gap-1">
+                        <span>{{ $t('ai-platform.knowledge.paragraphSize') }}</span>
+                        <ElTooltip
+                          placement="top"
+                          :content="
+                            $t('ai-platform.knowledge.paragraphSizeSettingsTooltip')
+                          "
+                        >
+                          <CircleHelp
+                            class="text-muted-foreground h-3.5 w-3.5 cursor-help"
+                          />
+                        </ElTooltip>
+                      </div>
+                    </template>
+                    <ElInputNumber
+                      v-model="settingsForm.paragraph_size"
+                      :min="500"
+                      :max="10000"
+                      :step="256"
+                      style="width: 100%"
+                    />
+                  </ElFormItem>
+                  <ElFormItem>
+                    <template #label>
+                      <div class="flex items-center gap-1">
                         <span>{{ $t('ai-platform.knowledge.chunkSize') }}</span>
                         <ElTooltip
                           placement="top"
@@ -2072,9 +2830,7 @@ onBeforeUnmount(() => {
                       }}</span>
                       <ElTooltip
                         placement="top"
-                        :content="
-                          $t('ai-platform.knowledge.scoreThresholdTooltip')
-                        "
+                        :content="scoreThresholdTooltip"
                       >
                         <CircleHelp
                           class="text-muted-foreground h-3.5 w-3.5 cursor-help"
@@ -2089,6 +2845,12 @@ onBeforeUnmount(() => {
                     :step="0.05"
                     show-input
                   />
+                  <div
+                    v-if="scoreThresholdInactive"
+                    class="text-muted-foreground mt-1 text-xs"
+                  >
+                    {{ $t('ai-platform.knowledge.scoreThresholdInactiveHint') }}
+                  </div>
                 </ElFormItem>
                 <ElFormItem>
                   <template #label>
@@ -2182,23 +2944,47 @@ onBeforeUnmount(() => {
                   <div class="flex flex-col gap-2">
                     <div class="flex items-center gap-2">
                       <ElSwitch
-                        v-model="
-                          settingsForm.process_rules!.remove_extra_spaces
-                        "
+                        v-model="processRuleToggles.remove_extra_spaces"
                       />
                       <span class="text-sm">{{
                         $t('ai-platform.knowledge.removeExtraSpaces')
                       }}</span>
                     </div>
                     <div class="flex items-center gap-2">
-                      <ElSwitch
-                        v-model="settingsForm.process_rules!.remove_urls_emails"
-                      />
+                      <ElSwitch v-model="processRuleToggles.remove_urls_emails" />
                       <span class="text-sm">{{
                         $t('ai-platform.knowledge.removeUrlsEmails')
                       }}</span>
                     </div>
                   </div>
+                </ElFormItem>
+
+                <ElFormItem>
+                  <template #label>
+                    <div class="flex items-center gap-1">
+                      <span>{{
+                        $t('ai-platform.knowledge.settings.fulltextRebuild')
+                      }}</span>
+                      <ElTooltip
+                        placement="top"
+                        :content="
+                          $t('ai-platform.knowledge.settings.fulltextRebuildHint')
+                        "
+                      >
+                        <CircleHelp
+                          class="text-muted-foreground h-3.5 w-3.5 cursor-help"
+                        />
+                      </ElTooltip>
+                    </div>
+                  </template>
+                  <ElButton
+                    size="small"
+                    :loading="fulltextRebuildLoading"
+                    @click="handleRebuildFulltextIndex"
+                  >
+                    <RefreshCw class="mr-1 h-3.5 w-3.5" />
+                    {{ $t('ai-platform.knowledge.settings.fulltextRebuild') }}
+                  </ElButton>
                 </ElFormItem>
 
                 <div class="mt-6 flex justify-end">
@@ -2226,16 +3012,195 @@ onBeforeUnmount(() => {
       :accept="[
         '.pdf',
         '.docx',
-        '.doc',
         '.txt',
         '.md',
         '.xlsx',
+        '.xls',
         '.csv',
         '.html',
+        '.htm',
         '.pptx',
+        '.zip',
+        '.log',
       ]"
       @change="handleAddDocChange"
     />
+
+    <FileSelector
+      ref="qaFileSelectorRef"
+      v-model="qaFileIds"
+      trigger="button"
+      :accept="['.xlsx', '.xls', '.csv', '.zip']"
+      @change="handleQaImportChange"
+    />
+
+    <FileSelector
+      ref="tableFileSelectorRef"
+      v-model="tableFileIds"
+      trigger="button"
+      :accept="['.xlsx', '.xls', '.csv']"
+      @change="handleTableImportChange"
+    />
+
+    <!-- 导入向导 -->
+    <ZqDialog
+      v-model="importWizardVisible"
+      :title="$t('ai-platform.knowledge.importWizard.title')"
+      width="900px"
+      :confirm-loading="importWizardLoading"
+      :confirm-text="$t('ai-platform.knowledge.importWizard.confirmImport')"
+      :cancel-text="$t('common.cancel')"
+      @confirm="handleImportWizardConfirm"
+    >
+      <div v-loading="importWizardLoading" class="flex flex-col gap-4">
+        <ElForm label-position="top">
+          <ElFormItem :label="$t('ai-platform.knowledge.importWizard.docName')">
+            <ElInput
+              v-model="importWizardDocName"
+              :placeholder="$t('ai-platform.knowledge.importWizard.docNamePlaceholder')"
+            />
+          </ElFormItem>
+          <ElFormItem>
+            <template #label>
+              <div class="flex items-center gap-1">
+                <span>{{ $t('ai-platform.knowledge.splitPattern.title') }}</span>
+                <ElTooltip
+                  placement="top"
+                  :width="320"
+                >
+                  <template #content>
+                    <div class="max-w-xs whitespace-pre-line text-sm leading-relaxed">
+                      {{ $t('ai-platform.knowledge.importWizard.splitPatternTooltip') }}
+                    </div>
+                  </template>
+                  <CircleHelp
+                    class="text-muted-foreground h-3.5 w-3.5 cursor-help"
+                  />
+                </ElTooltip>
+              </div>
+            </template>
+            <ElSelect
+              v-model="importWizardPatterns"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              class="w-full"
+              :placeholder="$t('ai-platform.knowledge.splitPattern.placeholder')"
+            >
+              <ElOption
+                v-for="item in splitPatternOptions"
+                :key="item.key"
+                :label="splitPatternLabel(item)"
+                :value="item.key"
+              />
+            </ElSelect>
+            <p class="text-muted-foreground mt-1 text-xs leading-relaxed">
+              {{ $t('ai-platform.knowledge.importWizard.splitPatternHint') }}
+            </p>
+          </ElFormItem>
+          <ElFormItem>
+            <ElSwitch
+              v-model="importWizardWithFilter"
+              :active-text="$t('ai-platform.knowledge.splitPattern.withFilter')"
+            />
+          </ElFormItem>
+        </ElForm>
+
+        <div class="flex items-center gap-2">
+          <ElButton
+            type="primary"
+            :loading="importWizardPreviewLoading"
+            @click="handleImportWizardPreview"
+          >
+            {{ $t('ai-platform.knowledge.importWizard.preview') }}
+          </ElButton>
+          <ElButton @click="handleImportWizardQuick">
+            {{ $t('ai-platform.knowledge.importWizard.quickImport') }}
+          </ElButton>
+          <ElTag
+            v-if="importWizardPreviewStale"
+            size="small"
+            type="warning"
+          >
+            {{ $t('ai-platform.knowledge.importWizard.previewStale') }}
+          </ElTag>
+        </div>
+        <p class="text-muted-foreground text-xs leading-relaxed">
+          {{ $t('ai-platform.knowledge.importWizard.actionHint') }}
+        </p>
+
+        <div
+          v-if="importWizardTotal > 0"
+          class="text-muted-foreground flex flex-wrap gap-4 text-sm"
+        >
+          <span>
+            {{ $t('ai-platform.knowledge.chunkPreview.totalChunks') }}:
+            {{ importWizardTotal }}
+          </span>
+          <span v-if="importWizardParagraphCount > 0">
+            {{ $t('ai-platform.knowledge.importWizard.paragraphCount') }}:
+            {{ importWizardParagraphCount }}
+          </span>
+          <span v-if="importWizardParserUsed">
+            {{ $t('ai-platform.knowledge.importWizard.parserUsed') }}:
+            {{ importWizardParserUsed }}
+          </span>
+          <ElTag v-if="importWizardOcrUsed" size="small" type="warning">
+            {{ $t('ai-platform.knowledge.importWizard.ocrUsed') }}
+          </ElTag>
+        </div>
+
+        <ElScrollbar max-height="420px">
+          <p
+            v-if="importWizardChunks.length > 0"
+            class="text-muted-foreground mb-2 text-xs leading-relaxed"
+          >
+            {{ $t('ai-platform.knowledge.importWizard.previewEditHint') }}
+          </p>
+          <div
+            v-if="importWizardChunks.length > 0"
+            class="flex flex-col gap-3"
+          >
+            <ElCard
+              v-for="(chunk, index) in importWizardChunks"
+              :key="index"
+              shadow="never"
+              :body-style="{ padding: '12px 16px' }"
+            >
+              <div class="mb-2 flex items-center justify-between">
+                <ElTag size="small" type="info">#{{ index + 1 }}</ElTag>
+                <ElButton
+                  link
+                  type="danger"
+                  size="small"
+                  @click="handleRemoveImportChunk(index)"
+                >
+                  {{ $t('ai-platform.knowledge.importWizard.deleteChunk') }}
+                </ElButton>
+              </div>
+              <ElInput
+                v-model="chunk.content"
+                type="textarea"
+                :rows="4"
+                :placeholder="$t('ai-platform.knowledge.importWizard.editContent')"
+              />
+              <ElInput
+                v-if="chunk.answer"
+                v-model="chunk.answer"
+                class="mt-2"
+                type="textarea"
+                :rows="2"
+                disabled
+              />
+            </ElCard>
+          </div>
+          <ElEmpty
+            v-else-if="!importWizardPreviewLoading"
+            :description="$t('ai-platform.knowledge.importWizard.preview')"
+          />
+        </ElScrollbar>
+      </div>
+    </ZqDialog>
 
     <!-- 分块预览弹窗 -->
     <ZqDialog
@@ -2440,12 +3405,72 @@ onBeforeUnmount(() => {
       </ElForm>
     </ZqDialog>
 
+    <!-- 添加术语弹窗 -->
+    <ZqDialog
+      v-model="addTermDialogVisible"
+      :title="$t('ai-platform.knowledge.term.add')"
+      width="480px"
+      @confirm="handleSaveTerm"
+    >
+      <ElForm label-position="top">
+        <ElFormItem :label="$t('ai-platform.knowledge.term.content')">
+          <ElInput
+            v-model="termForm.content"
+            maxlength="256"
+            show-word-limit
+            :placeholder="
+              $t('ai-platform.knowledge.term.contentPlaceholder')
+            "
+          />
+        </ElFormItem>
+      </ElForm>
+    </ZqDialog>
+
+    <!-- 编辑术语弹窗 -->
+    <ZqDialog
+      v-model="editTermDialogVisible"
+      :title="$t('ai-platform.knowledge.term.edit')"
+      width="480px"
+      @confirm="handleSaveTerm"
+    >
+      <ElForm label-position="top">
+        <ElFormItem :label="$t('ai-platform.knowledge.term.content')">
+          <ElInput
+            v-model="termForm.content"
+            maxlength="256"
+            show-word-limit
+            :placeholder="
+              $t('ai-platform.knowledge.term.contentPlaceholder')
+            "
+          />
+        </ElFormItem>
+      </ElForm>
+    </ZqDialog>
+
+    <!-- 批量导入术语弹窗 -->
+    <ZqDialog
+      v-model="batchTermDialogVisible"
+      :title="$t('ai-platform.knowledge.term.batchAdd')"
+      width="560px"
+      @confirm="handleBatchCreateTerms"
+    >
+      <ElInput
+        v-model="batchTermText"
+        type="textarea"
+        :rows="10"
+        :placeholder="$t('ai-platform.knowledge.term.batchPlaceholder')"
+      />
+    </ZqDialog>
+
     <!-- 文档图片预览 -->
-    <ElImageViewer
-      v-if="docPreviewVisible"
-      :url-list="docPreviewUrlList"
-      :initial-index="0"
-      @close="docPreviewVisible = false"
-    />
+    <Teleport to="body">
+      <ElImageViewer
+        v-if="docPreviewVisible"
+        :url-list="docPreviewUrlList"
+        :initial-index="0"
+        :z-index="IMAGE_PREVIEW_Z_INDEX"
+        @close="docPreviewVisible = false"
+      />
+    </Teleport>
   </div>
 </template>

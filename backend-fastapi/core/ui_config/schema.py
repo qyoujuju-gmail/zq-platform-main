@@ -108,3 +108,4 @@ class PreferencesConfigResponse(BaseModel):
     widget: Optional[Dict[str, Any]] = None
     loginConfig: Optional[Dict[str, Any]] = None
     logConfig: Optional[Dict[str, Any]] = None
+    passwordConfig: Optional[Dict[str, Any]] = None

@@ -6,7 +6,7 @@ import type { ColumnInfo } from '#/api/core/database-manager';
  * 复用 data-source-config 的数据库树逻辑，简化为只显示树形结构
  * 点击表名或字段名可插入到 SQL 编辑器
  */
-import { onMounted, ref } from 'vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
 
 import { Database, RefreshCw } from '@vben/icons';
 import { $t } from '@vben/locales';
@@ -31,6 +31,10 @@ import {
 } from '#/api/core/database-manager';
 import { DatabaseTreeNodeIcon } from '#/components/database-tree-node-icon';
 import { DatabaseTreeNodeLabel } from '#/components/database-tree-node-label';
+import {
+  hasSchemaLayer,
+  isOracleLikeDbType,
+} from '#/views/_core/database-manager/utils/db-type-capabilities';
 
 // 树节点类型
 interface TreeNode {
@@ -57,12 +61,21 @@ interface FieldInfo {
   isPrimaryKey: boolean;
 }
 
+export interface DbSchemaContext {
+  database?: string;
+  dbName: string;
+  dbType?: string;
+  schema?: string;
+}
+
+const props = defineProps<{
+  initialContext?: DbSchemaContext | null;
+}>();
+
 const emit = defineEmits<{
   'insert-field': [tableName: string, fieldName: string];
   'insert-table': [tableName: string];
-  'select-context': [
-    context: { database?: string; dbName: string; schema?: string },
-  ];
+  'select-context': [context: DbSchemaContext];
 }>();
 
 // 树相关
@@ -83,11 +96,83 @@ const previewFields = ref<FieldInfo[]>([]);
 const previewLoading = ref(false);
 
 // 当前选中的数据库上下文
-const currentContext = ref<null | {
-  database?: string;
-  dbName: string;
-  schema?: string;
-}>(null);
+const currentContext = ref<DbSchemaContext | null>(null);
+
+function isSameContext(a: DbSchemaContext | null, b: DbSchemaContext): boolean {
+  return (
+    a?.dbName === b.dbName &&
+    a?.dbType === b.dbType &&
+    a?.database === b.database &&
+    a?.schema === b.schema
+  );
+}
+
+function expandNodeByKey(key: string): Promise<any | null> {
+  const tree = treeRef.value;
+  if (!tree) return Promise.resolve(null);
+  const node = tree.getNode(key);
+  if (!node) return Promise.resolve(null);
+  if (node.isLeaf) return Promise.resolve(node);
+  if (node.loaded) {
+    if (!node.expanded) node.expand();
+    return Promise.resolve(node);
+  }
+  return new Promise((resolve) => {
+    node.expand(() => resolve(node));
+  });
+}
+
+async function applyInitialContext() {
+  const ctx = props.initialContext;
+  if (!ctx?.dbName || treeData.value.length === 0) return;
+
+  await nextTick();
+
+  const connKey = `conn-${ctx.dbName}`;
+  const connNode = await expandNodeByKey(connKey);
+  if (!connNode) return;
+
+  const dbType = connNode.data?.meta?.dbType?.toLowerCase();
+  let targetKey = connKey;
+  const nextContext: DbSchemaContext = {
+    dbName: ctx.dbName,
+    dbType: connNode.data?.meta?.dbType,
+  };
+
+  let effectiveDatabase = ctx.database;
+  if (
+    !effectiveDatabase &&
+    ctx.schema &&
+    isOracleLikeDbType(dbType) &&
+    connNode.childNodes?.length
+  ) {
+    effectiveDatabase = connNode.childNodes[0]?.data?.meta?.database;
+  }
+
+  if (effectiveDatabase) {
+    const dbKey = `db-${ctx.dbName}-${effectiveDatabase}`;
+    const dbNode = await expandNodeByKey(dbKey);
+    if (dbNode) {
+      nextContext.database = effectiveDatabase;
+      targetKey = dbKey;
+
+      if (ctx.schema && hasSchemaLayer(dbType)) {
+        const schemaKey = `schema-${ctx.dbName}-${effectiveDatabase}-${ctx.schema}`;
+        const schemaNode = await expandNodeByKey(schemaKey);
+        if (schemaNode) {
+          nextContext.schema = ctx.schema;
+          targetKey = schemaKey;
+        }
+      }
+    }
+  }
+
+  treeRef.value?.setCurrentKey(targetKey);
+  if (!isSameContext(currentContext.value, nextContext)) {
+    currentContext.value = nextContext;
+    emit('select-context', nextContext);
+  }
+}
 
 // 加载数据库配置（根节点）
 async function loadDatabaseConfigs() {
@@ -240,11 +325,7 @@ async function loadNode(node: any, resolve: any) {
 
     if (type === 'database' && meta.dbName && meta.database) {
       const dbType = meta.dbType?.toLowerCase();
-      if (
-        dbType === 'postgresql' ||
-        dbType === 'sqlserver' ||
-        dbType === 'oracle'
-      ) {
+      if (hasSchemaLayer(dbType)) {
         const nodes = await loadSchemas(
           meta.dbName,
           meta.database,
@@ -297,6 +378,7 @@ function updateContext(meta: TreeNode['meta']) {
   if (meta?.dbName) {
     currentContext.value = {
       dbName: meta.dbName,
+      dbType: meta.dbType,
       database: meta.database,
       schema: meta.schema,
     };
@@ -350,15 +432,28 @@ async function handleNodeClick(data: TreeNode) {
 // 刷新树
 async function refreshTree() {
   await loadDatabaseConfigs();
+  await applyInitialContext();
 }
 
+watch(
+  () => props.initialContext,
+  () => {
+    if (treeData.value.length > 0) {
+      void applyInitialContext();
+    }
+  },
+  { deep: true },
+);
+
 // 初始化
-onMounted(() => {
-  loadDatabaseConfigs();
+onMounted(async () => {
+  await loadDatabaseConfigs();
+  await applyInitialContext();
 });
 
 defineExpose({
   refresh: refreshTree,
+  applyInitialContext,
 });
 </script>
 
@@ -441,7 +536,7 @@ defineExpose({
       <div class="flex h-full flex-col">
         <!-- 标题 -->
         <div
-          class="border-border bg-muted/30 flex items-center justify-between border-b px-3 py-2"
+          class="bg-muted/30 flex items-center justify-between px-3 py-2"
         >
           <div class="flex items-center gap-2">
             <span class="text-xs font-medium">

@@ -19,6 +19,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from utils.redis import RedisClient
 from core.data_source.model import DataSource
+from core.data_source.schema import apply_data_source_json_fields
+from core.data_source.sql_auto_filter import (
+    extract_auto_filters,
+    extract_default_filter_params,
+    inject_all_filters_into_sql,
+)
+from core.data_source.system_params import (
+    SYSTEM_PARAM_KEYS,
+    collect_system_param_keys_for_source,
+    merge_with_system_params,
+)
+from app.base_service import BaseService
 from app.data_scope_utils import get_data_scope_filter, apply_data_scope_to_conditions
 
 logger = logging.getLogger(__name__)
@@ -182,17 +194,8 @@ class DataSourceService:
     @classmethod
     async def create(cls, db: AsyncSession, data: dict) -> DataSource:
         """创建数据源"""
-        from utils.context import get_current_user_info_from_context
-        
         source = DataSource(**data)
-        
-        # 自动填充创建人和部门
-        user_info = get_current_user_info_from_context()
-        if user_info:
-            if not source.sys_creator_id:
-                source.sys_creator_id = user_info.get('user_id')
-            if not source.sys_dept_id and user_info.get('dept_id'):
-                source.sys_dept_id = user_info.get('dept_id')
+        BaseService.apply_create_audit_fields(source)
         
         db.add(source)
         await db.flush()
@@ -210,6 +213,8 @@ class DataSourceService:
         for key, value in data.items():
             if value is not None and hasattr(source, key):
                 setattr(source, key, value)
+
+        BaseService.apply_update_audit_fields(source)
 
         db.add(source)
         await db.flush()
@@ -281,16 +286,19 @@ class DataSourceService:
             db_connection=source.db_connection,
             db_database=source.db_database,
             db_schema=source.db_schema,
+            sql_ai_config=source.sql_ai_config or {},
             static_data=source.static_data,
             params=source.params,
             result_type=source.result_type,
             list_config=source.list_config,
             tree_config=source.tree_config,
+            page_config=source.page_config,
             field_mapping=source.field_mapping,
             chart_config=source.chart_config,
             cache_enabled=source.cache_enabled,
             cache_ttl=source.cache_ttl,
         )
+        BaseService.apply_create_audit_fields(new_source)
         db.add(new_source)
         await db.flush()
         await db.refresh(new_source)
@@ -329,11 +337,47 @@ class DataSourceService:
         max_rows: int = None,
     ) -> Any:
         """执行数据源对象"""
-        params = params or {}
+        apply_data_source_json_fields(source)
+        # 仅注入实际引用的系统变量，避免污染 API Query / 破坏缓存
+        referenced_keys = collect_system_param_keys_for_source(
+            source_type=source.source_type or "static",
+            sql_content=source.sql_content or "",
+            api_url=source.api_url or "",
+            api_headers=source.api_headers,
+            api_query_params=source.api_query_params,
+            api_body=source.api_body,
+            api_auth_config=source.api_auth_config,
+            param_defs=source.params,
+            request_params=params,
+        )
+        raw_params = merge_with_system_params(params, referenced_keys=referenced_keys)
+        input_params, auto_filters = extract_auto_filters(raw_params)
+        input_params, filter_group, sql_fragment, sql_bind = extract_default_filter_params(
+            input_params
+        )
+        has_sql_filters = bool(auto_filters or filter_group or sql_fragment)
         row_limit = max_rows if max_rows and max_rows > 0 else cls.MAX_ROWS_EXECUTE
+        result_type = source.result_type or 'list'
+        page_config = source.page_config or {}
+        is_paged = result_type == 'paged'
 
-        # 合并默认参数
-        final_params = cls._merge_params(source.params or [], params)
+        # 合并默认参数；分页类型额外注入 page/pageSize/offset/limit
+        final_params = cls._merge_params(source.params or [], input_params)
+        page_info = None
+        if is_paged:
+            final_params, page_info = cls._inject_page_params(final_params, page_config)
+
+        prepared_sql: Optional[str] = None
+        if source.source_type == 'sql' and has_sql_filters:
+            prepared_sql, filter_bind = await cls._apply_filters_to_sql(
+                db,
+                source,
+                auto_filters,
+                filter_group,
+                sql_fragment,
+                sql_bind,
+            )
+            final_params = {**final_params, **filter_bind}
 
         # 检查缓存
         if source.cache_enabled:
@@ -345,7 +389,7 @@ class DataSourceService:
 
         # 根据类型执行
         if source.source_type == 'sql':
-            result = await cls._execute_sql(db, source, final_params)
+            result = await cls._execute_sql(db, source, final_params, sql_override=prepared_sql)
         elif source.source_type == 'api':
             result = await cls._execute_api(source, final_params)
         else:
@@ -353,14 +397,35 @@ class DataSourceService:
 
         result = cls._apply_list_config(result, source.list_config)
 
-        # 字段映射
+        # 字段映射（分页类型仅映射 items 列表）
         if source.field_mapping:
-            result = cls._apply_field_mapping(result, source.field_mapping)
+            if is_paged and isinstance(result, dict):
+                items = cls._extract_paged_items(result, page_config)
+                if isinstance(items, list):
+                    mapped = cls._apply_field_mapping(items, source.field_mapping)
+                    result = cls._replace_paged_items(result, mapped, page_config)
+            elif not (is_paged and isinstance(result, dict)):
+                result = cls._apply_field_mapping(result, source.field_mapping)
 
         # 结果转换
-        result = cls._transform_result(result, source)
+        if is_paged:
+            total_override = None
+            server_paged = False
+            if source.source_type == 'sql' and page_info is not None:
+                total_override, server_paged = await cls._resolve_sql_page_total(
+                    db, source, final_params, page_config, sql_override=prepared_sql
+                )
+            result = cls._transform_to_paged(
+                result,
+                page_config,
+                page_info,
+                total_override,
+                server_paged=server_paged,
+            )
+        else:
+            result = cls._transform_result(result, source)
 
-        # 限制返回数据量
+        # 限制返回数据量（分页结果按 page_size 已截断，不再套用 1000 硬截断）
         if isinstance(result, list) and len(result) > row_limit:
             logger.warning(f"数据源 {source.code} 返回数据超过限制，截取前 {row_limit} 条")
             result = result[:row_limit]
@@ -376,17 +441,51 @@ class DataSourceService:
     @classmethod
     async def execute_temp(cls, db: AsyncSession, config: Dict[str, Any], params: Dict[str, Any] = None) -> Any:
         """执行临时配置（用于测试/预览）"""
-        params = params or {}
+        referenced_keys = collect_system_param_keys_for_source(
+            source_type=config.get("source_type", "static"),
+            sql_content=config.get("sql_content") or "",
+            api_url=config.get("api_url") or "",
+            api_headers=config.get("api_headers"),
+            api_query_params=config.get("api_query_params"),
+            api_body=config.get("api_body"),
+            api_auth_config=config.get("api_auth_config"),
+            param_defs=config.get("params_def") or config.get("params"),
+            request_params=params,
+        )
+        raw_params = merge_with_system_params(params, referenced_keys=referenced_keys)
+        input_params, auto_filters = extract_auto_filters(raw_params)
+        input_params, filter_group, sql_fragment, sql_bind = extract_default_filter_params(
+            input_params
+        )
+        has_sql_filters = bool(auto_filters or filter_group or sql_fragment)
 
         # 合并默认参数
         params_def = config.get('params_def', [])
-        final_params = cls._merge_params(params_def, params)
+        final_params = cls._merge_params(params_def, input_params)
 
         source_type = config.get('source_type', 'static')
+        result_type = config.get('result_type', 'list')
+        page_config = config.get('page_config') or {}
+        is_paged = result_type == 'paged'
+        page_info = None
+        if is_paged:
+            final_params, page_info = cls._inject_page_params(final_params, page_config)
+
+        prepared_sql: Optional[str] = None
+        if source_type == 'sql' and has_sql_filters:
+            prepared_sql, filter_bind = await cls._apply_filters_to_sql_temp(
+                db,
+                config,
+                auto_filters,
+                filter_group,
+                sql_fragment,
+                sql_bind,
+            )
+            final_params = {**final_params, **filter_bind}
 
         # 根据类型执行
         if source_type == 'sql':
-            result = await cls._execute_sql_temp(db, config, final_params)
+            result = await cls._execute_sql_temp(db, config, final_params, sql_override=prepared_sql)
         elif source_type == 'api':
             result = await cls._execute_api_temp(config, final_params)
         else:
@@ -397,10 +496,31 @@ class DataSourceService:
         # 字段映射
         field_mapping = config.get('field_mapping', {})
         if field_mapping:
-            result = cls._apply_field_mapping(result, field_mapping)
+            if is_paged and isinstance(result, dict):
+                items = cls._extract_paged_items(result, page_config)
+                if isinstance(items, list):
+                    mapped = cls._apply_field_mapping(items, field_mapping)
+                    result = cls._replace_paged_items(result, mapped, page_config)
+            elif not (is_paged and isinstance(result, dict)):
+                result = cls._apply_field_mapping(result, field_mapping)
 
         # 结果转换
-        result = cls._transform_result_temp(result, config)
+        if is_paged:
+            total_override = None
+            server_paged = False
+            if source_type == 'sql' and page_info is not None:
+                total_override, server_paged = await cls._resolve_sql_page_total_temp(
+                    db, config, final_params, page_config, sql_override=prepared_sql
+                )
+            result = cls._transform_to_paged(
+                result,
+                page_config,
+                page_info,
+                total_override,
+                server_paged=server_paged,
+            )
+        else:
+            result = cls._transform_result_temp(result, config)
 
         # 测试时限制返回数据量
         if isinstance(result, list) and len(result) > cls.MAX_ROWS_TEST:
@@ -411,51 +531,92 @@ class DataSourceService:
     # ==================== SQL 执行 ====================
 
     @classmethod
-    def _normalize_sql_target(
+    async def _apply_filters_to_sql(
         cls,
-        db_type: str,
-        db_database: str,
-        db_schema: str,
-        connection_default_database: str = "",
-    ) -> tuple:
-        """解析执行目标库与模式（按数据库类型归一化）。"""
-        database = (db_database or "").strip()
-        schema = (db_schema or "").strip()
-        db_type = (db_type or "postgresql").lower()
-        default_db = (connection_default_database or "").strip()
+        db: AsyncSession,
+        source: DataSource,
+        auto_filters: List[Dict[str, Any]],
+        filter_group: Optional[Dict[str, Any]],
+        sql_fragment: Optional[str],
+        sql_bind: Dict[str, Any],
+    ) -> Tuple[str, Dict[str, Any]]:
+        """解析连接方言并将默认/自动筛选注入 SQL。"""
+        from core.database_connection.resolver import ConnectionResolver
 
-        if db_type == "mysql":
-            if not database and schema:
-                database = schema
-                schema = ""
-            if not database:
-                database = default_db
-        elif db_type == "postgresql":
-            if not database:
-                database = default_db
-        elif db_type == "sqlserver":
-            if not database:
-                database = default_db or "master"
-        elif db_type == "oracle":
-            if not database:
-                database = default_db
-
-        return database, schema
-
-    @classmethod
-    def _should_use_manager_for_sql(
-        cls,
-        db_connection: str,
-        db_database: str,
-        db_schema: str,
-    ) -> bool:
-        conn = (db_connection or "default").strip() or "default"
-        return conn != "default" or bool((db_database or "").strip()) or bool((db_schema or "").strip())
-
-    @classmethod
-    async def _execute_sql(cls, db: AsyncSession, source: DataSource, params: Dict[str, Any]) -> List[Dict]:
-        """执行 SQL 查询（支持平台库与第三方连接）"""
         sql = (source.sql_content or '').strip()
+        if not sql:
+            return sql, {}
+
+        conn = (source.db_connection or 'default').strip() or 'default'
+        info = await ConnectionResolver.resolve(conn, db)
+        return inject_all_filters_into_sql(
+            sql,
+            auto_filters=auto_filters or None,
+            filter_group=filter_group,
+            sql_fragment=sql_fragment,
+            sql_bind=sql_bind,
+            db_type=info.db_type,
+        )
+
+    @classmethod
+    async def _apply_auto_filters_to_sql(
+        cls,
+        db: AsyncSession,
+        source: DataSource,
+        auto_filters: List[Dict[str, Any]],
+    ) -> Tuple[str, Dict[str, Any]]:
+        return await cls._apply_filters_to_sql(
+            db, source, auto_filters, None, None, {}
+        )
+
+    @classmethod
+    async def _apply_filters_to_sql_temp(
+        cls,
+        db: AsyncSession,
+        config: Dict[str, Any],
+        auto_filters: List[Dict[str, Any]],
+        filter_group: Optional[Dict[str, Any]],
+        sql_fragment: Optional[str],
+        sql_bind: Dict[str, Any],
+    ) -> Tuple[str, Dict[str, Any]]:
+        from core.database_connection.resolver import ConnectionResolver
+
+        sql = (config.get('sql_content') or '').strip()
+        if not sql:
+            return sql, {}
+
+        conn = (config.get('db_connection') or 'default').strip() or 'default'
+        info = await ConnectionResolver.resolve(conn, db)
+        return inject_all_filters_into_sql(
+            sql,
+            auto_filters=auto_filters or None,
+            filter_group=filter_group,
+            sql_fragment=sql_fragment,
+            sql_bind=sql_bind,
+            db_type=info.db_type,
+        )
+
+    @classmethod
+    async def _apply_auto_filters_to_sql_temp(
+        cls,
+        db: AsyncSession,
+        config: Dict[str, Any],
+        auto_filters: List[Dict[str, Any]],
+    ) -> Tuple[str, Dict[str, Any]]:
+        return await cls._apply_filters_to_sql_temp(
+            db, config, auto_filters, None, None, {}
+        )
+
+    @classmethod
+    async def _execute_sql(
+        cls,
+        db: AsyncSession,
+        source: DataSource,
+        params: Dict[str, Any],
+        sql_override: Optional[str] = None,
+    ) -> List[Dict]:
+        """执行 SQL 查询（支持平台库与第三方连接）"""
+        sql = (sql_override or source.sql_content or '').strip()
         db_connection = (source.db_connection or 'default').strip() or 'default'
         return await cls._execute_sql_internal(
             db,
@@ -467,9 +628,15 @@ class DataSourceService:
         )
 
     @classmethod
-    async def _execute_sql_temp(cls, db: AsyncSession, config: Dict[str, Any], params: Dict[str, Any]) -> List[Dict]:
+    async def _execute_sql_temp(
+        cls,
+        db: AsyncSession,
+        config: Dict[str, Any],
+        params: Dict[str, Any],
+        sql_override: Optional[str] = None,
+    ) -> List[Dict]:
         """执行临时 SQL 查询"""
-        sql = config.get('sql_content', '').strip()
+        sql = (sql_override or config.get('sql_content', '')).strip()
         db_connection = (config.get('db_connection') or 'default').strip() or 'default'
         return await cls._execute_sql_internal(
             db,
@@ -514,13 +681,6 @@ class DataSourceService:
         return new_sql, new_params
 
     @classmethod
-    def _compile_sql_with_params(cls, sql: str, params: Dict[str, Any], db_type: str) -> str:
-        """将 :param 绑定为字面量，供外部数据库驱动执行"""
-        from utils.sql_param_compile import compile_sql_with_named_params
-
-        return compile_sql_with_named_params(sql, params, db_type)
-
-    @classmethod
     async def _execute_sql_internal(
         cls,
         db: AsyncSession,
@@ -547,46 +707,20 @@ class DataSourceService:
 
         # date 参数自动展开为范围查询，兼容 datetime/timestamp 字段
         sql, params = cls._expand_date_params(sql, params)
-        from utils.sql_param_compile import filter_params_for_sql
-
-        exec_params = filter_params_for_sql(sql, params)
 
         try:
-            if not cls._should_use_manager_for_sql(db_connection, db_database, db_schema):
-                from sqlalchemy import text
+            from core.database_manager.sql_runtime import execute_named_sql
 
-                result = await db.execute(text(sql), exec_params)
-                rows = result.fetchall()
-                columns = result.keys()
-                return [dict(zip(columns, row)) for row in rows]
-
-            from core.database_connection.resolver import ConnectionResolver
-            from core.database_manager.service import AsyncDatabaseManagerService
-            from core.database_manager.sql_utils import qualify_sqlserver_schema_tables
-
-            info = await ConnectionResolver.resolve(db_connection, db)
-            target_database, target_schema = cls._normalize_sql_target(
-                info.db_type,
-                db_database,
-                db_schema,
-                info.database or '',
-            )
-
-            exec_sql = sql
-            if info.db_type == "sqlserver" and target_schema and target_schema.lower() != "dbo":
-                exec_sql = qualify_sqlserver_schema_tables(exec_sql, target_schema)
-
-            service = await AsyncDatabaseManagerService.create(db_connection, db)
-            compiled_sql = cls._compile_sql_with_params(exec_sql, exec_params, info.db_type)
-            result_data = await service.execute_sql(
-                compiled_sql,
+            rows, _ = await execute_named_sql(
+                db,
+                db_connection,
+                sql,
+                params,
                 is_query=True,
-                database=target_database or None,
-                schema_name=target_schema or None,
+                db_database=db_database,
+                db_schema=db_schema,
             )
-            if not result_data.get('success'):
-                raise ValueError(result_data.get('message', 'SQL 执行失败'))
-            return result_data.get('rows') or []
+            return rows
         except ValueError:
             raise
         except Exception as e:
@@ -686,11 +820,11 @@ class DataSourceService:
                     v = v.replace(f'{{{pk}}}', str(pv) if pv is not None else '')
             final_headers[k] = v
 
-        # 处理认证
-        cls._apply_auth(final_headers, auth_type, auth_config, params)
-
         # 处理 Query 参数（合并可视化配置的和URL传入的）
-        final_query_params = dict(params)  # 从参数定义中的默认值开始
+        # 系统变量仅用于占位符替换，不自动追加到 Query，避免污染外部接口
+        final_query_params = {
+            k: v for k, v in params.items() if k not in SYSTEM_PARAM_KEYS
+        }
         logger.debug(f"[DataSource] Initial params: {params}")
         for qp in query_params:
             if qp.get('enabled', True) and qp.get('key'):
@@ -702,6 +836,9 @@ class DataSourceService:
                 logger.debug(f"[DataSource] Query param {qp['key']}: {original_val} -> {val}")
                 final_query_params[qp['key']] = val
         logger.debug(f"[DataSource] Final query params: {final_query_params}")
+
+        # 处理认证（需在 query 参数合并后，支持 API Key 放在 query）
+        cls._apply_auth(final_headers, auth_type, auth_config, params, final_query_params)
 
         # 构建 httpx 客户端参数
         client_kwargs = {
@@ -724,26 +861,17 @@ class DataSourceService:
                         resp = await client.get(url, params=final_query_params, headers=final_headers)
                     else:
                         # 根据 body_type 构建请求
-                        req_kwargs = {'headers': final_headers, 'params': final_query_params}
+                        if body_type == 'x-www-form-urlencoded':
+                            final_headers.setdefault(
+                                'Content-Type', 'application/x-www-form-urlencoded'
+                            )
+                        if body_type == 'raw' and content_type:
+                            final_headers['Content-Type'] = content_type
 
-                        if body_type == 'json' or (body_type == 'none' and body):
-                            final_body = cls._replace_params_in_dict(body.copy() if body else {}, params)
-                            req_kwargs['json'] = final_body
-                        elif body_type == 'form-data':
-                            final_body = cls._replace_params_in_dict(body.copy() if body else {}, params)
-                            req_kwargs['data'] = final_body
-                        elif body_type == 'x-www-form-urlencoded':
-                            final_body = cls._replace_params_in_dict(body.copy() if body else {}, params)
-                            req_kwargs['data'] = final_body
-                            final_headers.setdefault('Content-Type', 'application/x-www-form-urlencoded')
-                        elif body_type == 'raw':
-                            import json
-                            raw_body = json.dumps(body) if isinstance(body, dict) else str(body)
-                            for pk, pv in params.items():
-                                raw_body = raw_body.replace(f'{{{pk}}}', str(pv) if pv is not None else '')
-                            req_kwargs['content'] = raw_body.encode('utf-8')
-                            if content_type:
-                                final_headers['Content-Type'] = content_type
+                        req_kwargs = {'headers': final_headers, 'params': final_query_params}
+                        req_kwargs.update(
+                            cls._build_api_body_kwargs(body_type, body, params)
+                        )
 
                         resp = await client.request(method_upper, url, **req_kwargs)
 
@@ -751,9 +879,12 @@ class DataSourceService:
                     expected_codes = success_condition.get('status_codes')
                     if expected_codes and isinstance(expected_codes, list):
                         if resp.status_code not in expected_codes:
-                            raise ValueError(f"HTTP 状态码 {resp.status_code} 不在预期范围 {expected_codes} 内")
-                    else:
-                        resp.raise_for_status()
+                            raise ValueError(
+                                f"HTTP 状态码 {resp.status_code} 不在预期范围 {expected_codes} 内"
+                                f"{cls._format_http_error_suffix(resp)}"
+                            )
+                    elif resp.status_code >= 400:
+                        raise ValueError(cls._format_http_error(resp))
 
                     result = resp.json()
 
@@ -783,12 +914,81 @@ class DataSourceService:
         raise ValueError(f"API 请求失败: {str(last_error)}")
 
     @classmethod
+    def _normalize_body_dict(cls, body: Any) -> Dict[str, Any]:
+        if isinstance(body, dict):
+            return body.copy()
+        return {}
+
+    @classmethod
+    def _build_api_body_kwargs(
+        cls,
+        body_type: str,
+        body: Any,
+        params: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """根据 body_type 构建 httpx 请求体参数。"""
+        import json
+
+        if body_type == 'json' or (body_type == 'none' and body):
+            final_body = cls._replace_params_in_dict(cls._normalize_body_dict(body), params)
+            return {'json': final_body}
+
+        if body_type == 'form-data':
+            final_body = cls._replace_params_in_dict(cls._normalize_body_dict(body), params)
+            if not final_body:
+                return {}
+            return {'files': {k: (None, str(v)) for k, v in final_body.items()}}
+
+        if body_type == 'x-www-form-urlencoded':
+            final_body = cls._replace_params_in_dict(cls._normalize_body_dict(body), params)
+            kwargs: Dict[str, Any] = {}
+            if final_body:
+                kwargs['data'] = final_body
+            return kwargs
+
+        if body_type == 'raw':
+            if isinstance(body, str):
+                raw_body = body
+            elif isinstance(body, dict):
+                raw_body = json.dumps(body, ensure_ascii=False)
+            else:
+                raw_body = str(body or '')
+            for pk, pv in params.items():
+                raw_body = raw_body.replace(f'{{{pk}}}', str(pv) if pv is not None else '')
+            return {'content': raw_body.encode('utf-8')}
+
+        return {}
+
+    @classmethod
+    def _format_http_error_suffix(cls, resp) -> str:
+        body = (resp.text or '').strip()
+        if body:
+            if len(body) > 800:
+                body = body[:800] + '...'
+            return f"；响应内容: {body}"
+
+        header_hints = []
+        for key in ('x-ca-error-message', 'x-ca-error-code', 'x-request-id'):
+            value = resp.headers.get(key)
+            if value:
+                header_hints.append(f"{key}={value}")
+        if header_hints:
+            return f"；{'；'.join(header_hints)}"
+        return ''
+
+    @classmethod
+    def _format_http_error(cls, resp) -> str:
+        suffix = cls._format_http_error_suffix(resp)
+        return f"HTTP {resp.status_code} {resp.reason_phrase}{suffix}"
+
+    @classmethod
     def _apply_auth(
             cls,
             headers: Dict[str, str],
             auth_type: str,
             auth_config: Dict[str, Any],
-            params: Dict[str, Any]
+            params: Dict[str, Any],
+            query_params: Dict[str, Any] = None,
     ):
         """应用认证配置到请求头"""
         if auth_type == 'none' or not auth_config:
@@ -817,9 +1017,10 @@ class DataSourceService:
             key_value = _resolve(auth_config.get('key_value', ''))
             key_position = auth_config.get('key_position', 'header')  # header / query
             if key_name and key_value:
-                if key_position == 'header':
+                if key_position == 'query' and query_params is not None:
+                    query_params[key_name] = key_value
+                else:
                     headers[key_name] = key_value
-                # query 位置的 key 在 query_params 中处理
 
     # ==================== 列表后处理 ====================
 
@@ -861,6 +1062,381 @@ class DataSourceService:
                 pass
 
         return (1, text.lower())
+
+    @classmethod
+    def _inject_page_params(
+        cls,
+        params: Dict[str, Any],
+        page_config: Optional[Dict[str, Any]],
+    ) -> tuple:
+        """注入分页参数，返回 (params, page_info)。"""
+        cfg = page_config or {}
+        page_param = (cfg.get('page_param') or 'page').strip() or 'page'
+        page_size_param = (cfg.get('page_size_param') or 'pageSize').strip() or 'pageSize'
+        default_page_size = cfg.get('default_page_size') or 20
+
+        def _to_int(value: Any, fallback: int) -> int:
+            try:
+                if value is None or value == '':
+                    return fallback
+                return int(value)
+            except (TypeError, ValueError):
+                return fallback
+
+        page = _to_int(
+            params.get(page_param, params.get('page')),
+            1,
+        )
+        page_size = _to_int(
+            params.get(page_size_param, params.get('page_size', params.get('pageSize'))),
+            _to_int(default_page_size, 20),
+        )
+        page = max(1, page)
+        page_size = max(1, min(page_size, cls.MAX_ROWS_EXECUTE))
+        offset = (page - 1) * page_size
+
+        merged = dict(params)
+        merged[page_param] = page
+        merged[page_size_param] = page_size
+        # 兼容常见命名；offset/limit 必须按当前页重算覆盖
+        if page_param != 'page':
+            merged['page'] = page
+        if page_size_param not in ('pageSize', 'page_size'):
+            merged['pageSize'] = page_size
+            merged['page_size'] = page_size
+        else:
+            merged['pageSize'] = page_size
+            merged['page_size'] = page_size
+        merged['offset'] = offset
+        merged['limit'] = page_size
+
+        page_info = {
+            'page': page,
+            'page_size': page_size,
+            'offset': offset,
+            'page_param': page_param,
+            'page_size_param': page_size_param,
+        }
+        return merged, page_info
+
+    @classmethod
+    def _sql_has_page_placeholders(
+        cls,
+        sql: str,
+        page_config: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        if not sql:
+            return False
+        cfg = page_config or {}
+        names = {
+            'page',
+            'pagesize',
+            'page_size',
+            'offset',
+            'limit',
+        }
+        for key in (
+            cfg.get('page_param'),
+            cfg.get('page_size_param'),
+        ):
+            name = (key or '').strip()
+            if name:
+                names.add(name.lower())
+        pattern = r':(' + '|'.join(re.escape(n) for n in sorted(names)) + r')\b'
+        return bool(re.search(pattern, sql, flags=re.IGNORECASE))
+
+    @classmethod
+    def _strip_sql_pagination_clause(cls, sql: str) -> str:
+        """去掉末尾 LIMIT/OFFSET（含命名参数），便于包一层 COUNT。"""
+        s = (sql or '').strip().rstrip(';').strip()
+        # 先处理 SQL Server OFFSET ... FETCH
+        s = re.sub(
+            r'\s+OFFSET\s+:?\w+\s+ROWS?\s+FETCH\s+(?:FIRST|NEXT)\s+:?\w+\s+ROWS?\s+ONLY\s*$',
+            '',
+            s,
+            flags=re.IGNORECASE,
+        )
+        # 循环剥离，兼容 LIMIT/OFFSET 任意顺序
+        for _ in range(2):
+            prev = s
+            s = re.sub(
+                r'\s+LIMIT\s+:?\w+(\s*,\s*:?\w+)?\s*$',
+                '',
+                s,
+                flags=re.IGNORECASE,
+            )
+            s = re.sub(
+                r'\s+LIMIT\s+\d+(\s*,\s*\d+)?\s*$',
+                '',
+                s,
+                flags=re.IGNORECASE,
+            )
+            s = re.sub(
+                r'\s+OFFSET\s+:?\w+\s*$',
+                '',
+                s,
+                flags=re.IGNORECASE,
+            )
+            s = re.sub(
+                r'\s+OFFSET\s+\d+\s*$',
+                '',
+                s,
+                flags=re.IGNORECASE,
+            )
+            if s == prev:
+                break
+        return s.strip()
+
+    @classmethod
+    def _build_auto_count_sql(cls, sql: str) -> Optional[str]:
+        stripped = cls._strip_sql_pagination_clause(sql)
+        if not stripped:
+            return None
+        # 子查询别名不加 AS，兼容 Oracle / 达梦
+        return f"SELECT COUNT(*) AS total FROM ({stripped}) _paged_cnt"
+
+    @classmethod
+    def _extract_total_from_count_rows(cls, rows: Any) -> Optional[int]:
+        if not rows:
+            return 0
+        first = rows[0]
+        if isinstance(first, dict):
+            for key in ('total', 'count', 'TOTAL', 'COUNT', 'cnt', 'CNT'):
+                if key in first and first[key] is not None:
+                    try:
+                        return int(first[key])
+                    except (TypeError, ValueError):
+                        continue
+            # 取第一个数值字段
+            for value in first.values():
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    continue
+        return None
+
+    @classmethod
+    async def _run_count_sql(
+        cls,
+        db: AsyncSession,
+        sql: str,
+        params: Dict[str, Any],
+        db_connection: str,
+        db_database: str = '',
+        db_schema: str = '',
+    ) -> Optional[int]:
+        try:
+            rows = await cls._execute_sql_internal(
+                db,
+                sql,
+                params,
+                db_connection=db_connection,
+                db_database=db_database,
+                db_schema=db_schema,
+            )
+            return cls._extract_total_from_count_rows(rows)
+        except Exception as e:
+            logger.warning(f"分页 COUNT 查询失败: {e}")
+            return None
+
+    @classmethod
+    def _should_use_sql_count(
+        cls,
+        sql: str,
+        page_config: Optional[Dict[str, Any]],
+    ) -> tuple:
+        """返回 (needs_count, count_sql)。"""
+        cfg = page_config or {}
+        auto_count = cfg.get('auto_count')
+        if auto_count is None:
+            auto_count = True
+        count_sql = (cfg.get('count_sql') or '').strip()
+        if count_sql:
+            return True, count_sql
+        if auto_count and cls._sql_has_page_placeholders(sql, cfg):
+            built = cls._build_auto_count_sql(sql)
+            if built:
+                return True, built
+        return False, ''
+
+    @classmethod
+    async def _resolve_sql_page_total(
+        cls,
+        db: AsyncSession,
+        source: DataSource,
+        params: Dict[str, Any],
+        page_config: Dict[str, Any],
+        sql_override: Optional[str] = None,
+    ) -> tuple:
+        """返回 (total_or_none, server_paged)。"""
+        sql = (sql_override or source.sql_content or '').strip()
+        needs_count, count_sql = cls._should_use_sql_count(sql, page_config)
+        if not needs_count:
+            return None, False
+
+        db_connection = (source.db_connection or 'default').strip() or 'default'
+        total = await cls._run_count_sql(
+            db,
+            count_sql,
+            params,
+            db_connection=db_connection,
+            db_database=source.db_database or '',
+            db_schema=source.db_schema or '',
+        )
+        return total, True
+
+    @classmethod
+    async def _resolve_sql_page_total_temp(
+        cls,
+        db: AsyncSession,
+        config: Dict[str, Any],
+        params: Dict[str, Any],
+        page_config: Dict[str, Any],
+        sql_override: Optional[str] = None,
+    ) -> tuple:
+        """返回 (total_or_none, server_paged)。"""
+        sql = (sql_override or config.get('sql_content') or '').strip()
+        needs_count, count_sql = cls._should_use_sql_count(sql, page_config)
+        if not needs_count:
+            return None, False
+
+        db_connection = (config.get('db_connection') or 'default').strip() or 'default'
+        total = await cls._run_count_sql(
+            db,
+            count_sql,
+            params,
+            db_connection=db_connection,
+            db_database=config.get('db_database') or '',
+            db_schema=config.get('db_schema') or '',
+        )
+        return total, True
+
+    @classmethod
+    def _extract_paged_items(cls, data: Any, page_config: Optional[Dict[str, Any]]) -> Any:
+        cfg = page_config or {}
+        list_path = (cfg.get('list_path') or '').strip()
+        if isinstance(data, list):
+            return data
+        if not isinstance(data, dict):
+            return []
+        if list_path:
+            return cls._get_nested_value(data, list_path)
+        for key in ('items', 'list', 'records', 'rows', 'data'):
+            if key in data and isinstance(data[key], list):
+                return data[key]
+        return []
+
+    @classmethod
+    def _extract_paged_total(cls, data: Any, page_config: Optional[Dict[str, Any]]) -> Optional[int]:
+        if not isinstance(data, dict):
+            return None
+        cfg = page_config or {}
+        total_path = (cfg.get('total_path') or '').strip()
+        value = None
+        if total_path:
+            value = cls._get_nested_value(data, total_path)
+        else:
+            for key in ('total', 'count', 'totalCount', 'total_count'):
+                if key in data:
+                    value = data[key]
+                    break
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _replace_paged_items(
+        cls,
+        data: Any,
+        items: List[Any],
+        page_config: Optional[Dict[str, Any]],
+    ) -> Any:
+        if not isinstance(data, dict):
+            return items
+        cfg = page_config or {}
+        list_path = (cfg.get('list_path') or '').strip()
+        if not list_path:
+            for key in ('items', 'list', 'records', 'rows', 'data'):
+                if key in data and isinstance(data[key], list):
+                    cloned = dict(data)
+                    cloned[key] = items
+                    return cloned
+            cloned = dict(data)
+            cloned['items'] = items
+            return cloned
+
+        # 仅支持一级路径写回；多级路径回退为整体替换 items 包装
+        if '.' not in list_path:
+            cloned = dict(data)
+            cloned[list_path] = items
+            return cloned
+        return {'items': items, **{k: v for k, v in data.items() if k != list_path}}
+
+    @classmethod
+    def _transform_to_paged(
+        cls,
+        data: Any,
+        page_config: Optional[Dict[str, Any]],
+        page_info: Optional[Dict[str, Any]],
+        total_override: Optional[int] = None,
+        server_paged: bool = False,
+    ) -> Dict[str, Any]:
+        """转换为与在线表单列表一致的分页结构。"""
+        cfg = page_config or {}
+        info = page_info or {'page': 1, 'page_size': 20}
+        page = int(info.get('page') or 1)
+        page_size = int(info.get('page_size') or 20)
+
+        items = cls._extract_paged_items(data, cfg)
+        if not isinstance(items, list):
+            items = [] if items is None else [items]
+
+        total = total_override
+        if total is None:
+            total = cls._extract_paged_total(data, cfg)
+
+        # API 显式配置了 total_path / list_path 时，也视为服务端分页
+        if not server_paged and isinstance(data, dict):
+            if (cfg.get('total_path') or '').strip() or (
+                (cfg.get('list_path') or '').strip() and total is not None
+            ):
+                server_paged = True
+
+        if total is None:
+            if server_paged:
+                # COUNT 失败或 API 未给 total：避免把「当前页」当成全量
+                if len(items) >= page_size:
+                    total = page * page_size + 1
+                else:
+                    total = (page - 1) * page_size + len(items)
+            else:
+                # 无总数：视为完整列表，服务端内存切片（加安全上限）
+                if len(items) > cls.MAX_ROWS_EXECUTE:
+                    logger.warning(
+                        f"分页数据源内存模式结果超过 {cls.MAX_ROWS_EXECUTE} 条，已截断"
+                    )
+                    items = items[:cls.MAX_ROWS_EXECUTE]
+                total = len(items)
+                start = (page - 1) * page_size
+                items = items[start:start + page_size]
+        else:
+            # 已有总数：默认认为 items 已是当前页；若明显是全量则再切片
+            auto_slice = cfg.get('auto_slice')
+            if auto_slice is None:
+                auto_slice = (not server_paged) and len(items) > page_size and len(items) == total
+            if auto_slice:
+                start = (page - 1) * page_size
+                items = items[start:start + page_size]
+
+        return {
+            'items': items,
+            'total': int(total),
+            'page': page,
+            'page_size': page_size,
+        }
 
     @classmethod
     def _apply_list_config(cls, data: Any, list_config: Optional[Dict[str, Any]]) -> Any:
@@ -960,6 +1536,8 @@ class DataSourceService:
             return cls._transform_to_chart_scatter(data, chart_config or {})
         elif result_type == 'chart-heatmap':
             return cls._transform_to_chart_heatmap(data, chart_config or {})
+        elif result_type == 'chart-table':
+            return cls._transform_to_chart_table(data, chart_config or {})
 
         return data
 
@@ -1120,6 +1698,50 @@ class DataSourceService:
             series_data.append([x_index.get(x, 0), y_index.get(y, 0), value])
 
         return {"xAxisData": x_values, "yAxisData": y_values, "seriesData": series_data}
+
+    @classmethod
+    def _transform_to_chart_table(cls, data: List[Dict], config: Dict[str, Any]) -> Dict[str, Any]:
+        """转换为滚动表格数据格式 { header, dataset }"""
+        include_header = config.get('include_header', True)
+
+        if not data:
+            result: Dict[str, Any] = {'dataset': []}
+            if include_header:
+                result['header'] = []
+            return result
+
+        column_fields = config.get('column_fields') or []
+        column_labels = list(config.get('column_labels') or [])
+
+        if not column_fields and data and isinstance(data[0], dict):
+            column_fields = list(data[0].keys())
+
+        while len(column_labels) < len(column_fields):
+            column_labels.append('')
+        column_labels = column_labels[:len(column_fields)]
+
+        # 表头留空时回退为数据字段名
+        resolved_labels = []
+        for i, field in enumerate(column_fields):
+            label = column_labels[i] if i < len(column_labels) else ''
+            if isinstance(label, str) and label.strip():
+                resolved_labels.append(label.strip())
+            else:
+                resolved_labels.append(str(field))
+
+        dataset = []
+        for row in data:
+            if not isinstance(row, dict):
+                continue
+            dataset.append([
+                '' if row.get(field) is None else str(row.get(field, ''))
+                for field in column_fields
+            ])
+
+        result = {'dataset': dataset}
+        if include_header:
+            result['header'] = resolved_labels
+        return result
 
     @classmethod
     def _list_to_tree(
@@ -1370,6 +1992,102 @@ class DataSourceService:
     # ==================== AI SQL 生成 ====================
 
     @classmethod
+    def _build_text_to_sql_node_config(
+        cls,
+        *,
+        user_question: str,
+        db_connection: str,
+        database: str = "",
+        schema_name: str = "",
+        selected_tables: List[str] = None,
+        table_relations: List[Dict[str, Any]] = None,
+        include_table_relations: bool = True,
+        model_id: str = None,
+        conversation_history: List[Dict[str, str]] = None,
+        current_sql: str = "",
+        enable_thinking: bool = True,
+        sql_type: str = "query",
+    ) -> Dict[str, Any]:
+        from ai_platform.nodes.builtin.text_to_sql_node import resolve_sql_type
+
+        return {
+            'user_question': user_question,
+            'db_config': {
+                'dbName': db_connection,
+                'database': database or '',
+                'schema': schema_name or '',
+            },
+            'selected_tables': selected_tables or [],
+            'table_relations': table_relations or [],
+            'include_table_relations': include_table_relations,
+            'model_id': model_id,
+            'conversation_history': conversation_history or [],
+            'current_sql': current_sql or '',
+            'enable_thinking': enable_thinking,
+            'sql_type': resolve_sql_type(sql_type),
+        }
+
+    @classmethod
+    async def ai_generate_sql_stream(
+        cls,
+        db: AsyncSession,
+        *,
+        user_question: str,
+        db_connection: str,
+        database: str = "",
+        schema_name: str = "",
+        selected_tables: List[str] = None,
+        table_fields: Dict[str, List[Dict[str, Any]]] = None,
+        table_relations: List[Dict[str, Any]] = None,
+        include_table_relations: bool = True,
+        model_id: str = None,
+        conversation_history: List[Dict[str, str]] = None,
+        current_sql: str = "",
+        enable_thinking: bool = True,
+        sql_type: str = "query",
+    ):
+        """流式生成 SQL，产出 thought / complete / error 事件"""
+        if not user_question:
+            yield {'type': 'error', 'message': '请输入查询需求'}
+            return
+        if not model_id:
+            yield {'type': 'error', 'message': '请选择 AI 模型'}
+            return
+
+        from ai_platform.nodes.builtin.text_to_sql_node import TextToSqlNode
+        from ai_platform.nodes.base import NodeContext
+
+        node = TextToSqlNode()
+        node.config = cls._build_text_to_sql_node_config(
+            user_question=user_question,
+            db_connection=db_connection,
+            database=database,
+            schema_name=schema_name,
+            selected_tables=selected_tables,
+            table_relations=table_relations,
+            include_table_relations=include_table_relations,
+            model_id=model_id,
+            conversation_history=conversation_history,
+            current_sql=current_sql,
+            enable_thinking=enable_thinking,
+            sql_type=sql_type,
+        )
+        context = NodeContext(
+            workflow_run_id='temp_ai_sql_generation_stream',
+            node_config=node.config,
+            variables={},
+            db_session=db,
+        )
+
+        async for event in node.stream_events_async(context):
+            if event.get('type') == 'complete':
+                sql = str(event.get('sql') or '').strip()
+                event['params'] = (
+                    cls._extract_sql_params(sql) if sql else []
+                )
+            yield event
+
+    @classmethod
     async def ai_generate_sql(
         cls,
         db: AsyncSession,
@@ -1382,6 +2100,10 @@ class DataSourceService:
         table_relations: List[Dict[str, Any]] = None,
         include_table_relations: bool = True,
         model_id: str = None,
+        conversation_history: List[Dict[str, str]] = None,
+        current_sql: str = "",
+        enable_thinking: bool = True,
+        sql_type: str = "query",
     ) -> Dict[str, Any]:
         """
         使用 AI 生成 SQL 语句
@@ -1414,18 +2136,20 @@ class DataSourceService:
         
         # 构建节点配置
         node = TextToSqlNode()
-        node.config = {
-            'user_question': user_question,
-            'db_config': {
-                'dbName': db_connection,
-                'database': database,
-                'schema': schema_name or 'public',
-            },
-            'selected_tables': selected_tables or [],
-            'table_relations': table_relations or [],
-            'include_table_relations': include_table_relations,
-            'model_id': model_id,
-        }
+        node.config = cls._build_text_to_sql_node_config(
+            user_question=user_question,
+            db_connection=db_connection,
+            database=database,
+            schema_name=schema_name,
+            selected_tables=selected_tables,
+            table_relations=table_relations,
+            include_table_relations=include_table_relations,
+            model_id=model_id,
+            conversation_history=conversation_history,
+            current_sql=current_sql,
+            enable_thinking=enable_thinking,
+            sql_type=sql_type,
+        )
         
         # 创建临时的 NodeContext
         context = NodeContext(
@@ -1444,14 +2168,15 @@ class DataSourceService:
             
             sql = result.output.get('sql', '')
             thought = result.output.get('thought', '')
-            
-            # 提取参数定义
             params = cls._extract_sql_params(sql)
-            
+
             return {
                 'sql': sql,
                 'thought': thought,
                 'params': params,
+                'intent': result.output.get('intent', 'code'),
+                'edit_mode': result.output.get('edit_mode'),
+                'replacements': result.output.get('replacements') or [],
             }
         except Exception as e:
             logger.error(f"AI 生成 SQL 失败: {str(e)}")

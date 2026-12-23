@@ -18,6 +18,7 @@ class UserBase(BaseModel):
     mobile: Optional[str] = Field(None, max_length=11, description="手机号")
     avatar: Optional[str] = Field(None, max_length=36, description="头像UUID")
     name: Optional[str] = Field(None, max_length=64, description="真实姓名")
+    title: Optional[str] = Field(None, max_length=128, description="职位")
     gender: int = Field(default=0, ge=0, le=2, description="性别：0-未知, 1-男, 2-女")
     user_type: int = Field(default=1, ge=0, le=2, description="用户类型：0-系统用户, 1-普通用户, 2-外部用户")
     user_status: int = Field(default=1, ge=0, le=2, description="用户状态：0-禁用, 1-正常, 2-锁定")
@@ -27,9 +28,18 @@ class UserBase(BaseModel):
     bio: Optional[str] = Field(None, description="个人简介")
     is_active: bool = Field(default=True, description="是否激活")
     dept_id: Optional[str] = Field(None, description="所属部门ID")
+    post_id: Optional[str] = Field(None, description="所属岗位ID")
     manager_id: Optional[str] = Field(None, description="直属上级ID")
     role_ids: Optional[List[str]] = Field(default=None, description="角色ID列表")
     sort: int = Field(default=0, description="排序")
+
+    @field_validator("dept_id", "post_id", "manager_id", mode="before")
+    @classmethod
+    def validate_optional_id(cls, v):
+        """将空字符串转换为 None"""
+        if v == "" or v is None:
+            return None
+        return v
     
     @field_validator("mobile")
     @classmethod
@@ -81,6 +91,7 @@ class UserUpdate(BaseModel):
     mobile: Optional[str] = Field(None, max_length=11, description="手机号")
     avatar: Optional[str] = Field(None, max_length=36, description="头像UUID")
     name: Optional[str] = Field(None, max_length=64, description="真实姓名")
+    title: Optional[str] = Field(None, max_length=128, description="职位")
     gender: Optional[int] = Field(None, ge=0, le=2, description="性别")
     user_type: Optional[int] = Field(None, ge=0, le=2, description="用户类型")
     user_status: Optional[int] = Field(None, ge=0, le=2, description="用户状态")
@@ -88,11 +99,21 @@ class UserUpdate(BaseModel):
     city: Optional[str] = Field(None, max_length=100, description="所在城市")
     address: Optional[str] = Field(None, max_length=200, description="详细地址")
     bio: Optional[str] = Field(None, description="个人简介")
+    is_superuser: Optional[bool] = Field(None, description="是否超级管理员")
     is_active: Optional[bool] = Field(None, description="是否激活")
     dept_id: Optional[str] = Field(None, description="所属部门ID")
+    post_id: Optional[str] = Field(None, description="所属岗位ID")
     manager_id: Optional[str] = Field(None, description="直属上级ID")
     role_ids: Optional[List[str]] = Field(None, description="角色ID列表")
     sort: Optional[int] = Field(None, description="排序")
+
+    @field_validator("dept_id", "post_id", "manager_id", mode="before")
+    @classmethod
+    def validate_optional_id(cls, v):
+        """将空字符串转换为 None"""
+        if v == "" or v is None:
+            return None
+        return v
     
     @field_validator("mobile")
     @classmethod
@@ -138,6 +159,7 @@ class UserResponse(BaseModel):
     mobile: Optional[str] = None
     avatar: Optional[str] = None
     name: Optional[str] = None
+    title: Optional[str] = None
     gender: int = 0
     gender_display: Optional[str] = None
     user_type: int = 1
@@ -162,6 +184,11 @@ class UserResponse(BaseModel):
     is_deleted: bool = False
     sys_create_datetime: Optional[CSTDatetime] = None
     sys_update_datetime: Optional[CSTDatetime] = None
+    # 仅创建用户接口返回一次，供管理员告知用户
+    initialPassword: Optional[str] = Field(
+        default=None,
+        description="明文初始密码（仅创建时返回）",
+    )
     
     model_config = ConfigDict(from_attributes=True)
 
@@ -207,9 +234,9 @@ class OrgChartChainNode(BaseModel):
 
 
 class UserPasswordResetIn(BaseModel):
-    """重置密码输入"""
+    """重置密码输入（当前用户修改密码）"""
     old_password: str = Field(..., description="旧密码")
-    new_password: str = Field(..., min_length=6, max_length=20, description="新密码")
+    new_password: str = Field(..., min_length=1, max_length=72, description="新密码")
     confirm_password: str = Field(..., description="确认新密码")
     
     @field_validator("confirm_password")
@@ -223,7 +250,17 @@ class UserPasswordResetIn(BaseModel):
 
 class UserPasswordSetIn(BaseModel):
     """管理员设置密码输入"""
-    new_password: str = Field(..., min_length=6, max_length=20, description="新密码")
+    new_password: str = Field(..., min_length=1, max_length=72, description="新密码")
+    confirm_password: Optional[str] = Field(None, description="确认新密码（可选）")
+
+    @field_validator("confirm_password")
+    @classmethod
+    def validate_confirm_password(cls, v, info):
+        if v is None or v == "":
+            return v
+        if info.data.get("new_password") and v != info.data.get("new_password"):
+            raise ValueError("两次输入的密码不一致")
+        return v
 
 
 class UserBatchDeleteIn(BaseModel):

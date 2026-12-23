@@ -21,9 +21,20 @@ import {
   ElTag,
 } from 'element-plus';
 
-import { uploadFile as uploadFileApi } from '#/api/core/file';
+import { ZqDesc, ZqDescItem } from '#/components/zq-desc';
+
+import { uploadFile as uploadFileApi, getFilesInfo } from '#/api/core/file';
 import { requestClient } from '#/api/request';
-import { getFileUrl } from '#/composables/useFileUrl';
+import { IMAGE_PREVIEW_Z_INDEX } from '../shared/imagePreviewZIndex';
+import { getFileUrl, type FormFileContext } from '#/composables/useFileUrl';
+import {
+  buildMappedData,
+  normalizeOcrRecognizeResult,
+  parseExtractedDataFromOcrResult,
+  resolveAiOcrOutputSchema,
+  resolveFillPreviewItems,
+  type OcrRecognizeApiResult,
+} from './ocrFillUtils';
 
 defineOptions({
   name: 'AiImageOcr',
@@ -50,6 +61,8 @@ interface Props {
   height?: number;
   aiOcrConfig?: AiOcrConfig;
   formData?: Record<string, any>;
+  formCode?: string;
+  recordPk?: string;
 }
 
 interface Emits {
@@ -60,6 +73,55 @@ interface Emits {
     data: { extractedData: null | Record<string, any>; rawText: string },
   ): void;
   (e: 'fill-fields', data: Record<string, any>): void;
+}
+
+const formFileContext = computed<FormFileContext | undefined>(() => {
+  if (
+    props.formCode &&
+    props.recordPk != null &&
+    String(props.recordPk).trim() !== ''
+  ) {
+    return { formCode: props.formCode, pk: String(props.recordPk) };
+  }
+  return undefined;
+});
+
+/** 本会话刚上传、尚未入库的 OCR 图片 fileId */
+const sessionLocalFileIds = ref<Set<string>>(new Set());
+
+function markSessionLocalFile(fileId: string) {
+  if (!fileId) return;
+  const next = new Set(sessionLocalFileIds.value);
+  next.add(String(fileId));
+  sessionLocalFileIds.value = next;
+}
+
+async function resolveImageUrl(fileId: string) {
+  const ctx = formFileContext.value;
+  if (!ctx) return getFileUrl(fileId);
+  const url = await getFileUrl(fileId, 3600, ctx);
+  if (url) return url;
+  if (sessionLocalFileIds.value.has(String(fileId))) {
+    return getFileUrl(fileId);
+  }
+  return '';
+}
+
+async function resolveFileMimeType(fileId: string): Promise<string> {
+  const ctx = formFileContext.value;
+  try {
+    if (ctx && !sessionLocalFileIds.value.has(String(fileId))) {
+      const infos = await getFilesInfo([fileId], ctx);
+      return infos?.[0]?.mime_type || '';
+    }
+    const fileInfo = await requestClient.get<{ mime_type?: string }>(
+      `/api/core/file_manager/${fileId}`,
+    );
+    return fileInfo.mime_type || '';
+  } catch (error) {
+    console.warn('Failed to fetch file info:', error);
+    return '';
+  }
 }
 
 // 状态
@@ -75,6 +137,14 @@ const ocrResult = ref<null | {
   extractedData: null | Record<string, any>;
   rawText: string;
 }>(null);
+const fillConfirmVisible = ref(false);
+const pendingFillData = ref<null | Record<string, any>>(null);
+let fillConfirmResolve: ((confirmed: boolean) => void) | null = null;
+
+const fillPreviewItems = computed(() => {
+  if (!pendingFillData.value) return [];
+  return resolveFillPreviewItems(pendingFillData.value, props.aiOcrConfig);
+});
 
 // 文件类型到accept属性的映射
 const FILE_TYPE_ACCEPT_MAP: Record<string, string[]> = {
@@ -182,10 +252,10 @@ const acceptedFileTypesLabel = computed(() => {
   return types.map((t) => labels[t] || t).join(', ');
 });
 
-// 监听 modelValue 变化
+// 监听 modelValue / 业务上下文变化
 watch(
-  () => props.modelValue,
-  async (newValue) => {
+  () => [props.modelValue, props.formCode, props.recordPk] as const,
+  async ([newValue]) => {
     if (!newValue) {
       currentImageId.value = '';
       currentImageUrl.value = '';
@@ -193,19 +263,11 @@ watch(
       return;
     }
     const id = Array.isArray(newValue) ? newValue[0] : newValue;
-    if (id && id !== currentImageId.value) {
-      currentImageId.value = id;
-      currentImageUrl.value = await getFileUrl(id);
-      // 从后端获取文件信息
-      try {
-        const fileInfo = await requestClient.get<{ mime_type?: string }>(
-          `/api/core/file_manager/${id}`,
-        );
-        currentFileMimeType.value = fileInfo.mime_type || '';
-      } catch (error) {
-        console.warn('Failed to fetch file info:', error);
-      }
-    }
+    if (!id) return;
+    // 同 id 但上下文变化时也需要重新拉流
+    currentImageId.value = id;
+    currentImageUrl.value = await resolveImageUrl(id);
+    currentFileMimeType.value = await resolveFileMimeType(id);
   },
   { immediate: true },
 );
@@ -287,6 +349,7 @@ async function uploadAndRecognize(file: File) {
     }
 
     currentImageId.value = response.id;
+    markSessionLocalFile(response.id);
     currentImageUrl.value = await getFileUrl(response.id);
     currentFileMimeType.value = file.type;
     isUploading.value = false;
@@ -306,6 +369,55 @@ async function uploadAndRecognize(file: File) {
   }
 }
 
+function finishFillConfirm(confirmed: boolean) {
+  if (!fillConfirmResolve) return;
+  fillConfirmVisible.value = false;
+  const resolve = fillConfirmResolve;
+  fillConfirmResolve = null;
+  pendingFillData.value = null;
+  resolve(confirmed);
+}
+
+function handleFillConfirm() {
+  finishFillConfirm(true);
+}
+
+function handleFillCancel() {
+  finishFillConfirm(false);
+}
+
+function onFillConfirmClosed() {
+  if (fillConfirmResolve) {
+    finishFillConfirm(false);
+  }
+}
+
+async function confirmManualFill(data: Record<string, any>) {
+  if (props.aiOcrConfig?.confirmMode !== 'manual') {
+    return true;
+  }
+
+  pendingFillData.value = data;
+  fillConfirmVisible.value = true;
+  return new Promise<boolean>((resolve) => {
+    fillConfirmResolve = resolve;
+  });
+}
+
+async function emitFillFields(data: Record<string, any>) {
+  if (!data || !Object.keys(data).length) {
+    ElMessage.warning($t('form-design.aiImageOcr.noFieldsToFill'));
+    return;
+  }
+
+  if (!(await confirmManualFill(data))) {
+    return;
+  }
+
+  emit('fill-fields', data);
+  ElMessage.success($t('form-design.aiImageOcr.fillSuccess'));
+}
+
 // AI 识别文件
 async function recognizeImage(fileId: string) {
   if (!props.aiOcrConfig?.enabled) return;
@@ -318,12 +430,9 @@ async function recognizeImage(fileId: string) {
       fileId,
     };
 
-    // 如果有结构化输出配置
-    if (
-      props.aiOcrConfig.outputSchema &&
-      props.aiOcrConfig.outputSchema.length > 0
-    ) {
-      requestData.outputSchema = props.aiOcrConfig.outputSchema;
+    const outputSchema = resolveAiOcrOutputSchema(props.aiOcrConfig);
+    if (outputSchema.length > 0) {
+      requestData.outputSchema = outputSchema;
     }
 
     // 如果有自定义提示词
@@ -332,12 +441,12 @@ async function recognizeImage(fileId: string) {
     }
 
     // 调用 OCR API
-    const result = await requestClient.post<{
-      error: null | string;
-      extractedData: null | Record<string, any>;
-      rawText: null | string;
-      success: boolean;
-    }>('/api/core/file_manager/ocr/recognize', requestData);
+    const result = normalizeOcrRecognizeResult(
+      await requestClient.post<OcrRecognizeApiResult>(
+        '/api/core/file_manager/ocr/recognize',
+        requestData,
+      ),
+    );
 
     if (!result.success) {
       throw new Error(
@@ -347,15 +456,16 @@ async function recognizeImage(fileId: string) {
 
     ocrResult.value = {
       rawText: result.rawText || '',
-      extractedData: result.extractedData,
+      extractedData: parseExtractedDataFromOcrResult(result),
     };
 
     emit('ocr-success', ocrResult.value);
 
-    if (result.extractedData) {
-      applyFieldMapping(result.extractedData);
+    const extractedData = ocrResult.value.extractedData;
+    if (extractedData) {
+      await applyFieldMapping(extractedData);
     } else {
-      ElMessage.success($t('form-design.aiImageOcr.recognizeSuccess'));
+      ElMessage.warning($t('form-design.aiImageOcr.noStructuredData'));
     }
   } catch (error: any) {
     console.error('OCR failed:', error);
@@ -368,24 +478,9 @@ async function recognizeImage(fileId: string) {
 }
 
 // 应用字段映射
-function applyFieldMapping(extractedData: Record<string, any>) {
-  if (!props.aiOcrConfig?.fieldMapping?.length) {
-    // 没有配置映射，直接发送原始数据
-    emit('fill-fields', extractedData);
-    ElMessage.success($t('form-design.aiImageOcr.fillSuccess'));
-    return;
-  }
-
-  const mappedData: Record<string, any> = {};
-  for (const mapping of props.aiOcrConfig.fieldMapping) {
-    const value = extractedData[mapping.source];
-    if (value !== undefined) {
-      mappedData[mapping.target] = value;
-    }
-  }
-
-  emit('fill-fields', mappedData);
-  ElMessage.success($t('form-design.aiImageOcr.fillSuccess'));
+async function applyFieldMapping(extractedData: Record<string, any>) {
+  const mappedData = buildMappedData(extractedData, props.aiOcrConfig);
+  await emitFillFields(mappedData);
 }
 
 // 预览图片
@@ -544,12 +639,14 @@ async function handleReRecognize() {
     </div>
 
     <!-- 图片预览 -->
-    <ElImageViewer
-      v-if="previewVisible && isImageFile"
-      :url-list="[currentImageUrl]"
-      :z-index="3000"
-      @close="previewVisible = false"
-    />
+    <Teleport to="body">
+      <ElImageViewer
+        v-if="previewVisible && isImageFile"
+        :url-list="[currentImageUrl]"
+        :z-index="IMAGE_PREVIEW_Z_INDEX"
+        @close="previewVisible = false"
+      />
+    </Teleport>
 
     <!-- PDF预览对话框 -->
     <ElDialog
@@ -563,6 +660,45 @@ async function handleReRecognize() {
         :src="`${currentImageUrl}#toolbar=0&navpanes=0&scrollbar=1`"
         style="width: 100%; height: 70vh; border: none"
       ></iframe>
+    </ElDialog>
+
+    <!-- 手动确认填充 -->
+    <ElDialog
+      v-model="fillConfirmVisible"
+      :title="$t('form-design.aiImageOcr.confirmTitle')"
+      width="520px"
+      class="ocr-fill-confirm-dialog"
+      :close-on-click-modal="false"
+      append-to-body
+      destroy-on-close
+      @closed="onFillConfirmClosed"
+    >
+      <div class="confirm-content">
+        <div class="confirm-header">
+          <Sparkles class="confirm-icon" />
+          <p class="confirm-hint">
+            {{ $t('form-design.aiImageOcr.confirmHint') }}
+          </p>
+        </div>
+        <ZqDesc :column="1" class="fill-preview-desc">
+          <ZqDescItem
+            v-for="item in fillPreviewItems"
+            :key="item.key"
+            :label="item.label"
+          >
+            {{ item.value }}
+          </ZqDescItem>
+        </ZqDesc>
+      </div>
+      <template #footer>
+        <ElButton @click="handleFillCancel">
+          {{ $t('common.cancel') }}
+        </ElButton>
+        <ElButton type="primary" @click="handleFillConfirm">
+          <Sparkles class="confirm-btn-icon" />
+          {{ $t('form-design.aiImageOcr.confirmFill') }}
+        </ElButton>
+      </template>
     </ElDialog>
   </div>
 </template>
@@ -760,37 +896,57 @@ async function handleReRecognize() {
 }
 
 .confirm-content {
-  .extracted-data {
-    max-height: 300px;
-    overflow-y: auto;
-    text-align: left;
-    padding: 12px;
-    background: var(--el-fill-color-light);
-    border-radius: 4px;
-
-    .data-item {
-      display: flex;
-      padding: 8px 0;
-      border-bottom: 1px solid var(--el-border-color-lighter);
-
-      &:last-child {
-        border-bottom: none;
-      }
-
-      .data-label {
-        flex-shrink: 0;
-        width: 120px;
-        font-weight: 500;
-        color: var(--el-text-color-secondary);
-      }
-
-      .data-value {
-        flex: 1;
-        color: var(--el-text-color-primary);
-        word-break: break-all;
-      }
-    }
+  .confirm-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: linear-gradient(
+      135deg,
+      var(--el-color-primary-light-9),
+      var(--el-fill-color-lighter)
+    );
   }
+
+  .confirm-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+    font-size: 18px;
+    color: var(--el-color-primary);
+  }
+
+  .confirm-hint {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--el-text-color-regular);
+  }
+
+  .fill-preview-desc {
+    width: 100%;
+  }
+}
+
+:deep(.ocr-fill-confirm-dialog) {
+  .el-dialog__header {
+    margin-right: 0;
+    padding-bottom: 8px;
+  }
+
+  .el-dialog__body {
+    padding-top: 8px;
+  }
+
+  .el-dialog__footer {
+    padding-top: 8px;
+  }
+}
+
+.confirm-btn-icon {
+  margin-right: 4px;
+  font-size: 14px;
 }
 
 @keyframes sparkle {

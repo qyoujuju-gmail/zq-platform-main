@@ -8,6 +8,7 @@ import type {
   LayoutHeaderMenuAlignType,
   LayoutHeaderModeType,
   LayoutType,
+  LightBackgroundType,
   LoginExpiredModeType,
   NavigationStyleType,
   PageTransitionType,
@@ -244,6 +245,64 @@ interface ThemePreferences {
   colorSuccess: string;
   /** 警告色 */
   colorWarning: string;
+  /** 浅色背景渐变角度（度） */
+  lightBackgroundAngle: number;
+  /** 浅色背景渐变起始色（custom 时使用） */
+  lightBackgroundFrom: string;
+  /** 浅色背景渐变结束色（custom 时使用） */
+  lightBackgroundTo: string;
+  /** 浅色背景渐变类型 */
+  lightBackgroundType: LightBackgroundType;
+  /** 深色背景渐变角度（度） */
+  darkBackgroundAngle: number;
+  /** 深色背景渐变起始色（custom 时使用） */
+  darkBackgroundFrom: string;
+  /** 深色背景渐变结束色（custom 时使用） */
+  darkBackgroundTo: string;
+  /** 深色背景渐变类型 */
+  darkBackgroundType: LightBackgroundType;
+  /** 是否开启毛玻璃布局（顶栏/侧栏/标签栏半透明模糊） */
+  glassLayout: boolean;
+  /** 毛玻璃布局高斯模糊半径 px（默认 20） */
+  glassBlur: number;
+  /** 毛玻璃标签栏不透明度 0-100 */
+  glassOpacity: number;
+  /** 毛玻璃侧栏不透明度 0-100 */
+  glassSidebarOpacity: number;
+  /** 是否开启卡片毛玻璃 */
+  glassCard: boolean;
+  /** 卡片毛玻璃高斯模糊半径 px（默认 20） */
+  glassCardBlur: number;
+  /** 毛玻璃 --el-bg-color 不透明度 0-100 */
+  glassElBgOpacity: number;
+  /** 毛玻璃 --el-bg-color-page 不透明度 0-100 */
+  glassElBgPageOpacity: number;
+  /** 毛玻璃 --el-fill-color-blank 不透明度 0-100 */
+  glassElFillBlankOpacity: number;
+  /** 毛玻璃 --el-card-bg-color 不透明度 0-100 */
+  glassCardOpacity: number;
+  /** 毛玻璃 .bg-background 不透明度 0-100 */
+  glassBgOpacity: number;
+  /** 是否开启遮罩层毛玻璃（弹层 / 浮层） */
+  glassOverlay: boolean;
+  /** 遮罩层毛玻璃高斯模糊半径 px（默认 20） */
+  glassOverlayBlur: number;
+  /** 毛玻璃 .el-overlay 不透明度 0-100（默认 72） */
+  glassOverlayOpacity: number;
+  /** 毛玻璃 .el-popper 不透明度 0-100（默认 80） */
+  glassPopperOpacity: number;
+  /** 毛玻璃 .el-message 不透明度 0-100（默认 80） */
+  glassMessageOpacity: number;
+  /** 毛玻璃 .el-notification 不透明度 0-100（默认 80） */
+  glassNotificationOpacity: number;
+  /** 毛玻璃 .el-loading-mask 不透明度 0-100（默认 72） */
+  glassLoadingOpacity: number;
+  /** 侧栏与标签栏阴影开关（默认关闭） */
+  layoutShadow: boolean;
+  /** 侧栏与标签栏阴影模糊半径 px */
+  layoutShadowBlur: number;
+  /** 侧栏与标签栏阴影强度 0-100 */
+  layoutShadowIntensity: number;
   /** 当前主题 */
   mode: ThemeModeType;
   /** 圆角 */

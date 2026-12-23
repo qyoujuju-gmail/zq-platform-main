@@ -27,8 +27,24 @@
   "createFailed": "{failed} 個權限創建失敗：{errors}",
   "createError": "創建權限失敗",
   "getRoutesFailed": "獲取路由列表失敗",
+  "getExistingPermissionsFailed": "獲取已有權限失敗，已添加標記可能不完整",
   "autoGenerateApi": "自動生成API權限",
   "quickAddApiPermission": "快速添加API權限",
+  "alreadyAdded": "已添加",
+  "hideAlreadyAdded": "隱藏已添加",
+  "selectUnaddedRoute": "請選擇尚未添加的接口",
+  "codeAlreadyExistsInMenu": "權限編碼已存在: {codes}",
+  "duplicateNameInSelection": "權限名稱重複: {names}",
+  "duplicateCodeCannotFix": "權限編碼重複: {codes}（路徑段不足，無法自動修復）",
+  "selectPathSegment": "選擇路徑段",
+  "selectAll": "全選",
+  "unselectAll": "取消全選",
+  "noRoutes": "暫無路由資料",
+  "routeListStats": "共 {total} 個，已添加 {added} 個，已選 {selected} 個",
+  "noneCreatedAllSkipped": "所選接口均已添加，未創建新權限",
+  "nameDuplicate": "權限名稱重複",
+  "codeDuplicate": "權限編碼重複",
+  "codeExists": "該編碼已在當前菜單使用",
   "dataScope": "數據範圍",
   "dataScopes": {
     "all": "全部數據",
@@ -66,9 +82,9 @@
   },
   "validationErrors": {
     "nameRequired": "權限名稱不能為空",
-    "nameMaxLength": "權限名稱最長64個字符",
+    "nameMaxLength": "權限名稱最長225個字符",
     "codeRequired": "權限編碼不能為空",
-    "codeMaxLength": "權限編碼最長64個字符",
+    "codeMaxLength": "權限編碼最長225個字符",
     "codeFormat": "權限編碼只能包含字母、數字、下劃線和冒號"
   }
 }

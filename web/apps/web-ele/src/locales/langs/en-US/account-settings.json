@@ -1,3 +1,19 @@
 {
-  "passwordLengthHint": "Password length must be 6-20 characters"
+  "passwordLengthHint": "Password must be 6-64 characters",
+  "passwordLengthHintBasic": "Password must be {0}-{1} characters",
+  "passwordHintLength": "Length {0}-{1}",
+  "passwordHintLowercase": "include a lowercase letter",
+  "passwordHintUppercase": "include an uppercase letter",
+  "passwordHintDigit": "include a digit",
+  "passwordHintSpecial": "include a special character",
+  "passwordHintNoUsername": "must not contain the username",
+  "passwordErrorMinLength": "Password must be at least {0} characters",
+  "passwordErrorMaxLength": "Password must be at most {0} characters",
+  "passwordErrorLowercase": "Password must include a lowercase letter",
+  "passwordErrorUppercase": "Password must include an uppercase letter",
+  "passwordErrorDigit": "Password must include a digit",
+  "passwordErrorSpecial": "Password must include a special character",
+  "passwordErrorUsername": "Password must not contain the username",
+  "passwordErrorBcryptBytes": "Password is too long for storage hashing; please use a shorter one",
+  "passwordErrorEncryptBytes": "Password is too long to encrypt for login; please use a shorter one"
 }

@@ -101,6 +101,15 @@ async def create_menu(
         parent = await MenuService.get_by_id(db, data.parent_id)
         if not parent:
             raise HTTPException(status_code=400, detail="父菜单不存在")
+
+    try:
+        await MenuService.validate_system_nesting(
+            db,
+            is_system=bool(data.is_system),
+            parent_id=data.parent_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     
     menu = await MenuService.create(db, data)
     await MenuService.invalidate_cache()
@@ -134,7 +143,7 @@ async def get_route_tree(
     - 普通用户获取其角色关联的菜单
     - 如果提供 application_code：
       - dev_mode=true（开发模式）：只返回系统菜单（is_system=true）
-      - dev_mode=false（正常模式）：只返回该应用的专属菜单（application_id=app.id）
+      - dev_mode=false（正常模式）：返回该应用专属菜单，并补全其系统祖先脚手架目录
     """
     # 获取用户所有角色关联的菜单ID列表（多对多）
     role_menu_ids = None
@@ -442,6 +451,24 @@ async def update_menu(
         ancestor_ids = [a.id for a in ancestors]
         if menu.id in ancestor_ids:
             raise HTTPException(status_code=400, detail="不能将子菜单设置为父菜单，会形成循环引用")
+
+    update_data = data.model_dump(exclude_unset=True)
+    effective_is_system = (
+        update_data["is_system"] if "is_system" in update_data else menu.is_system
+    )
+    effective_parent_id = (
+        update_data["parent_id"] if "parent_id" in update_data else menu.parent_id
+    )
+
+    try:
+        await MenuService.validate_system_nesting(
+            db,
+            is_system=bool(effective_is_system),
+            parent_id=effective_parent_id,
+            menu_id=menu_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     
     updated_menu = await MenuService.update(db, menu_id, data)
     await MenuService.invalidate_cache()
@@ -454,7 +481,7 @@ async def update_menu(
 @router.delete("/{menu_id}", response_model=ResponseModel, summary="删除菜单")
 async def delete_menu(
     menu_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """

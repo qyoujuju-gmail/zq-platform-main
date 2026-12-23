@@ -57,7 +57,10 @@
   "fullPathKey": "完整路徑作為Key",
   "fullPathKeyHelp": "設為「否」時，路徑參數變化不會刷新組件（適用於帶動態參數的頁面）",
   "isSystem": "系統菜單",
-  "isSystemHelp": "系統菜單在所有應用（主應用和子應用）中都可見",
+  "isSystemHelp": "系統目錄可作為共享腳手架，其下可掛各應用菜單；系統菜單不能掛在應用菜單下。開發模式（/app-dev）展示系統菜單，正式子應用（/app）展示應用菜單並自動帶上系統祖先目錄。",
   "appMenu": "應用菜單",
-  "systemMenu": "系統菜單"
+  "systemMenu": "系統菜單",
+  "systemScaffold": "系統",
+  "hasAppChildren": "含應用",
+  "hasAppChildrenHint": "該目錄下仍有應用菜單（請在「應用菜單」Tab 中查看）。刪除前需先處理這些子菜單。"
 }

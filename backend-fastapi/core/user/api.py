@@ -42,12 +42,13 @@ async def create_user(data: UserCreate, db: AsyncSession = Depends(get_db)):
         if not await UserService.check_unique(db, field="mobile", value=data.mobile):
             raise HTTPException(status_code=400, detail="手机号已存在")
 
-    user = await UserService.create(db=db, data=data)
+    user, initial_password = await UserService.create(db=db, data=data)
 
-    # 构建响应并添加 role_ids
+    # 构建响应并添加 role_ids / 初始密码（仅创建时返回一次）
     user_dict = _build_user_response(user).model_dump()
     role_ids = await UserService.get_user_role_ids(db, user.id)
     user_dict['role_ids'] = role_ids
+    user_dict['initialPassword'] = initial_password
     return user_dict
 
 
@@ -63,6 +64,7 @@ async def get_user_list(
         user_status: Optional[int] = Query(None, alias="user_status", description="用户状态"),
         user_type: Optional[int] = Query(None, alias="user_type", description="用户类型"),
         dept_id: Optional[str] = Query(None, alias="dept_ids", description="部门ID"),
+        ids: Optional[str] = Query(None, description="用户ID列表（逗号分隔，供用户选择器候选白名单）"),
         db: AsyncSession = Depends(get_db)
 ):
     """获取用户列表（分页）"""
@@ -83,6 +85,10 @@ async def get_user_list(
         filters.append(User.user_type == user_type)
     if dept_id:
         filters.append(User.dept_id == dept_id)
+    if ids:
+        id_list = [item.strip() for item in ids.split(',') if item.strip()]
+        if id_list:
+            filters.append(User.id.in_(id_list))
 
     items, total = await UserService.get_list(db, page=page, page_size=page_size, filters=filters)
 
@@ -152,8 +158,15 @@ async def import_user_excel(
         raise HTTPException(status_code=400, detail="只支持.xlsx格式")
 
     content = await file.read()
-    success, fail = await UserService.import_from_excel(db, content)
-    return ResponseModel(message=f"成功{success}条，失败{fail}条", data={"success": success, "fail": fail})
+    success, fail, initial_password = await UserService.import_from_excel(db, content)
+    return ResponseModel(
+        message=f"成功{success}条，失败{fail}条",
+        data={
+            "success": success,
+            "fail": fail,
+            "initialPassword": initial_password,
+        },
+    )
 
 
 @router.get("/check/unique", response_model=ResponseModel, summary="检查用户唯一性")
@@ -280,10 +293,11 @@ async def reset_user_password(
         db: AsyncSession = Depends(get_db)
 ):
     """管理员重置用户密码"""
-    success = await UserService.reset_password(db, user_id, data.new_password)
+    success, message = await UserService.reset_password(db, user_id, data.new_password)
     if not success:
-        raise HTTPException(status_code=404, detail="用户不存在")
-    return ResponseModel(message="密码重置成功")
+        status_code = 404 if message == "用户不存在" else 400
+        raise HTTPException(status_code=status_code, detail=message)
+    return ResponseModel(message=message)
 
 
 @router.post("/change-password", response_model=ResponseModel, summary="当前用户修改密码")
@@ -420,7 +434,7 @@ async def update_user(user_id: str, data: UserUpdate, db: AsyncSession = Depends
 @router.delete("/{user_id}", response_model=ResponseModel, summary="删除用户")
 async def delete_user(
         user_id: str,
-        hard: bool = Query(default=False, description="是否物理删除"),
+        hard: bool = Query(default=True, description="是否物理删除"),
         db: AsyncSession = Depends(get_db)
 ):
     """删除用户"""
@@ -451,6 +465,7 @@ def _build_user_response(user) -> UserResponse:
         mobile=user.mobile,
         avatar=user.avatar,
         name=user.name,
+        title=user.title,
         gender=user.gender if user.gender is not None else 0,
         gender_display=user.get_gender_display(),
         user_type=user.user_type if user.user_type is not None else 1,

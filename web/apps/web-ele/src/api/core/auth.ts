@@ -1,5 +1,10 @@
 import { baseRequestClient, requestClient } from '#/api/request';
 
+import {
+  encryptLoginPassword,
+  type LoginPublicKeyInfo,
+} from '#/utils/login-password-crypto';
+
 export namespace AuthApi {
   /** 登录接口参数 */
   export interface LoginParams {
@@ -12,6 +17,8 @@ export namespace AuthApi {
   export interface LoginCaptchaStatusResult {
     captchaRequired: boolean;
   }
+
+  export type LoginPublicKeyResult = LoginPublicKeyInfo;
 
   /** 登录接口返回值 */
   export interface LoginResult {
@@ -42,13 +49,80 @@ export namespace AuthApi {
 }
 
 /**
+ * 获取登录密码加密公钥
+ */
+export async function getLoginPublicKeyApi() {
+  return requestClient.get<AuthApi.LoginPublicKeyResult>(
+    '/api/core/auth/login/public-key',
+    { skipTokenRefresh: true },
+  );
+}
+
+/**
+ * 按需加密登录密码后提交
+ */
+export async function prepareLoginPassword(password: string): Promise<string> {
+  let keyInfo: AuthApi.LoginPublicKeyResult;
+  try {
+    keyInfo = await getLoginPublicKeyApi();
+  } catch {
+    throw new Error('LOGIN_PUBLIC_KEY_MISSING');
+  }
+  if (!keyInfo?.enabled) {
+    return password;
+  }
+  if (!keyInfo.publicKey) {
+    throw new Error('LOGIN_PUBLIC_KEY_MISSING');
+  }
+  try {
+    return await encryptLoginPassword(password, keyInfo.publicKey);
+  } catch (error: any) {
+    if (
+      error?.message === 'WEB_CRYPTO_UNAVAILABLE' ||
+      error?.message === 'PASSWORD_TOO_LONG_FOR_ENCRYPT'
+    ) {
+      throw error;
+    }
+    throw new Error('LOGIN_PASSWORD_ENCRYPT_FAILED');
+  }
+}
+
+/**
  * 登录
  */
 export async function loginApi(data: AuthApi.LoginParams) {
-  return requestClient.post<AuthApi.LoginResult>('/api/core/login', data, {
-    skipTokenRefresh: true,
-    skipErrorMessage: true,
-  });
+  const password = data.password
+    ? await prepareLoginPassword(data.password)
+    : data.password;
+  return requestClient.post<AuthApi.LoginResult>(
+    '/api/core/login',
+    { ...data, password },
+    {
+      skipTokenRefresh: true,
+      skipErrorMessage: true,
+    },
+  );
+}
+
+/**
+ * 获取密码复杂度策略
+ */
+export async function getPasswordPolicyApi() {
+  return requestClient.get<PasswordPolicyResult>(
+    '/api/core/auth/password-policy',
+  );
+}
+
+export interface PasswordPolicyResult {
+  enableLoginPasswordEncrypt?: boolean;
+  enablePasswordComplexity?: boolean;
+  minLength?: number;
+  maxLength?: number;
+  requireUppercase?: boolean;
+  requireLowercase?: boolean;
+  requireDigit?: boolean;
+  requireSpecialChar?: boolean;
+  forbidUsername?: boolean;
 }
 
 /**

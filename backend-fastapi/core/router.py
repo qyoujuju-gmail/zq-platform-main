@@ -20,7 +20,6 @@ from core.server_monitor.api import router as server_monitor_router
 from core.database_monitor.api import router as database_monitor_router
 from core.redis_manager.api import router as redis_manager_router
 from core.database_manager.api import router as database_manager_router
-from core.database_connection.api import router as database_connection_router
 from core.message.api import router as message_router
 from core.message.api import announcement_router
 from core.login_log.api import router as login_log_router
@@ -41,6 +40,7 @@ from core.api_token.api import router as api_token_router
 from core.dingtalk_sync.api import router as dingtalk_sync_router
 from core.wecom_sync.api import router as wecom_sync_router
 from core.feishu_sync.api import router as feishu_sync_router
+from core.fonts.api import router as fonts_router
 
 
 router = APIRouter()
@@ -64,7 +64,6 @@ router.include_router(server_monitor_router)
 router.include_router(database_monitor_router)
 router.include_router(redis_manager_router)
 router.include_router(database_manager_router)
-router.include_router(database_connection_router)
 router.include_router(message_router)
 router.include_router(announcement_router)
 router.include_router(login_log_router)
@@ -82,4 +81,5 @@ router.include_router(api_token_router)
 router.include_router(dingtalk_sync_router)
 router.include_router(wecom_sync_router)
 router.include_router(feishu_sync_router)
+router.include_router(fonts_router)
 

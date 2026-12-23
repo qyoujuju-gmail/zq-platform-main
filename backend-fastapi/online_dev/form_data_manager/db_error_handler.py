@@ -129,7 +129,7 @@ def translate_db_error_message(message: str, *, fallback: str = "执行失败") 
     """
     将第三方连接返回的纯文本数据库错误转为业务异常。
 
-    ExternalConnectionAdapter 经 database_manager 执行 SQL 时，
+    ManagerConnectionAdapter 经 database_manager 执行 SQL 时，
     底层异常会被捕获为 {success: false, message: str(e)} 字符串，
     需经此函数再走 translate_db_error 的字符串匹配逻辑。
     """
@@ -225,7 +225,10 @@ def _handle_integrity_error(
     """处理 IntegrityError 的各种子类型"""
 
     # --- 唯一约束 ---
-    if any(kw in msg for kw in ("unique", "duplicate key", "duplicate entry", "uniqueviolation")):
+    if any(kw in msg for kw in (
+        "unique", "duplicate key", "duplicate entry", "uniqueviolation",
+        "ora-00001", "违反唯一", "unique constraint",
+    )):
         fields = _extract_unique_fields(orig_msg)
         constraint = _extract_constraint(orig_msg)
         if fields:

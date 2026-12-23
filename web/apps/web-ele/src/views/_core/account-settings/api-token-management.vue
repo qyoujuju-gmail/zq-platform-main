@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { ApiTokenApi } from '#/api/core/api-token';
 
 import { computed, onMounted, ref } from 'vue';
@@ -25,7 +26,6 @@ import {
   getApiTokenListApi,
   revokeApiTokenApi,
 } from '#/api/core/api-token';
-import { ZqDialog } from '#/components/zq-dialog';
 
 defineOptions({ name: 'ApiTokenManagement' });
 

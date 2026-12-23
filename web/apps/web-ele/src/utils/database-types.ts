@@ -145,8 +145,6 @@ export interface MappedTableField {
   primaryKey: boolean;
   unique: boolean;
   comment?: string;
-  /** 数据库原列名（新增行为 undefined），用于把「改名」与「删一列加一列」区分开 */
-  originalName?: string;
 }
 
 /** 将 SQL Server INFORMATION_SCHEMA 默认值格式规范化为可读形式，如 ((0)) -> 0 */
@@ -159,7 +157,14 @@ export function normalizeColumnDefault(
   }
 
   const db = (dbType || '').toLowerCase();
-  if (db !== 'sqlserver' && db !== 'mssql' && db !== 'sql server') {
+  if (
+    db !== 'sqlserver' &&
+    db !== 'mssql' &&
+    db !== 'sql server' &&
+    db !== 'azure_sql' &&
+    db !== 'azuresql' &&
+    db !== 'azure sql'
+  ) {
     return defaultValue.trim() || undefined;
   }
 
@@ -206,8 +211,6 @@ export function mapDbColumnToField(
     primaryKey: col.is_primary_key,
     unique: col.is_unique,
     comment: col.description ?? undefined,
-    // 记下原列名：用户把 name 改掉时，靠它识别为「改名」而不是「删一列加一列」
-    originalName: col.column_name,
   };
 }
 
@@ -230,6 +233,7 @@ const DB_TYPE_TO_COMMON_TYPE: Record<string, string> = {
   'timestamp with time zone': 'datetime',
   timestamptz: 'datetime',
   bool: 'boolean',
+  json: 'json',
   jsonb: 'json',
   'character varying': 'varchar',
   character: 'char',
@@ -255,6 +259,11 @@ const DB_TYPE_TO_COMMON_TYPE: Record<string, string> = {
   binary_float: 'float',
   binary_double: 'double',
   'timestamp(6)': 'datetime',
+
+  // 达梦类型映射（JSON 列底层可能为 BLOB，后端会通过 ALL_JSON_COLUMNS 覆写为 JSON）
+  int: 'int',
+  bigint: 'bigint',
+  smallint: 'smallint',
 };
 
 /**
@@ -365,6 +374,23 @@ const COMMON_TYPE_TO_DB_TYPE: Record<string, Record<string, string>> = {
     date: 'DATE',
     time: 'TIMESTAMP',
   },
+  dameng: {
+    int: 'INT',
+    bigint: 'BIGINT',
+    smallint: 'SMALLINT',
+    float: 'FLOAT',
+    double: 'DOUBLE',
+    datetime: 'TIMESTAMP',
+    boolean: 'BIT',
+    json: 'JSON',
+    varchar: 'VARCHAR2',
+    char: 'CHAR',
+    text: 'CLOB',
+    decimal: 'DECIMAL',
+    numeric: 'NUMBER',
+    date: 'DATE',
+    time: 'TIME',
+  },
 };
 
 /**
@@ -378,8 +404,17 @@ export function mapToDbType(commonType: string, dbType: string): string {
 
   const lowerCommonType = commonType.toLowerCase().trim();
   let lowerDbType = dbType.toLowerCase().trim();
-  if (lowerDbType === 'mssql' || lowerDbType === 'sql server') {
+  if (
+    lowerDbType === 'mssql' ||
+    lowerDbType === 'sql server' ||
+    lowerDbType === 'azure_sql' ||
+    lowerDbType === 'azuresql' ||
+    lowerDbType === 'azure sql'
+  ) {
     lowerDbType = 'sqlserver';
+  }
+  if (lowerDbType === 'dm' || lowerDbType === 'dm8' || lowerDbType === 'dameng') {
+    lowerDbType = 'dameng';
   }
 
   // 获取对应数据库的映射表，默认使用 PostgreSQL

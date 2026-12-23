@@ -170,6 +170,10 @@ class OpenAIProvider(BaseLLMProvider):
         tool_calls = None
         if choice.message.tool_calls:
             tool_calls = self._parse_tool_calls(choice.message.tool_calls)
+
+        reasoning_content = getattr(choice.message, 'reasoning_content', None) or ''
+        if not reasoning_content and hasattr(choice.message, 'model_dump'):
+            reasoning_content = choice.message.model_dump().get('reasoning_content') or ''
         
         return LLMResponse(
             content=choice.message.content or '',
@@ -179,6 +183,7 @@ class OpenAIProvider(BaseLLMProvider):
             total_tokens=usage.total_tokens if usage else 0,
             finish_reason=choice.finish_reason or '',
             raw_response=response.model_dump(),
+            reasoning_content=reasoning_content,
             tool_calls=tool_calls,
         )
     
@@ -226,6 +231,7 @@ class OpenAIProvider(BaseLLMProvider):
             if chunk.choices:
                 choice = chunk.choices[0]
                 delta = choice.delta
+                reasoning_delta = getattr(delta, 'reasoning_content', None) or ''
                 
                 # 处理工具调用增量
                 tool_call_delta = None
@@ -254,6 +260,7 @@ class OpenAIProvider(BaseLLMProvider):
                 
                 yield LLMStreamChunk(
                     content=delta.content or '',
+                    reasoning_content=reasoning_delta,
                     is_finished=choice.finish_reason is not None,
                     finish_reason=choice.finish_reason or '',
                     tool_calls=tool_calls,
@@ -332,6 +339,7 @@ class OpenAIProvider(BaseLLMProvider):
             if chunk.choices:
                 choice = chunk.choices[0]
                 delta = choice.delta
+                reasoning_delta = getattr(delta, 'reasoning_content', None) or ''
                 
                 # 处理工具调用增量
                 tool_call_delta = None
@@ -360,6 +368,7 @@ class OpenAIProvider(BaseLLMProvider):
                 
                 yield LLMStreamChunk(
                     content=delta.content or '',
+                    reasoning_content=reasoning_delta,
                     is_finished=choice.finish_reason is not None,
                     finish_reason=choice.finish_reason or '',
                     tool_calls=tool_calls,

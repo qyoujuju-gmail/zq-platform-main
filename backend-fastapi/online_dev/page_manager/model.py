@@ -17,6 +17,7 @@ class PageMeta(BaseModel):
 
     name = Column(String(100), nullable=False, comment="页面名称")
     code = Column(String(100), unique=True, nullable=False, comment="页面编码")
+    page_type = Column(String(20), default="dashboard", nullable=False, index=True, comment="页面类型: dashboard/custom")
     category = Column(String(50), default="", comment="分类")
     description = Column(Text, default="", comment="描述")
     status = Column(String(20), default="draft", index=True, comment="状态: draft/published")

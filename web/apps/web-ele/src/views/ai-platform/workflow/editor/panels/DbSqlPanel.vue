@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import type { SqlAiConfig } from '#/api/core/data-source';
 
-import { Maximize2, Plus, Trash2 } from '@vben/icons';
+import { computed, ref, watch } from 'vue';
+
+import { Maximize2 } from '@vben/icons';
 import { $t } from '@vben/locales';
 
 import {
@@ -10,20 +12,12 @@ import {
   ElForm,
   ElFormItem,
   ElInput,
-  ElOption,
   ElRadioButton,
   ElRadioGroup,
-  ElSelect,
-  ElTooltip,
 } from 'element-plus';
 
-import { CodeEditor } from '#/components/zq-form/code-editor';
-import { ZqDialog } from '#/components/zq-dialog';
-import { getParamTypeOptions } from '#/views/_core/data-source/data';
-
-import SmartInput from '../components/SmartInput.vue';
 import DbConfigSummary from '../components/DbConfigSummary.vue';
-import DbConnectionSelect from '../components/DbConnectionSelect.vue';
+import DbSqlEditorDialog from '../components/DbSqlEditorDialog.vue';
 
 interface SqlParam {
   name: string;
@@ -34,12 +28,12 @@ interface SqlParam {
 const props = defineProps<{ data: any; nodeId: string; nodeType?: string }>();
 const emit = defineEmits(['update']);
 
-const paramTypeOptions = getParamTypeOptions();
-
+const sourceDbConfig = props.data?.db_config || {};
 const initialDbConfig = {
-  dbName: 'default',
-  dbType: 'postgresql',
-  ...(props.data?.db_config || {}),
+  database: sourceDbConfig.database,
+  schema: sourceDbConfig.schema,
+  dbName: sourceDbConfig.dbName || 'default',
+  dbType: sourceDbConfig.dbType || 'postgresql',
 };
 
 function normalizeParam(raw: Partial<SqlParam> & { default?: string }): SqlParam {
@@ -56,6 +50,7 @@ const form = ref({
   sql: '',
   params: [] as SqlParam[],
   output_variable: 'sql_result',
+  sql_ai_config: {} as SqlAiConfig,
   ...props.data,
   db_config: initialDbConfig,
 });
@@ -63,6 +58,9 @@ const form = ref({
 form.value.params = (form.value.params || []).map(normalizeParam);
 if (!form.value.db_config) {
   form.value.db_config = initialDbConfig;
+}
+if (!form.value.sql_ai_config || typeof form.value.sql_ai_config !== 'object') {
+  form.value.sql_ai_config = {};
 }
 
 watch(
@@ -75,48 +73,45 @@ watch(
 
 const sqlEditorVisible = ref(false);
 
-const addParam = () => {
-  form.value.params.push({
-    name: '',
-    type: 'string',
-    value: '',
-  });
-};
+const sqlPreview = computed(() => {
+  const sql = form.value.sql?.trim();
+  if (!sql) return '';
+  const lines = sql.split('\n');
+  if (lines.length <= 4) return sql;
+  return `${lines.slice(0, 4).join('\n')}\n...`;
+});
 
-const removeParam = (index: number) => {
-  form.value.params.splice(index, 1);
-};
+const hasSql = computed(() => !!form.value.sql?.trim());
 
-const sqlExamples = [
-  {
-    label: $t('ai-platform.workflow.panels.dbSql.queryExample'),
-    value: 'SELECT * FROM users WHERE status = :status LIMIT :limit',
-  },
-  {
-    label: $t('ai-platform.workflow.panels.dbSql.insertExample'),
-    value:
-      'INSERT INTO logs (user_id, action, created_at) VALUES (:user_id, :action, NOW())',
-  },
-  {
-    label: $t('ai-platform.workflow.panels.dbSql.updateExample'),
-    value: 'UPDATE orders SET status = :status WHERE id = :id',
-  },
-  {
-    label: $t('ai-platform.workflow.panels.dbSql.statsExample'),
-    value: 'SELECT COUNT(*) as total, status FROM orders GROUP BY status',
-  },
-];
+const paramCount = computed(
+  () => form.value.params?.filter((item) => item.name?.trim()).length ?? 0,
+);
 
-const insertExample = (sql: string) => {
-  form.value.sql = sql;
-};
+const hasDbTarget = computed(
+  () => !!(form.value.db_config?.database || form.value.db_config?.schema),
+);
 
-function handleConnectionChange(payload: { dbName: string; dbType: string }) {
-  form.value.db_config = {
-    ...form.value.db_config,
-    dbName: payload.dbName,
-    dbType: payload.dbType,
-  };
+function handleEditorUpdate(patch: {
+  sql?: string;
+  db_config?: typeof form.value.db_config;
+  params?: SqlParam[];
+  sql_ai_config?: SqlAiConfig;
+}) {
+  if (patch.sql !== undefined) {
+    form.value.sql = patch.sql;
+  }
+  if (patch.db_config) {
+    form.value.db_config = {
+      ...form.value.db_config,
+      ...patch.db_config,
+    };
+  }
+  if (patch.params) {
+    form.value.params = patch.params.map(normalizeParam);
+  }
+  if (patch.sql_ai_config !== undefined) {
+    form.value.sql_ai_config = patch.sql_ai_config;
+  }
 }
 </script>
 
@@ -137,15 +132,22 @@ function handleConnectionChange(payload: { dbName: string; dbType: string }) {
       />
     </ElFormItem>
 
-    <DbConnectionSelect
-      v-model="form.db_config.dbName"
-      :write-mode="form.sql_type === 'execute'"
-      @change="handleConnectionChange"
-    />
-    <DbConfigSummary
-      :db-config="form.db_config"
-      :show-default-write-warning="form.sql_type === 'execute'"
-    />
+    <ElFormItem :label="$t('ai-platform.workflow.editor.dbConnection.connectionLabel')">
+      <DbConfigSummary
+        v-if="hasDbTarget"
+        :db-config="form.db_config"
+        :show-default-write-warning="form.sql_type === 'execute'"
+      />
+      <div
+        v-else
+        class="border-border bg-muted text-muted-foreground rounded border px-3 py-2 text-xs"
+      >
+        {{ $t('ai-platform.workflow.panels.dbSql.dbContextEmpty') }}
+      </div>
+      <p class="text-muted-foreground mt-1 text-xs">
+        {{ $t('ai-platform.workflow.panels.dbSql.dbContextHint') }}
+      </p>
+    </ElFormItem>
 
     <ElFormItem :label="$t('ai-platform.workflow.panels.dbSql.execType')">
       <ElRadioGroup v-model="form.sql_type">
@@ -163,109 +165,35 @@ function handleConnectionChange(payload: { dbName: string; dbType: string }) {
         <span class="text-foreground text-xs">{{
           $t('ai-platform.workflow.panels.dbSql.sqlStatement')
         }}</span>
-        <ElTooltip
-          :content="$t('ai-platform.workflow.panels.code.expandEditor')"
-        >
-          <ElButton link type="primary" @click="sqlEditorVisible = true">
-            <Maximize2 class="size-4" />
-          </ElButton>
-        </ElTooltip>
-      </div>
-      <CodeEditor
-        v-model="form.sql"
-        language="sql"
-        height="280px"
-        :placeholder="$t('ai-platform.workflow.panels.dbSql.sqlPlaceholder')"
-        :fold-gutter="true"
-        :bracket-matching="true"
-        :autocompletion="true"
-        :line-numbers="false"
-        class="font-mono"
-      />
-      <div class="mt-2 flex flex-wrap items-center gap-1">
-        <span class="text-muted-foreground mr-2 text-xs">
-          {{ $t('ai-platform.workflow.panels.dbSql.examples') }}:
-        </span>
-        <button
-          v-for="example in sqlExamples"
-          :key="example.label"
-          type="button"
-          class="text-xs text-blue-500 hover:text-blue-700 hover:underline"
-          @click="insertExample(example.value)"
-        >
-          {{ example.label }}
-        </button>
-      </div>
-      <div class="text-muted-foreground mt-1 text-xs">
-        {{ $t('ai-platform.workflow.panels.dbSql.sqlParamHint') }}
-      </div>
-    </div>
-
-    <div>
-      <div class="flex items-center justify-between">
-        <span class="text-foreground text-sm font-medium">{{
-          $t('ai-platform.workflow.panels.dbSql.paramList')
-        }}</span>
-        <ElButton link type="primary" :icon="Plus" @click="addParam">
-          {{ $t('ai-platform.workflow.panels.dbSql.addParam') }}
+        <ElButton link type="primary" @click="sqlEditorVisible = true">
+          <Maximize2 class="mr-1 size-4" />
+          {{ $t('ai-platform.workflow.panels.dbSql.openSqlEditor') }}
         </ElButton>
       </div>
 
-      <div
-        v-if="form.params.length === 0"
-        class="text-muted-foreground py-4 text-center text-xs"
+      <button
+        type="button"
+        class="border-border bg-muted hover:border-primary/40 w-full rounded-lg border px-3 py-3 text-left transition-colors"
+        @click="sqlEditorVisible = true"
       >
-        {{ $t('ai-platform.workflow.panels.dbSql.noParams') }}
-      </div>
+        <pre
+          v-if="hasSql"
+          class="text-foreground max-h-28 overflow-hidden whitespace-pre-wrap font-mono text-xs leading-5"
+        >{{ sqlPreview }}</pre>
+        <span v-else class="text-muted-foreground text-xs">
+          {{ $t('ai-platform.workflow.panels.dbSql.sqlPreviewEmpty') }}
+        </span>
+      </button>
 
-      <div v-else class="mt-3 space-y-3">
-        <div
-          v-for="(param, index) in form.params"
-          :key="index"
-          class="border-border bg-muted rounded border p-3"
-        >
-          <div class="flex items-center gap-2">
-            <ElInput
-              v-model="param.name"
-              :placeholder="$t('ai-platform.workflow.panels.dbSql.paramName')"
-              size="small"
-              style="width: 138px"
-            />
-            <ElSelect
-              v-model="param.type"
-              :placeholder="$t('ai-platform.workflow.panels.dbSql.paramType')"
-              size="small"
-              style="width: 158px"
-            >
-              <ElOption
-                v-for="opt in paramTypeOptions"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </ElSelect>
-            <div class="db-sql-param-value shrink-0">
-              <SmartInput
-                v-model="param.value"
-                :current-node-id="nodeId"
-                :placeholder="
-                  $t('ai-platform.workflow.panels.dbSql.paramValuePlaceholder')
-                "
-                size="small"
-              />
-            </div>
-            <ElButton
-              link
-              type="danger"
-              :icon="Trash2"
-              @click="removeParam(index)"
-            />
-          </div>
-        </div>
-      </div>
-
-      <div class="text-muted-foreground mt-2 text-xs">
-        {{ $t('ai-platform.workflow.panels.dbSql.paramsHint') }}
+      <div class="text-muted-foreground mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span>{{ $t('ai-platform.workflow.panels.dbSql.sqlParamHint') }}</span>
+        <span v-if="paramCount > 0">
+          {{
+            $t('ai-platform.workflow.panels.dbSql.paramCountHint', {
+              count: paramCount,
+            })
+          }}
+        </span>
       </div>
     </div>
 
@@ -282,83 +210,16 @@ function handleConnectionChange(payload: { dbName: string; dbType: string }) {
     </ElFormItem>
   </ElForm>
 
-  <ZqDialog
+  <DbSqlEditorDialog
     v-model="sqlEditorVisible"
-    class="code-editor-dialog"
-    :title="$t('ai-platform.workflow.panels.dbSql.sqlStatement')"
-    width="960px"
-    :show-footer="false"
-  >
-    <div class="code-editor-dialog-content">
-      <CodeEditor
-        v-model="form.sql"
-        language="sql"
-        height="100%"
-        :placeholder="$t('ai-platform.workflow.panels.dbSql.sqlPlaceholder')"
-        :fold-gutter="true"
-        :bracket-matching="true"
-        :autocompletion="true"
-        :line-numbers="true"
-        class="font-mono"
-      />
-    </div>
-  </ZqDialog>
+    :data="{
+      sql: form.sql,
+      db_config: form.db_config,
+      params: form.params,
+      sql_type: form.sql_type,
+      sql_ai_config: form.sql_ai_config,
+    }"
+    :node-id="nodeId"
+    @update="handleEditorUpdate"
+  />
 </template>
-
-<style scoped>
-.db-sql-param-value {
-  width: 142px;
-}
-
-.db-sql-param-value :deep(> div) {
-  width: 100%;
-  min-width: 0;
-}
-</style>
-
-<style>
-/* 与 CodePanel 共用：编辑器弹窗占满 dialog（含全屏） */
-.code-editor-dialog .zq-dialog-body .el-scrollbar,
-.code-editor-dialog .zq-dialog-body .el-scrollbar__wrap,
-.code-editor-dialog .zq-dialog-body .el-scrollbar__view,
-.code-editor-dialog .zq-dialog-body .el-scrollbar__view > div,
-.code-editor-dialog .code-editor-dialog-content {
-  height: 100%;
-}
-
-.code-editor-dialog:not(.is-fullscreen) .zq-dialog-body {
-  height: 70vh;
-}
-
-.code-editor-dialog:not(.is-fullscreen) .zq-dialog-body .el-scrollbar {
-  height: 100%;
-}
-
-.code-editor-dialog .code-editor-dialog-content {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.code-editor-dialog .code-editor-dialog-content .code-editor {
-  flex: 1;
-  min-height: 0;
-  height: 100% !important;
-}
-
-.code-editor-dialog.is-fullscreen .el-dialog__body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.code-editor-dialog.is-fullscreen .zq-dialog-body {
-  flex: 1;
-  min-height: 0;
-}
-
-.code-editor-dialog.is-fullscreen .zq-dialog-body .el-scrollbar {
-  height: 100% !important;
-}
-</style>

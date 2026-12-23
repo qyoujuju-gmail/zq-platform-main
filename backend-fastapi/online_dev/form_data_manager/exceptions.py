@@ -99,6 +99,16 @@ class FormDataValidationError(FormDataException):
     http_status = 400
 
 
+class ViewSourceReadOnlyError(FormDataValidationError):
+    """主表绑定的是数据库视图，仅支持查询，不允许写入"""
+
+    error_code = "VIEW_SOURCE_READ_ONLY"
+
+    def __init__(self, table: str = ""):
+        msg = "当前表单的数据源是数据库视图，仅支持查看，不支持新增/编辑/删除"
+        super().__init__(msg, context={"table": table})
+
+
 class UniqueConstraintError(FormDataValidationError):
     """唯一约束冲突（含重复数据信息）"""
     error_code = "UNIQUE_CONSTRAINT_VIOLATION"

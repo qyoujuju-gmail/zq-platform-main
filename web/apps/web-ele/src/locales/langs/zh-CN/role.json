@@ -45,6 +45,10 @@
     "selectAll": "全选",
     "unselectAll": "反选",
     "selectMenuPrompt": "请从左侧选择菜单查看权限",
+    "allApis": "全部",
+    "searchMenu": "搜索菜单",
+    "searchApi": "搜索 API 名称或路径",
+    "noSearchResults": "无匹配结果",
     "noPermissionData": "暂无权限数据",
     "loading": "加载中...",
     "noPermissions": "暂无权限",
@@ -89,7 +93,8 @@
     "loadDeptsFailed": "加载部门列表失败",
     "allTypesConfigured": "所有资源类型都已配置",
     "noResourceTypes": "暂无可用资源类型",
-    "customDeptRequired": "自定义数据权限必须选择部门"
+    "customDeptRequired": "自定义数据权限必须选择部门",
+    "clearAllConfirm": "当前没有任何数据权限配置，保存将清除该角色已有的全部数据权限，是否继续？"
   },
   "fieldPermission": {
     "title": "字段权限配置",

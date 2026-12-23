@@ -12,6 +12,9 @@ export async function validateFormTablesBeforeSave(
     return { ok: false, message: $t('form-manager.dataSource.mainTableRequired') };
   }
 
+  const mainPkField =
+    mainTable.fields?.find((f) => f?.isPrimaryKey)?.name || 'id';
+
   const subTables = tableConfigs
     .filter((t) => t.type === 'sub')
     .map((t) => ({
@@ -19,6 +22,7 @@ export async function validateFormTablesBeforeSave(
       table_schema: t.meta?.schema || '',
       table_database: t.meta?.database || '',
       foreign_key: t.foreignKey || '',
+      related_field: t.relatedField || mainPkField,
     }));
 
   const result = await validateFormTablesApi({
@@ -27,6 +31,7 @@ export async function validateFormTablesBeforeSave(
     main_table_schema: mainTable.meta?.schema || '',
     main_table_database: mainTable.meta?.database || '',
     sub_tables: subTables,
+    form_config: { tableConfigs },
   });
 
   if (!result.connection_ok) {
@@ -53,6 +58,10 @@ export async function validateFormTablesBeforeSave(
         table: missingSub.table_name,
       }),
     };
+  }
+  const pkErrors = result.pk_errors || [];
+  if (pkErrors.length > 0) {
+    return { ok: false, message: pkErrors.join('；') };
   }
   return { ok: true };
 }

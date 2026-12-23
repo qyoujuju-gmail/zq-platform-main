@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from core.application.model import Application
 from app.base_schema import PaginatedResponse
+from app.db_dialect import coerce_json_column_value, format_datetime_value
 from online_dev.page_manager.schema import (
     PageImportCheckIn,
     PageImportCheckOut,
@@ -26,7 +27,13 @@ from online_dev.page_manager.schema import (
     PageMetaUpdateIn,
     PagePublishIn,
 )
-from online_dev.page_manager.service import PageService, PageServiceException
+from online_dev.page_manager.service import (
+    PageService,
+    PageServiceException,
+    infer_page_type_from_config,
+    normalize_page_type,
+    PAGE_TYPE_DASHBOARD,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +44,15 @@ router = APIRouter(prefix="/page", tags=["页面管理"])
 
 def _format_datetime(dt) -> str:
     """格式化日期时间"""
-    if dt:
-        return dt.strftime("%Y-%m-%d %H:%M:%S")
-    return ""
+    return format_datetime_value(dt)
+
+
+def _resolve_output_page_type(page) -> str:
+    page_config = coerce_json_column_value(page.page_config, {}) or {}
+    return infer_page_type_from_config(
+        page_config,
+        getattr(page, "page_type", PAGE_TYPE_DASHBOARD),
+    )
 
 
 def _build_page_out(page) -> dict:
@@ -49,11 +62,12 @@ def _build_page_out(page) -> dict:
         "application_id": page.application_id,
         "name": page.name,
         "code": page.code,
+        "page_type": _resolve_output_page_type(page),
         "category": page.category or "",
         "description": page.description or "",
         "status": page.status,
         "version": page.version,
-        "page_config": page.page_config or {},
+        "page_config": coerce_json_column_value(page.page_config, {}) or {},
         "sort": page.sort or 0,
         "sys_create_datetime": _format_datetime(page.sys_create_datetime),
         "sys_update_datetime": _format_datetime(page.sys_update_datetime),
@@ -69,6 +83,7 @@ def _build_page_list_out(page, application_name: str = "", application_code: str
         "application_code": application_code,
         "name": page.name,
         "code": page.code,
+        "page_type": _resolve_output_page_type(page),
         "category": page.category or "",
         "description": page.description or "",
         "status": page.status,

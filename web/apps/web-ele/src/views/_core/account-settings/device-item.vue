@@ -1,9 +1,22 @@
 <script setup lang="ts">
+import type { Component } from 'vue';
+
 import type { DeviceApi } from '#/api/core/device';
 
 import { computed } from 'vue';
 
-import { Monitor, Smartphone } from '@vben/icons';
+import {
+  Clock,
+  Globe,
+  Laptop,
+  LogOut,
+  MapPin,
+  Monitor,
+  Pencil,
+  Smartphone,
+  Tablet,
+} from '@vben/icons';
+import { $t } from '@vben/locales';
 
 import { ElButton, ElTag } from 'element-plus';
 
@@ -20,7 +33,6 @@ interface Emits {
 const props = defineProps<Props>();
 const emit = defineEmits<Emits>();
 
-// 设备显示名称
 const deviceDisplayName = computed(() => {
   if (props.device.device_name) {
     return props.device.device_name;
@@ -28,8 +40,16 @@ const deviceDisplayName = computed(() => {
   return `${props.device.browser_type || 'Unknown'} · ${props.device.os_type || 'Unknown'}`;
 });
 
-// 格式化时间
-function formatTime(timeStr: string) {
+const DeviceIcon = computed<Component>(() => {
+  const type = (props.device.device_type || '').toLowerCase();
+  if (type === 'mobile' || type === 'phone') return Smartphone;
+  if (type === 'tablet') return Tablet;
+  if (type === 'laptop') return Laptop;
+  return Monitor;
+});
+
+function formatTime(timeStr?: string) {
+  if (!timeStr) return '-';
   try {
     const date = new Date(timeStr);
     const now = new Date();
@@ -38,11 +58,11 @@ function formatTime(timeStr: string) {
     const hours = Math.floor(diff / 3_600_000);
     const days = Math.floor(diff / 86_400_000);
 
-    if (minutes < 1) return '刚刚';
-    if (minutes < 60) return `${minutes}分钟前`;
-    if (hours < 24) return `${hours}小时前`;
-    if (days < 30) return `${days}天前`;
-    return date.toLocaleDateString('zh-CN');
+    if (minutes < 1) return $t('apiToken.justNow');
+    if (minutes < 60) return $t('apiToken.minutesAgo', [minutes]);
+    if (hours < 24) return $t('apiToken.hoursAgo', [hours]);
+    if (days < 30) return $t('apiToken.daysAgo', [days]);
+    return date.toLocaleDateString();
   } catch {
     return timeStr;
   }
@@ -59,31 +79,35 @@ function handleLogout() {
 
 <template>
   <div
-    class="device-item border-b border-gray-100 pb-4 last:border-0 last:pb-0"
+    class="device-item rounded-xl border p-4 transition-colors"
+    :class="
+      isCurrent
+        ? 'border-[var(--el-color-primary-light-5)] bg-[var(--el-color-primary-light-9)]'
+        : 'border-[var(--el-border-color-lighter)] bg-[var(--el-bg-color)] hover:border-[var(--el-border-color)]'
+    "
   >
-    <div class="flex items-start justify-between">
-      <div class="flex items-start gap-3">
-        <!-- 设备图标 -->
-        <div class="mt-1">
-          <Smartphone
-            v-if="device.device_type === 'mobile'"
-            class="size-6 text-gray-600"
-          />
-          <Monitor
-            v-else-if="device.device_type === 'tablet'"
-            class="size-6 text-gray-600"
-          />
-          <Monitor v-else class="size-6 text-gray-600" />
+    <div class="flex items-start justify-between gap-4">
+      <div class="flex min-w-0 flex-1 items-start gap-3">
+        <div
+          class="flex size-11 shrink-0 items-center justify-center rounded-xl"
+          :class="
+            isCurrent
+              ? 'bg-[var(--el-color-primary-light-7)] text-[var(--el-color-primary)]'
+              : 'bg-[var(--el-fill-color)] text-[var(--el-text-color-secondary)]'
+          "
+        >
+          <component :is="DeviceIcon" class="size-5" />
         </div>
 
-        <!-- 设备信息 -->
-        <div class="flex-1">
-          <div class="mb-1 flex items-center gap-2">
-            <span class="text-base font-semibold">
+        <div class="min-w-0 flex-1">
+          <div class="mb-1.5 flex flex-wrap items-center gap-2">
+            <span
+              class="truncate text-base font-semibold text-[var(--el-text-color-primary)]"
+            >
               {{ deviceDisplayName }}
             </span>
-            <ElTag v-if="isCurrent" type="success" size="small">
-              当前设备
+            <ElTag v-if="isCurrent" type="success" size="small" effect="light">
+              {{ $t('apiToken.currentDevice') }}
             </ElTag>
             <ElTag
               v-if="device.is_online"
@@ -91,47 +115,50 @@ function handleLogout() {
               size="small"
               effect="plain"
             >
-              在线
+              {{ $t('apiToken.online') }}
             </ElTag>
           </div>
 
-          <div class="space-y-1 text-sm text-gray-600">
-            <div class="flex items-center gap-4">
-              <span>{{ device.browser_type }} · {{ device.os_type }}</span>
-            </div>
-            <div class="flex items-center gap-4">
-              <span>IP: {{ device.ip_address }}</span>
-            </div>
-            <div v-if="device.last_active_time" class="flex items-center gap-4">
-              <span>最后活跃: {{ formatTime(device.last_active_time) }}</span>
-            </div>
+          <div
+            class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-[var(--el-text-color-secondary)]"
+          >
+            <span class="inline-flex items-center gap-1.5">
+              <Globe class="size-3.5 shrink-0 opacity-70" />
+              <span class="truncate">
+                {{ device.browser_type || '-' }} · {{ device.os_type || '-' }}
+              </span>
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <MapPin class="size-3.5 shrink-0 opacity-70" />
+              IP: {{ device.ip_address || '-' }}
+            </span>
+            <span
+              v-if="device.last_active_time"
+              class="inline-flex items-center gap-1.5"
+            >
+              <Clock class="size-3.5 shrink-0 opacity-70" />
+              {{ $t('apiToken.lastActive') }}:
+              {{ formatTime(device.last_active_time) }}
+            </span>
           </div>
         </div>
       </div>
 
-      <!-- 操作按钮 -->
-      <div class="flex gap-2">
-        <ElButton size="small" @click="handleRename"> 重命名 </ElButton>
+      <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        <ElButton :icon="Pencil" size="small" @click="handleRename">
+          {{ $t('apiToken.rename') }}
+        </ElButton>
         <ElButton
           v-if="!isCurrent"
           type="danger"
           size="small"
           plain
+          :icon="LogOut"
           @click="handleLogout"
         >
-          强制登出
+          {{ $t('apiToken.forceLogout') }}
         </ElButton>
       </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.device-item {
-  padding-top: 1rem;
-}
-
-.device-item:first-child {
-  padding-top: 0;
-}
-</style>

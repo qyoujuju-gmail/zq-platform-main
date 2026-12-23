@@ -15,9 +15,13 @@ export interface TreeNode {
     database?: string;
     dbName?: string;
     dbType?: string;
+    defaultDatabase?: string;
+    host?: string;
     isSystem?: boolean;
+    port?: number;
     schema?: string;
     table?: string;
+    user?: string;
     view?: string;
   };
 }

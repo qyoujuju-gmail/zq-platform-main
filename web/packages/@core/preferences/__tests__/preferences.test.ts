@@ -55,6 +55,28 @@ describe('preferences', () => {
     expect(preferenceManager.getPreferences()).toEqual(expected);
   });
 
+  it('switches preferences context and replaces prior app branding', async () => {
+    await preferenceManager.initPreferences({
+      namespace: 'main-app',
+      overrides: {
+        app: { name: 'Main App' },
+        theme: { mode: 'light' },
+      } as any,
+    });
+
+    await preferenceManager.switchPreferencesContext({
+      namespace: 'sub-app',
+      overrides: {
+        app: { name: 'Sub App' },
+        theme: { mode: 'dark' },
+      } as any,
+    });
+
+    const prefs = preferenceManager.getPreferences();
+    expect(prefs.app.name).toBe('Sub App');
+    expect(prefs.theme.mode).toBe('dark');
+  });
+
   it('updates theme mode correctly', () => {
     preferenceManager.updatePreferences({
       theme: {

@@ -46,7 +46,7 @@ export function getFormSchema(): VbenFormSchema[] {
       rules: z
         .string()
         .min(1, $t('permission.validationErrors.nameRequired'))
-        .max(64, $t('permission.validationErrors.nameMaxLength')),
+        .max(225, $t('permission.validationErrors.nameMaxLength')),
       componentProps: {
         placeholder: $t('permission.placeholder.name'),
       },
@@ -58,7 +58,7 @@ export function getFormSchema(): VbenFormSchema[] {
       rules: z
         .string()
         .min(1, $t('permission.validationErrors.codeRequired'))
-        .max(64, $t('permission.validationErrors.codeMaxLength'))
+        .max(225, $t('permission.validationErrors.codeMaxLength'))
         .regex(/^[\w:]+$/, $t('permission.validationErrors.codeFormat')),
       componentProps: {
         placeholder: $t('permission.placeholder.code'),

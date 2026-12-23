@@ -14,6 +14,8 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     FilterSelector,
+    HasIdCondition,
+    MatchAny,
     MatchValue,
     PointIdsList,
     PointStruct,
@@ -178,13 +180,18 @@ class QdrantVectorStore(BaseVectorStore):
         top_k: int = 10,
         score_threshold: float = 0.0,
         filter_conditions: Optional[Dict[str, Any]] = None,
+        exclude_segment_ids: Optional[List[str]] = None,
+        exclude_paragraph_ids: Optional[List[str]] = None,
     ) -> List[VectorSearchResult]:
         """向量相似度搜索"""
         client = await self._get_client()
         name = self.collection_name(knowledge_base_id)
 
-        # 构建过滤条件
-        query_filter = self._build_filter(filter_conditions) if filter_conditions else None
+        query_filter = self._build_search_filter(
+            filter_conditions=filter_conditions,
+            exclude_segment_ids=exclude_segment_ids,
+            exclude_paragraph_ids=exclude_paragraph_ids,
+        )
 
         try:
             results = await client.search(
@@ -207,6 +214,38 @@ class QdrantVectorStore(BaseVectorStore):
             )
             for hit in results
         ]
+
+    @classmethod
+    def _build_search_filter(
+        cls,
+        filter_conditions: Optional[Dict[str, Any]] = None,
+        exclude_segment_ids: Optional[List[str]] = None,
+        exclude_paragraph_ids: Optional[List[str]] = None,
+    ) -> Optional[Filter]:
+        """组合 must / must_not 过滤条件"""
+        must_filters: List[Filter] = []
+
+        base_filter = cls._build_filter(filter_conditions) if filter_conditions else None
+        if base_filter:
+            must_filters.append(base_filter)
+
+        must_not: List[Any] = []
+        if exclude_segment_ids:
+            must_not.append(HasIdCondition(has_id=[cls._to_uuid(sid) for sid in exclude_segment_ids]))
+        if exclude_paragraph_ids:
+            must_not.append(FieldCondition(
+                key='paragraph_id',
+                match=MatchAny(any=[str(item) for item in exclude_paragraph_ids]),
+            ))
+
+        if must_not:
+            must_filters.append(Filter(must_not=must_not))
+
+        if not must_filters:
+            return None
+        if len(must_filters) == 1:
+            return must_filters[0]
+        return Filter(must=must_filters)
 
     async def delete_by_filter(
         self,

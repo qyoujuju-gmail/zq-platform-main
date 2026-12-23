@@ -45,6 +45,10 @@
     "selectAll": "Select All",
     "unselectAll": "Unselect All",
     "selectMenuPrompt": "Please select a menu from the left to view permissions",
+    "allApis": "All",
+    "searchMenu": "Search menus",
+    "searchApi": "Search API name or path",
+    "noSearchResults": "No matching results",
     "noPermissionData": "No permission data",
     "loading": "Loading...",
     "noPermissions": "No permissions",
@@ -88,7 +92,8 @@
     "loadDeptsFailed": "Failed to load department list",
     "allTypesConfigured": "All resource types have been configured",
     "noResourceTypes": "No resource types available",
-    "customDeptRequired": "Custom data permission must select departments"
+    "customDeptRequired": "Custom data permission must select departments",
+    "clearAllConfirm": "There are no data permission configurations. Saving will clear all existing data permissions for this role. Continue?"
   },
   "fieldPermission": {
     "title": "Field Permission",

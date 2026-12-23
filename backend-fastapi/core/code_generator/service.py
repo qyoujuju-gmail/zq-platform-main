@@ -14,6 +14,7 @@ from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.code_generator.model import CodeSequence
+from core.code_generator.sequence_utils import merge_duplicate_sequences
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +260,13 @@ class CodeGeneratorService:
             )
         )
         result = await db.execute(stmt)
-        seq = result.scalar_one_or_none()
+        rows = list(result.scalars().all())
+        if len(rows) > 1:
+            seq = await merge_duplicate_sequences(db, rows)
+        elif rows:
+            seq = rows[0]
+        else:
+            seq = None
         
         if not seq:
             seq = CodeSequence(

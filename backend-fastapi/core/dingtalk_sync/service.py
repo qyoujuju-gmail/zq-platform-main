@@ -410,6 +410,7 @@ class DingtalkSyncService:
 
         if local_user:
             local_user.name = name
+            local_user.title = title or None
             if mobile:
                 local_user.mobile = mobile
             if email:
@@ -437,6 +438,7 @@ class DingtalkSyncService:
                 name=name,
                 mobile=mobile or None,
                 email=email or None,
+                title=title or None,
                 dept_id=local_dept_id,
                 dingtalk_userid=dt_userid,
                 dingtalk_unionid=dt_unionid or None,

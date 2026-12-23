@@ -1,8 +1,16 @@
 <script lang="ts" setup>
-import type { AgentListItem } from '#/api/ai-platform/ai-platform';
+import { ZqCollapsePanel, ZqTabs, type ZqTabItem } from '@zq/ui';
+import type {
+  FormLifecycleActionConfig,
+  FormLifecycleActionType,
+} from '#/components/form-design/store/formDesignStore';
+import {
+  normalizeListButtonHooks,
+  type ListButtonHook,
+} from '../types/list-button-hook';
 import type { DocumentTemplateListItem } from '#/api/online-dev/document-generator';
+import type { PrintParamField, PrintTemplateListItem } from '#/api/online-dev/print-manager';
 import type { PublishedFormSimple } from '#/api/online-dev/form-manager';
-import type { ZqTabItem } from '#/components/zq-tabs/index';
 
 import { computed, onMounted, ref, watch } from 'vue';
 
@@ -27,7 +35,6 @@ import {
   ElInputNumber,
   ElOption,
   ElRadio,
-  ElRadioButton,
   ElRadioGroup,
   ElScrollbar,
   ElSelect,
@@ -39,20 +46,28 @@ import {
 import draggable from 'vuedraggable';
 
 import { getDictItemByCodeApi } from '#/api/core/dict';
-import { getPublishedAgentsApi } from '#/api/ai-platform/ai-platform';
 import { getTemplatesByFormCodeApi } from '#/api/online-dev/document-generator';
+import {
+  getPrintTemplateListApi,
+} from '#/api/online-dev/print-manager';
+import {
+  fetchMergedPrintParamSchema,
+  warnPrintParamSchemaAllFailed,
+  warnPrintParamSchemaPartialFailure,
+} from '#/composables/usePrintButtonParamSchema';
+import PrintParamPresetForm from '#/components/print-runtime/PrintParamPresetForm.vue';
+import {
+  syncPrintPresetMappings,
+} from '#/utils/print-param-schema';
+import { collectListParamFields } from '../utils/collectListScriptFields';
 import {
   getFormByCodeApi,
   getPublishedFormsSimpleApi,
 } from '#/api/online-dev/form-manager';
 import { getPageListApi } from '#/api/online-dev/page-manager';
-import { DeptSelector } from '#/components/zq-form/dept-selector';
-import { FormSelector } from '#/components/zq-form/form-selector';
-import { PostSelector } from '#/components/zq-form/post-selector';
-import { RoleSelector } from '#/components/zq-form/role-selector';
-import { UserSelector } from '#/components/zq-form/user-selector';
 import { ZqIconPicker } from '#/components/zq-form/zq-icon-picker';
-import { ZqTabs } from '#/components/zq-tabs/index';
+
+
 import { useAppContextStore } from '#/store/app-context';
 import {
   canUseSidebarTreeStyle,
@@ -62,15 +77,68 @@ import {
   type SidebarDisplayStyle,
 } from '#/views/online-dev/form-render/utils/list-filter-fields';
 
-import ListTypePicker from './ListTypePicker.vue';
-import DefaultFilterSqlEditorDialog from '../components/DefaultFilterSqlEditorDialog.vue';
-import { CodeEditor } from '#/components/zq-form/code-editor';
+import { extractFormFieldOptions } from '../utils/extractFormDesignFields';
+import { generateDisplayField } from '../utils/list-field-display';
+import { normalizeCustomButtons } from '../utils/normalizeCustomButtons';
+import {
+  buildLegacyFixedCardFields,
+  createCardTemplateBlocks,
+  createDefaultListFixedCardFields,
+  normalizeListCardBlocks,
+  type FormViewCardBlock,
+} from '../utils/card-blocks';
+import SharedCardBlocksDesigner from './card-blocks/SharedCardBlocksDesigner.vue';
+import ListDisplaySettingsPanel from './ListDisplaySettingsPanel.vue';
+import type { ListDisplaySettingsModel } from './ListDisplaySettingsPanel.vue';
+import ListHeaderDesignPanel from './ListHeaderDesignPanel.vue';
+import ListButtonHooksPanel from './ListButtonHooksPanel.vue';
+import ListColumnCellPopoverConfig from './ListColumnCellPopoverConfig.vue';
+import {
+  createDefaultListCellPopoverConfig,
+  normalizeListCellPopoverConfig,
+  toPersistedListCellPopoverConfig,
+} from '../types/list-column';
+import ActionHookConfigFields from './ActionHookConfigFields.vue';
+import ViewFormSettingsPanel from './ViewFormSettingsPanel.vue';
+import {
+  applyViewFormSettingsToListSettings,
+  extractViewFormSettingsFromListConfig,
+} from '../utils/view-form-settings';
+import {
+  extractHeaderStructureFromTree,
+  filterListColumnTree,
+  flattenListColumns,
+  isFlatHeaderTree,
+  mapListColumnTree,
+  mergeHeaderWithLeafConfigs,
+  normalizeListColumns,
+  removeFieldFromListColumnTree,
+  serializeListColumnGroup,
+} from '#/utils/list-column-tree';
+import {
+  isListColumnGroup,
+  type ListColumnLeaf,
+  type ListColumnNode,
+} from '#/views/online-dev/form-manager/types/list-column';
+import type { FormViewItem } from '../views/types';
+import {
+  createDefaultViewTabsConfig,
+  normalizeViewTabsConfig,
+} from '../views/types';
+import { FORM_VIEW_REGISTRY } from '../views/registry';
 
 // 从表单设计获取的字段数据
 const props = defineProps<{
+  embedded?: boolean;
   formCode?: string;
   formFields?: any[];
   formType?: 'normal' | 'workflow';
+  /** 主表业务主键字段名 */
+  pkField?: string;
+  /** 当前表单下全部视图（用于 Tab 多选） */
+  availableViews?: FormViewItem[];
+  /** 当前正在编辑的 list 视图 id（开启 Tab 时默认勾选自身） */
+  currentViewId?: string;
   subTables?: Array<{
     alias?: string;
     foreignKey: string;
@@ -82,17 +150,110 @@ const props = defineProps<{
 // 是否是流程表单
 const isWorkflowForm = computed(() => props.formType === 'workflow');
 
+/** 审批详情按钮 / 状态列是否已由配置或用户显式设置（避免初始 false 覆盖流程表单默认开） */
+const approvalDetailExplicit = ref(false);
+const workflowStatusColumnExplicit = ref(false);
+
+const resolvedPkField = computed(() => props.pkField || 'id');
+
 // 确保有数据，避免为空报错
 const availableFields = computed(() => props.formFields || []);
 
 // 查询字段配置 (左侧表格数据)
 const queryFields = ref<any[]>([]);
 
+// 列表固定按钮操作钩子
+const buttonHooks = ref<ListButtonHook[]>([]);
+
 // 分栏模式：侧边筛选字段
 const sidebarFilterFields = ref<any[]>([]);
 
-// 列表字段配置 (左侧表格数据)
-const listColumns = ref<any[]>([]);
+// 列表字段配置：列表设计（平铺）+ 表头设计（树形）
+const listLeafConfigs = ref<ListColumnLeaf[]>([]);
+const headerColumnTree = ref<ListColumnNode[]>([]);
+const listFieldConfigTab = ref<'header' | 'list'>('list');
+
+const listFieldTabItems = computed<ZqTabItem[]>(() => [
+  {
+    key: 'list',
+    label: $t('form-manager.listDesign.listDesignTab'),
+  },
+  {
+    key: 'header',
+    label: $t('form-manager.listDesign.headerDesignTab'),
+  },
+]);
+
+function getMergedListColumns(): ListColumnNode[] {
+  return mergeHeaderWithLeafConfigs(
+    headerColumnTree.value,
+    listLeafConfigs.value,
+  );
+}
+
+function syncHeaderTreeWithLeafConfigs() {
+  const leafFields = new Set(listLeafConfigs.value.map((item) => item.field));
+  const labelMap = new Map(
+    listLeafConfigs.value.map((item) => [item.field, item.label]),
+  );
+
+  headerColumnTree.value = filterListColumnTree(
+    headerColumnTree.value,
+    (leaf) => leafFields.has(leaf.field),
+  );
+
+  headerColumnTree.value = mapListColumnTree(
+    headerColumnTree.value,
+    (node) => {
+      if (isListColumnGroup(node)) return node;
+      return {
+        ...node,
+        label: labelMap.get(node.field) || node.label,
+      };
+    },
+  );
+
+  const fieldsInTree = new Set(
+    flattenListColumns(headerColumnTree.value).map((item) => item.field),
+  );
+
+  for (const config of listLeafConfigs.value) {
+    if (!fieldsInTree.has(config.field)) {
+      headerColumnTree.value.push({
+        type: 'field',
+        field: config.field,
+        label: config.label,
+      });
+      fieldsInTree.add(config.field);
+    }
+  }
+
+  if (isFlatHeaderTree(headerColumnTree.value)) {
+    const orderMap = new Map(
+      listLeafConfigs.value.map((item, index) => [item.field, index]),
+    );
+    headerColumnTree.value = [...headerColumnTree.value].sort((a, b) => {
+      const aIndex =
+        orderMap.get((a as ListColumnLeaf).field) ?? Number.MAX_SAFE_INTEGER;
+      const bIndex =
+        orderMap.get((b as ListColumnLeaf).field) ?? Number.MAX_SAFE_INTEGER;
+      return aIndex - bIndex;
+    });
+  }
+}
+
+function loadListColumnsFromData(cols: any[]) {
+  const restored = restoreColumnsTreeFromData(cols);
+  listLeafConfigs.value = flattenListColumns(restored) as ListColumnLeaf[];
+  headerColumnTree.value = extractHeaderStructureFromTree(restored);
+  syncHeaderTreeWithLeafConfigs();
+  // 二次进入：表单数据选择器已开启「显示关联字段」时预加载选项
+  for (const col of listLeafConfigs.value) {
+    if (col.isFormDataSelector && col.showDisplayName && col.formCode) {
+      void loadFormDataDisplayFieldOptions(col);
+    }
+  }
+}
 
 // 右侧 Checkbox 选中的值 (用于同步状态)
 const selectedQueryFieldKeys = computed({
@@ -119,9 +280,9 @@ const selectedQueryFieldKeys = computed({
 });
 
 const selectedListColumnKeys = computed({
-  get: () => listColumns.value.map((item) => item.field),
+  get: () => listLeafConfigs.value.map((item) => item.field),
   set: (val) => {
-    const currentKeys = listColumns.value.map((item) => item.field);
+    const currentKeys = listLeafConfigs.value.map((item) => item.field);
     val.forEach((key) => {
       if (!currentKeys.includes(key)) {
         const field = availableFields.value.find((f) => f.field === key);
@@ -130,8 +291,7 @@ const selectedListColumnKeys = computed({
     });
     currentKeys.forEach((key) => {
       if (!val.includes(key)) {
-        const index = listColumns.value.findIndex((item) => item.field === key);
-        if (index !== -1) removeListColumn(index);
+        removeListColumnByField(key);
       }
     });
   },
@@ -342,7 +502,13 @@ const listSettings = ref({
     showExport: true,
     showImport: false,
     showBatchDelete: true,
+    // 未显式配置时由 isWorkflowForm 推导（见 applyWorkflowApprovalDefaults）
+    showApprovalDetail: false,
   },
+  // 流程表单审批状态列（未显式配置时由 isWorkflowForm 推导）
+  showWorkflowStatusColumn: false,
+  // 审批详情侧边栏宽度
+  approvalDetailDrawerSize: '90%',
   // Card 属性
   card: {
     columns: 4, // 每行显示数量 (1-6)
@@ -352,16 +518,11 @@ const listSettings = ref({
     showPagination: true, // 显示分页
     useCursorPagination: false,
   },
-  // 卡片字段映射
-  cardFields: {
-    icon: null as any, // 图标字段
-    title: null as any, // 标题字段（必填）
-    subtitle: null as any, // 副标题字段
-    description: null as any, // 描述字段
-    tags: [] as any[], // 标签字段（最多3个）
-    footerLeft: null as any, // 底部左侧字段
-    footerRight: null as any, // 底部右侧字段
-  },
+  // 卡片区块（权威）
+  cardBlocks: createCardTemplateBlocks('classic') as FormViewCardBlock[],
+  cardTitleField: '',
+  // 卡片字段映射（旧结构镜像）
+  cardFields: createDefaultListFixedCardFields(),
   // 新增/编辑时显示确认按钮（流程表单默认关闭，其他类型默认打开）
   showConfirmButton: true,
   // 保存后行为：close-关闭返回列表, editMode-切换编辑模式, continueAdd-清空继续新增
@@ -398,31 +559,32 @@ const listSettings = ref({
   }>,
   // 自定义按钮
   customButtons: [] as Array<{
-    actionConfig: {
+    actionConfig: FormLifecycleActionConfig & {
       apiHeaders?: Record<string, string>;
       apiMethod?: 'DELETE' | 'GET' | 'POST' | 'PUT';
       apiParams?: Record<string, any>;
-      // api 类型
       apiUrl?: string;
       confirmMessage?: string;
       confirmTitle?: string;
+      dialogFullscreen?: boolean;
+      dialogTitle?: string;
+      dialogWidth?: string;
       errorMessage?: string;
-      // event 类型
       eventName?: string;
-      openInNewTab?: boolean;
+      pageCode?: string;
       reloadAfterSuccess?: boolean;
       successMessage?: string;
-      // link 类型
-      url?: string;
-      // generate_document 类型：绑定的单据模板 ID，空数组表示全部已发布模板
       templateIds?: string[];
-      /** 打开时自动刷新单据（默认 true） */
+      /** 打印模板 ID（与 generate_document 的 templateIds 分离，避免串绑） */
+      printTemplateIds?: string[];
+      /** 打印默认参数（打开运行态时预填） */
+      printParams?: Record<string, unknown>;
       autoRefresh?: boolean;
     };
-    // 操作类型
     actionType:
-      | 'agent'
+      | FormLifecycleActionType
       | 'generate_document'
+      | 'print_template'
       | 'link'
       | 'page';
     badge?: number | string;
@@ -457,6 +619,91 @@ const listSettings = ref({
     defaultExpandAll: false, // 默认展开所有（仅非懒加载模式有效）
     indent: 16, // 缩进像素
     checkStrictly: false, // 父子节点不关联选择
+  },
+  // 列表页顶部视图 Tab 切换
+  viewTabs: createDefaultViewTabsConfig(),
+});
+
+function applyWorkflowApprovalDefaults() {
+  if (!approvalDetailExplicit.value) {
+    listSettings.value.buttons.showApprovalDetail = isWorkflowForm.value;
+  }
+  if (!workflowStatusColumnExplicit.value) {
+    listSettings.value.showWorkflowStatusColumn = isWorkflowForm.value;
+  }
+}
+
+watch(
+  isWorkflowForm,
+  () => {
+    applyWorkflowApprovalDefaults();
+  },
+  { immediate: true },
+);
+
+const viewTabOptions = computed(() => {
+  const views = props.availableViews || [];
+  return [...views]
+    .sort((a, b) => a.sort - b.sort)
+    .map((view) => ({
+      id: view.id,
+      name: view.name,
+      typeLabel: $t(
+        FORM_VIEW_REGISTRY[view.type]?.labelKey || 'form-manager.views.types.list',
+      ),
+    }));
+});
+
+const showViewTabsConfig = computed(
+  () => (props.availableViews?.length ?? 0) > 0,
+);
+
+watch(
+  () => listSettings.value.viewTabs.enabled,
+  (enabled) => {
+    if (
+      enabled &&
+      listSettings.value.viewTabs.viewIds.length === 0 &&
+      props.currentViewId
+    ) {
+      listSettings.value.viewTabs.viewIds = [props.currentViewId];
+    }
+  },
+);
+
+const viewFormSettings = computed({
+  get: () => extractViewFormSettingsFromListConfig(listSettings.value),
+  set: (value) => applyViewFormSettingsToListSettings(listSettings.value, value),
+});
+
+const listDisplaySettings = computed({
+  get: (): ListDisplaySettingsModel => ({
+    listType: listSettings.value.listType,
+    split: listSettings.value.split,
+    table: { ...listSettings.value.table },
+    card: { ...listSettings.value.card },
+    tree: { ...listSettings.value.tree },
+  }),
+  set: (value: ListDisplaySettingsModel) => {
+    listSettings.value.listType = value.listType;
+    listSettings.value.split = { ...listSettings.value.split, ...value.split };
+    listSettings.value.table = {
+      ...listSettings.value.table,
+      ...value.table,
+      summaryType:
+        (value.table?.summaryType as typeof listSettings.value.table.summaryType) ??
+        listSettings.value.table.summaryType,
+    };
+    listSettings.value.card = {
+      ...listSettings.value.card,
+      ...value.card,
+    };
+    if (value.tree) {
+      listSettings.value.tree = {
+        ...listSettings.value.tree,
+        ...value.tree,
+      };
+    }
   },
 });
 
@@ -507,30 +754,6 @@ watch(
     migrateTopFiltersToSidebar();
   },
 );
-
-// 折叠状态
-const activeSections = ref([
-  'split',
-  'table',
-  'tree',
-  'card',
-  'container',
-  'dialog',
-  'drawer',
-  'page',
-  'layout',
-  'buttons',
-  'subTableButtons',
-]);
-
-const toggleSection = (section: string) => {
-  const index = activeSections.value.indexOf(section);
-  if (index === -1) {
-    activeSections.value.push(section);
-  } else {
-    activeSections.value.splice(index, 1);
-  }
-};
 
 function removeQueryField(index: number) {
   queryFields.value.splice(index, 1);
@@ -649,155 +872,52 @@ function removeUnifiedSplitFilterField(element: any) {
   removeFieldFromSplitFilters(element.field);
 }
 
+function removeListColumnByField(fieldName: string) {
+  listLeafConfigs.value = listLeafConfigs.value.filter(
+    (item) => item.field !== fieldName,
+  );
+  headerColumnTree.value = removeFieldFromListColumnTree(
+    headerColumnTree.value,
+    fieldName,
+  );
+  removeCardFieldByFieldName(fieldName);
+}
+
 function removeListColumn(index: number) {
-  const removedField = listColumns.value[index];
-  listColumns.value.splice(index, 1);
-  // 同步清除卡片字段配置中引用该字段的区域
-  if (removedField) {
-    removeCardFieldByFieldName(removedField.field);
+  const leaf = listLeafConfigs.value[index];
+  if (leaf?.field) {
+    removeListColumnByField(leaf.field);
   }
 }
 
-// 根据字段名清除卡片区域中引用该字段的配置
+// 卡片选中字段（提前声明，供 removeCardFieldByFieldName / setData 使用）
+const selectedCardFieldKey = ref<null | string>(null);
+
+// 根据字段名清除卡片区块中引用该字段的配置
 function removeCardFieldByFieldName(fieldName: string) {
-  const cf = listSettings.value.cardFields;
-  if (cf.icon?.field === fieldName) cf.icon = null;
-  if (cf.title?.field === fieldName) cf.title = null;
-  if (cf.subtitle?.field === fieldName) cf.subtitle = null;
-  if (cf.description?.field === fieldName) cf.description = null;
-  if (cf.footerLeft?.field === fieldName) cf.footerLeft = null;
-  if (cf.footerRight?.field === fieldName) cf.footerRight = null;
-  cf.tags = cf.tags.filter((t: any) => t.field !== fieldName);
-  // 如果当前选中的卡片区域对应的字段被移除，清除选中状态
-  if (selectedCardArea.value) {
-    const areaField = getCardAreaField(selectedCardArea.value);
-    if (!areaField || areaField.field === fieldName) {
-      selectedCardArea.value = null;
+  if (!fieldName) return;
+  listSettings.value.cardBlocks = listSettings.value.cardBlocks.map((block) => {
+    const next = { ...block };
+    if (next.coverField === fieldName) next.coverField = '';
+    if (next.subtitleField === fieldName) next.subtitleField = '';
+    if (next.field === fieldName) next.field = '';
+    if (next.leftField === fieldName) next.leftField = '';
+    if (next.rightField === fieldName) next.rightField = '';
+    if (Array.isArray(next.fields)) {
+      next.fields = next.fields.filter((f) => f !== fieldName);
     }
-  }
-}
-
-// 添加排序字段
-function addSortField() {
-  listSettings.value.table.defaultSort.push({
-    field: '',
-    order: 'desc',
+    return next;
   });
-}
-
-// 删除排序字段
-function removeSortField(index: number) {
-  listSettings.value.table.defaultSort.splice(index, 1);
-}
-
-// 添加过滤条件
-function addFilterCondition() {
-  listSettings.value.table.defaultFilters.push({
-    field: '',
-    operator: 'eq',
-    value: '',
-    valueType: 'fixed',
-  });
-}
-
-// 删除过滤条件
-function removeFilterCondition(index: number) {
-  listSettings.value.table.defaultFilters.splice(index, 1);
-}
-
-// 判断过滤操作符是否需要值输入
-function filterOperatorNeedsValue(operator: string): boolean {
-  return !['null', 'not_null'].includes(operator);
-}
-
-function getFilterValueSource(condition: {
-  valueType?: string;
-  valueVariable?: string;
-}): string {
-  if (condition.valueType === 'variable' && condition.valueVariable) {
-    return condition.valueVariable;
+  if (listSettings.value.cardTitleField === fieldName) {
+    listSettings.value.cardTitleField = '';
   }
-  return 'fixed';
-}
-
-function setFilterValueSource(
-  condition: {
-    value: string;
-    valueType?: string;
-    valueVariable?: string;
-  },
-  source: string,
-) {
-  if (source === 'fixed') {
-    condition.valueType = 'fixed';
-    condition.valueVariable = undefined;
-    return;
+  if (selectedCardFieldKey.value === fieldName) {
+    selectedCardFieldKey.value = null;
   }
-  condition.valueType = 'variable';
-  condition.valueVariable = source as 'currentDeptId' | 'currentUserId';
-  condition.value = '';
-}
-
-const defaultFilterSqlEditorRef =
-  ref<InstanceType<typeof DefaultFilterSqlEditorDialog>>();
-
-function openDefaultFilterSqlEditor() {
-  defaultFilterSqlEditorRef.value?.open();
-}
-
-const defaultFilterSqlDialogFields = computed(() =>
-  availableFields.value.map((field: any) => ({
-    field: field.field,
-    label: field.label,
-    type: field.component,
-  })),
-);
-
-// 获取过滤条件中选中字段的配置
-function getFilterFieldConfig(fieldName: string) {
-  return availableFields.value.find((f: any) => f.field === fieldName);
-}
-
-// 获取过滤条件值输入的类型（根据字段组件类型）
-function getFilterValueType(fieldName: string): string {
-  const fieldConfig = getFilterFieldConfig(fieldName);
-  if (!fieldConfig) return 'text';
-  const comp = fieldConfig.component;
-  if (comp === 'switch') return 'boolean';
-  if (['number', 'slider', 'rate', 'stepper'].includes(comp)) return 'number';
-  if (['select', 'radio', 'checkbox'].includes(comp) && fieldConfig.options?.length > 0) return 'select';
-  if (['date', 'date-picker'].includes(comp)) return 'date';
-  if (['datetime', 'datetime-picker'].includes(comp)) return 'datetime';
-  if (['time', 'time-picker'].includes(comp)) return 'time';
-  if (['user-selector', 'user-select'].includes(comp)) return 'user';
-  if (['department-selector', 'dept-selector', 'dept-select'].includes(comp)) return 'dept';
-  if (['position-selector', 'post-selector'].includes(comp)) return 'post';
-  if (['role-selector'].includes(comp)) return 'role';
-  if (comp === 'form-selector') return 'form-selector';
-  return 'text';
-}
-
-// 获取过滤条件字段的选项列表
-function getFilterFieldOptions(fieldName: string) {
-  const fieldConfig = getFilterFieldConfig(fieldName);
-  return fieldConfig?.options || [];
-}
-
-// Agent 列表管理
-const publishedAgents = ref<AgentListItem[]>([]);
-const agentsLoading = ref(false);
-
-// 加载已发布的 Agent 列表
-async function loadPublishedAgents() {
-  try {
-    agentsLoading.value = true;
-    publishedAgents.value = await getPublishedAgentsApi();
-  } catch (error) {
-    console.error('加载 Agent 列表失败:', error);
-    publishedAgents.value = [];
-  } finally {
-    agentsLoading.value = false;
-  }
+  listSettings.value.cardFields = buildLegacyFixedCardFields(
+    listSettings.value.cardBlocks,
+    listSettings.value.cardTitleField,
+  );
 }
 
 // 页面列表管理
@@ -867,7 +987,6 @@ function isExternalPublishedForm(form: PublishedFormSimple): boolean {
 
 // 组件挂载时加载数据
 onMounted(() => {
-  loadPublishedAgents();
   loadPublishedPages();
   loadPublishedForms();
   loadDocumentTemplates();
@@ -939,46 +1058,6 @@ function toggleButtonExpand(buttonId: string) {
   }
 }
 
-/** 兼容历史配置：移除 api / event，统一迁移为 link */
-function normalizeCustomButtons(buttons: any[]) {
-  return buttons.map((btn) => {
-    if (btn.actionType === 'api') {
-      return {
-        ...btn,
-        actionType: 'link',
-        actionConfig: {
-          url: btn.actionConfig?.apiUrl || '',
-          openInNewTab: btn.actionConfig?.openInNewTab ?? false,
-        },
-      };
-    }
-    if (btn.actionType === 'event') {
-      return {
-        ...btn,
-        actionType: 'link',
-        actionConfig: {
-          url: '',
-          openInNewTab: false,
-        },
-      };
-    }
-    if (btn.actionType === 'generate_document') {
-      const templateIds = Array.isArray(btn.actionConfig?.templateIds)
-        ? btn.actionConfig.templateIds
-        : [];
-      return {
-        ...btn,
-        actionConfig: {
-          ...(btn.actionConfig || {}),
-          templateIds,
-          autoRefresh: btn.actionConfig?.autoRefresh !== false,
-        },
-      };
-    }
-    return btn;
-  });
-}
-
 // 单据模板（用于「生成单据」按钮绑定）
 const documentTemplates = ref<DocumentTemplateListItem[]>([]);
 const documentTemplatesLoading = ref(false);
@@ -1004,6 +1083,169 @@ watch(
     loadDocumentTemplates();
   },
 );
+
+// 打印模板（用于「打印模板」按钮绑定）
+const printTemplates = ref<PrintTemplateListItem[]>([]);
+const printTemplatesLoading = ref(false);
+const listPrintParamSchemaCache = ref<Record<string, PrintParamField[]>>({});
+const listPrintParamSchemaLoading = ref<Record<string, boolean>>({});
+/** 按模板集合 key 计数，避免快速切换后 loading 卡死 */
+const listPrintParamSchemaRequestSeq = ref<Record<string, number>>({});
+/** 全部拉取失败（与「成功但无参数」区分，避免误显 empty） */
+const listPrintParamSchemaFailed = ref<Record<string, boolean>>({});
+
+function printTemplateIdsKey(ids?: string[]) {
+  return (ids || []).filter(Boolean).slice().sort().join('|');
+}
+
+async function loadPrintTemplates() {
+  if (printTemplates.value.length > 0) return;
+  printTemplatesLoading.value = true;
+  try {
+    const res = await getPrintTemplateListApi({
+      page: 1,
+      pageSize: 200,
+      status: 'published',
+      applicationId: appContextStore.currentApp?.id,
+    });
+    printTemplates.value = res?.items || [];
+  } catch {
+    printTemplates.value = [];
+  } finally {
+    printTemplatesLoading.value = false;
+  }
+}
+
+async function ensureListButtonPrintParamSchema(
+  button: (typeof listSettings.value.customButtons)[number],
+) {
+  if (!button.actionConfig) button.actionConfig = {};
+  if (
+    !button.actionConfig.printParams ||
+    typeof button.actionConfig.printParams !== 'object' ||
+    Array.isArray(button.actionConfig.printParams)
+  ) {
+    button.actionConfig.printParams = {};
+  }
+  const ids = Array.isArray(button.actionConfig.printTemplateIds)
+    ? button.actionConfig.printTemplateIds.filter(Boolean)
+    : [];
+  const key = printTemplateIdsKey(ids);
+  if (!key) {
+    button.actionConfig.printParams = {};
+    return [];
+  }
+  // 有缓存先同步展示；后台始终刷新，避免打印管理改参后设计态过期
+  const cached = listPrintParamSchemaCache.value[key];
+  if (cached) {
+    button.actionConfig.printParams = syncPrintPresetMappings(
+      cached,
+      button.actionConfig.printParams || {},
+    );
+  }
+  const seq = (listPrintParamSchemaRequestSeq.value[key] || 0) + 1;
+  listPrintParamSchemaRequestSeq.value = {
+    ...listPrintParamSchemaRequestSeq.value,
+    [key]: seq,
+  };
+  if (!cached) {
+    listPrintParamSchemaLoading.value = {
+      ...listPrintParamSchemaLoading.value,
+      [key]: true,
+    };
+  }
+  try {
+    const result = await fetchMergedPrintParamSchema(ids);
+    if (listPrintParamSchemaRequestSeq.value[key] !== seq) {
+      return cached || [];
+    }
+    // 按钮模板可能已变更，避免写回旧结果
+    const currentKey = printTemplateIdsKey(button.actionConfig?.printTemplateIds);
+    if (currentKey !== key) {
+      return cached || [];
+    }
+    // 全部失败：不写空缓存、不清空已有 printParams
+    if (result.successCount === 0) {
+      // 仅在无缓存时标记失败；有缓存则保留展示，避免误显失败态
+      if (!cached) {
+        listPrintParamSchemaFailed.value = {
+          ...listPrintParamSchemaFailed.value,
+          [key]: true,
+        };
+        warnPrintParamSchemaAllFailed();
+      }
+      return cached || [];
+    }
+    if (result.failedIds.length) {
+      warnPrintParamSchemaPartialFailure(result.failedIds.length);
+    }
+    const schema = result.schema;
+    listPrintParamSchemaFailed.value = {
+      ...listPrintParamSchemaFailed.value,
+      [key]: false,
+    };
+    listPrintParamSchemaCache.value = {
+      ...listPrintParamSchemaCache.value,
+      [key]: schema,
+    };
+    button.actionConfig.printParams = syncPrintPresetMappings(
+      schema,
+      button.actionConfig.printParams || {},
+      { retainUnlisted: result.failedIds.length > 0 },
+    );
+    return schema;
+  } finally {
+    if (listPrintParamSchemaRequestSeq.value[key] === seq) {
+      listPrintParamSchemaLoading.value = {
+        ...listPrintParamSchemaLoading.value,
+        [key]: false,
+      };
+    }
+  }
+}
+
+function getListButtonPrintParamSchema(
+  button: (typeof listSettings.value.customButtons)[number],
+) {
+  const key = printTemplateIdsKey(button.actionConfig?.printTemplateIds);
+  return key ? listPrintParamSchemaCache.value[key] || [] : [];
+}
+
+const listPrintParamFieldOptions = computed(() =>
+  collectListParamFields({
+    columns: getMergedListColumns(),
+    queryFields: queryFields.value,
+    pkField: resolvedPkField.value,
+  }),
+);
+
+function isListButtonPrintParamSchemaLoading(
+  button: (typeof listSettings.value.customButtons)[number],
+) {
+  const key = printTemplateIdsKey(button.actionConfig?.printTemplateIds);
+  return key ? !!listPrintParamSchemaLoading.value[key] : false;
+}
+
+function isListButtonPrintParamSchemaFailed(
+  button: (typeof listSettings.value.customButtons)[number],
+) {
+  const key = printTemplateIdsKey(button.actionConfig?.printTemplateIds);
+  return key ? !!listPrintParamSchemaFailed.value[key] : false;
+}
+
+function getListButtonPrintParamsModel(
+  button: (typeof listSettings.value.customButtons)[number],
+) {
+  return (button.actionConfig?.printParams || {}) as Record<string, unknown>;
+}
+
+function setListButtonPrintParams(
+  button: (typeof listSettings.value.customButtons)[number],
+  value: Record<string, unknown>,
+) {
+  if (!button.actionConfig) button.actionConfig = {};
+  button.actionConfig.printParams = value;
+}
 
 function addCustomButton() {
   const id = `custom_btn_${Date.now()}`;
@@ -1040,8 +1282,48 @@ function applyGenerateDocumentButtonDefaults(button: {
     button.icon = 'lucide:file-text';
   }
   const defaultName = $t('form-manager.listDesign.defaultButtonName');
-  if (!button.name || button.name === defaultName) {
+  if (
+    !button.name ||
+    button.name === defaultName ||
+    button.name === $t('form-manager.listDesign.actionPrintTemplate')
+  ) {
     button.name = $t('form-manager.generateDocument.buttonLabel');
+  }
+}
+
+function applyPrintTemplateButtonDefaults(button: {
+  actionConfig?: Record<string, unknown>;
+  actionType?: string;
+  icon?: string;
+  name?: string;
+  position?: string;
+}) {
+  button.position = button.position || 'row';
+  button.actionConfig = {
+    ...(button.actionConfig || {}),
+    printTemplateIds: Array.isArray(button.actionConfig?.printTemplateIds)
+      ? button.actionConfig.printTemplateIds
+      : [],
+    printParams:
+      button.actionConfig?.printParams &&
+      typeof button.actionConfig.printParams === 'object' &&
+      !Array.isArray(button.actionConfig.printParams)
+        ? button.actionConfig.printParams
+        : {},
+  };
+  // 与 generate_document 的 templateIds 分离，避免残留单据模板 ID
+  delete button.actionConfig.templateIds;
+  void ensureListButtonPrintParamSchema(button);
+  if (!button.icon || button.icon === 'lucide:mouse-pointer-click') {
+    button.icon = 'lucide:printer';
+  }
+  const defaultName = $t('form-manager.listDesign.defaultButtonName');
+  if (
+    !button.name ||
+    button.name === defaultName ||
+    button.name === $t('form-manager.generateDocument.buttonLabel')
+  ) {
+    button.name = $t('form-manager.listDesign.actionPrintTemplate');
   }
 }
 
@@ -1049,9 +1331,36 @@ function onCustomButtonActionTypeChange(
   button: (typeof listSettings.value.customButtons)[number],
   actionType: string,
 ) {
+  if (!button.actionConfig) {
+    button.actionConfig = {};
+  }
   if (actionType === 'generate_document') {
     applyGenerateDocumentButtonDefaults(button);
   }
+  if (actionType === 'print_template') {
+    applyPrintTemplateButtonDefaults(button);
+    void loadPrintTemplates();
+  }
+  if (actionType === 'message' && !button.actionConfig.messageType) {
+    button.actionConfig.messageType = 'success';
+  }
+  if (actionType === 'workflow' && button.actionConfig.async === undefined) {
+    button.actionConfig.async = true;
+  }
+}
+
+const CUSTOM_BUTTON_HOOK_ACTION_TYPES = new Set<FormLifecycleActionType>([
+  'script',
+  'dataSource',
+  'redirect',
+  'message',
+  'workflow',
+]);
+
+function isCustomButtonHookActionType(actionType: string) {
+  return CUSTOM_BUTTON_HOOK_ACTION_TYPES.has(
+    actionType as FormLifecycleActionType,
+  );
 }
 
 function addGenerateDocumentButton() {
@@ -1106,6 +1415,7 @@ function mapQueryComponent(componentType: string): string {
     'select',
     'radio',
     'checkbox',
+    'transfer',
     'cascader',
     'tree-select',
   ];
@@ -1146,6 +1456,7 @@ function getDefaultQueryType(componentType: string): string {
     'select',
     'radio',
     'checkbox',
+    'transfer',
     'cascader',
     'tree-select',
   ];
@@ -1216,6 +1527,8 @@ function createListFilterFieldFromFormField(field: any) {
     formCode: field.formCode || '',
     valueField: field.valueField || field.props?.valueField || 'id',
     labelField: field.labelField || field.props?.labelField || 'name',
+    labelFields: field.labelFields,
+    labelSeparator: field.labelSeparator,
     dataSourceType,
     dictCode: field.dictCode || '',
     dataSourceCode: field.dataSourceCode || '',
@@ -1298,7 +1611,7 @@ function getComponentLabel(component: string): string {
 
 // 判断是否为带选项的组件类型
 function isOptionComponent(componentType: string): boolean {
-  return ['cascader', 'checkbox', 'radio', 'select', 'tree-select'].includes(
+  return ['cascader', 'checkbox', 'radio', 'select', 'tree-select', 'transfer'].includes(
     componentType,
   );
 }
@@ -1386,7 +1699,7 @@ async function refreshDictColumnOptions(column: any) {
 /** 加载后批量刷新字典列 options，并清理动态数据源列残留 options */
 async function syncListColumnOptionsAfterLoad() {
   const tasks: Promise<void>[] = [];
-  for (const col of listColumns.value) {
+  for (const col of listLeafConfigs.value) {
     const ds = col.dataSourceType || 'static';
     if (ds === 'formData' || ds === 'dataSource') {
       col.options = undefined;
@@ -1436,7 +1749,7 @@ function isFormDataSelectorComponent(field: any): boolean {
     return true;
   }
 
-  const isSelectType = ['select', 'tree-select', 'radio', 'checkbox', 'cascader', 'table-selector'].includes(componentType);
+  const isSelectType = ['select', 'tree-select', 'radio', 'checkbox', 'cascader', 'table-selector', 'transfer'].includes(componentType);
   const isFormDataSource =
     field.dataSourceType === 'formData' ||
     field.props?.dataSourceType === 'formData';
@@ -1449,26 +1762,19 @@ function isNoSortFilterComponent(componentType: string): boolean {
     'editor',
     'file-selector',
     'file-upload',
-    // 图片压缩上传与 image-selector / image-upload 同口径：设计器里不给它配排序/过滤（§068）
-    'image-compress-upload',
     'image-selector',
     'image-upload',
+    'image-compress-upload',
     'rich-text',
+    'zq-mark',
     'signature-pad',
+    'json-visual-editor',
   ].includes(componentType);
 }
 
-/**
- * 图片选择器、手写签名等以文件 ID 存储、列表自动渲染缩略图的组件。
- *
- * ⚠️ `image-compress-upload`（图片压缩上传）语义相同（值为文件 ID / 多值字段是 JSON 数组字符串），
- * 必须与运行时那份同名白名单（`FormDataList.isFileImageComponent`）保持一致 ——
- * 否则设计器把它当文本列显示，运行时却渲染缩略图。见 `本地修改记录.md` §068。
- */
+/** 图片选择器、手写签名等以文件 ID 存储、列表自动渲染缩略图的组件 */
 function isFileImageComponent(componentType?: string): boolean {
-  return ['image-compress-upload', 'image-selector', 'signature-pad'].includes(
-    componentType || '',
-  );
+  return ['image-selector', 'signature-pad', 'image-compress-upload'].includes(componentType || '');
 }
 
 // 判断是否为需要弹窗选择器过滤的组件类型
@@ -1486,21 +1792,7 @@ function isDialogFilterComponent(componentType: string): boolean {
 
 // 判断是否为用户选择器组件（支持显示头像）
 function isUserSelectorComponent(componentType: string): boolean {
-  return ['user-select', 'user-selector'].includes(componentType);
-}
-
-// 自动生成 displayField 名称
-function generateDisplayField(fieldName: string): string {
-  // 如果字段名以 _id 结尾，替换为 _name
-  if (fieldName.endsWith('_id')) {
-    return fieldName.replace(/_id$/, '_name');
-  }
-  // 如果字段名以 Id 结尾（驼峰命名），替换为 Name
-  if (fieldName.endsWith('Id')) {
-    return fieldName.replace(/Id$/, 'Name');
-  }
-  // 否则直接添加 _name 后缀
-  return `${fieldName}_name`;
+  return ['user-select', 'user-selector', 'UserSelector'].includes(componentType);
 }
 
 // 根据组件类型确定默认过滤类型
@@ -1533,7 +1825,9 @@ function getDefaultFilterType(
 }
 
 function addListColumn(field: any) {
-  if (listColumns.value.find((f) => f.field === field.field)) return;
+  if (listLeafConfigs.value.some((item) => item.field === field.field)) {
+    return;
+  }
 
   const hasOptions = isOptionComponent(field.component);
   const isRelation = isRelationComponent(field.component);
@@ -1561,7 +1855,7 @@ function addListColumn(field: any) {
 
   const isFileImage = isFileImageComponent(field.component);
 
-  listColumns.value.push({
+  listLeafConfigs.value.push({
     label: field.label,
     field: field.field,
     // 排序配置
@@ -1581,6 +1875,7 @@ function addListColumn(field: any) {
     resizable: true,
     showOverflowTooltip: !isFileImage,
     ellipsis: !isFileImage,
+    copyable: false,
     formatter: 'none',
     formatPattern: '',
     prefix: '',
@@ -1590,6 +1885,8 @@ function addListColumn(field: any) {
     options: clonedOptions,
     // 是否使用 Tag 显示（带选项的组件和开关组件）
     showAsTag: hasOptions || isSwitch,
+    tagEffect: 'light' as const,
+    tagRound: false,
     // 关联组件配置
     isRelation,
     showDisplayName: isRelation, // 默认显示名称
@@ -1600,9 +1897,9 @@ function addListColumn(field: any) {
         : field.dataSourceType === 'dict' && field.dictCode
           ? `${field.field}_label`
           : '',
-    // 用户选择器配置（显示头像）
+    // 用户选择器配置（显示头像）：用户选择器默认开，其它默认关
     isUserSelector: isUserSelectorComponent(field.component),
-    showAsAvatar: false, // 默认不显示头像
+    showAsAvatar: isUserSelectorComponent(field.component),
     // 表尾统计配置（基于数据库字段类型）
     dbType: field.dbType || '',
     isNumeric: isNumericField,
@@ -1612,6 +1909,8 @@ function addListColumn(field: any) {
     formCode: field.formCode || field.props?.formCode || '',
     valueField: field.valueField || field.props?.valueField || 'id',
     labelField: field.labelField || field.props?.labelField || 'name',
+    labelFields: field.labelFields,
+    labelSeparator: field.labelSeparator,
     dataSourceType,
     dictCode: field.dictCode || field.props?.dictCode || '',
     dataSourceCode: field.dataSourceCode || field.props?.dataSourceCode || '',
@@ -1626,10 +1925,13 @@ function addListColumn(field: any) {
     valueSourceField: field.props?.valueSourceField || '',
     valueDisplayField: field.props?.valueDisplayField || '',
     showVirtualValue: true, // 默认开启，显示关联值
+    cellPopover: createDefaultListCellPopoverConfig(),
   });
 
+  syncHeaderTreeWithLeafConfigs();
+
   if (dataSourceType === 'dict' && field.dictCode) {
-    const col = listColumns.value.find((c) => c.field === field.field);
+    const col = findColumnConfig(field.field);
     if (col) {
       void refreshDictColumnOptions(col);
     }
@@ -1637,243 +1939,99 @@ function addListColumn(field: any) {
 }
 
 // 卡片字段配置相关
-const selectedCardArea = ref<null | string>(null);
+// selectedCardFieldKey 已在上方提前声明
 
 // 卡片可用字段列表：仅显示已选中的列表字段
 const cardAvailableFields = computed(() => {
-  const selectedKeys = new Set(listColumns.value.map((col: any) => col.field));
+  const selectedKeys = new Set(
+    listLeafConfigs.value.map((col: any) => col.field),
+  );
   return availableFields.value.filter((f: any) => selectedKeys.has(f.field));
 });
-const draggingField = ref<any>(null);
-const dragOverArea = ref<null | string>(null);
 
-// 获取卡片区域对应的字段配置（从 cardFields 中获取）
-function getCardAreaField(area: string) {
-  switch (area) {
-    case 'description': {
-      return listSettings.value.cardFields.description;
-    }
-    case 'footerLeft': {
-      return listSettings.value.cardFields.footerLeft;
-    }
-    case 'footerRight': {
-      return listSettings.value.cardFields.footerRight;
-    }
-    case 'icon': {
-      return listSettings.value.cardFields.icon;
-    }
-    case 'subtitle': {
-      return listSettings.value.cardFields.subtitle;
-    }
-    case 'title': {
-      return listSettings.value.cardFields.title;
-    }
-    default: {
-      return null;
-    }
-  }
-}
-
-// 从 listColumns 中查找字段配置
+// 从列表字段配置中查找字段
 function findColumnConfig(fieldName: string) {
-  return listColumns.value.find((col: any) => col.field === fieldName);
+  return listLeafConfigs.value.find((item) => item.field === fieldName) || null;
 }
 
 // 获取当前选中的卡片字段配置（从 listColumns 中读取）
 const selectedCardField = computed(() => {
-  if (!selectedCardArea.value) return null;
-
-  const cardField = getCardAreaField(selectedCardArea.value);
-  if (!cardField || !cardField.field) return null;
-
-  // 从 listColumns 中查找对应的配置
-  const columnConfig = findColumnConfig(cardField.field);
-  if (columnConfig) {
-    return columnConfig;
-  }
-
-  // 如果 listColumns 中没有，返回 cardField 本身（兼容旧数据）
-  return cardField;
+  if (!selectedCardFieldKey.value) return null;
+  const columnConfig = findColumnConfig(selectedCardFieldKey.value);
+  if (columnConfig) return columnConfig;
+  return (
+    availableFields.value.find(
+      (f: any) => f.field === selectedCardFieldKey.value,
+    ) || null
+  );
 });
 
-// 选择卡片区域
-function selectCardArea(area: string) {
-  selectedCardArea.value = area;
-}
-
-// 拖拽开始
-function handleDragStart(event: DragEvent, field: any) {
-  draggingField.value = field;
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'copy';
-    event.dataTransfer.setData('text/plain', field.field);
-  }
-}
-
-// 拖拽结束
-function handleDragEnd() {
-  draggingField.value = null;
-  dragOverArea.value = null;
-}
-
-// 拖拽进入区域
-function handleDragEnter(area: string) {
-  if (draggingField.value) {
-    dragOverArea.value = area;
-  }
-}
-
-// 拖拽离开区域
-function handleDragLeave() {
-  dragOverArea.value = null;
-}
-
-// 拖拽放置
-function handleDrop(event: DragEvent, area: string) {
-  event.preventDefault();
-  if (!draggingField.value) return;
-
-  // 添加字段到指定区域
-  addFieldToArea(draggingField.value, area);
-  draggingField.value = null;
-  dragOverArea.value = null;
-}
-
-// 添加字段到指定区域
-function addFieldToArea(field: any, area: string) {
-  // 检查字段是否已在 listColumns 中
+function ensureCardFieldColumn(field: {
+  field: string;
+  label: string;
+  component?: string;
+}) {
   let columnConfig = findColumnConfig(field.field);
-
-  // 如果不在 listColumns 中，先添加到 listColumns
   if (!columnConfig) {
     addListColumn(field);
     columnConfig = findColumnConfig(field.field);
   }
-
-  // 确保 listColumns 中的字段配置有 displayField（用于后端返回关联字段名称）
   if (columnConfig) {
-    const isRelation = isRelationComponent(field.component);
-    const isUserSelector = isUserSelectorComponent(field.component);
-
+    const isRelation = isRelationComponent(field.component || '');
+    const isUserSelector = isUserSelectorComponent(field.component || '');
     if ((isRelation || isUserSelector) && !columnConfig.displayField) {
-      columnConfig.displayField = `${field.field}_name`;
+      columnConfig.displayField = generateDisplayField(field.field);
       columnConfig.showDisplayName = true;
     }
-
-    // 如果是用户选择器且添加到图标区域，自动启用头像显示
-    if (isUserSelector && area === 'icon') {
+    if (isUserSelector && columnConfig.showAsAvatar === undefined) {
       columnConfig.showAsAvatar = true;
     }
   }
+  return columnConfig;
+}
 
-  // 卡片字段只保存基本信息，属性从 listColumns 中读取
-  const fieldConfig = {
-    field: field.field,
-    label: field.label,
-    component: field.component,
-  };
+function onCardSelectField(field: string | null) {
+  selectedCardFieldKey.value = field;
+}
 
-  switch (area) {
-    case 'description': {
-      listSettings.value.cardFields.description = fieldConfig;
-      break;
-    }
-    case 'footerLeft': {
-      listSettings.value.cardFields.footerLeft = fieldConfig;
-      break;
-    }
-    case 'footerRight': {
-      listSettings.value.cardFields.footerRight = fieldConfig;
-      break;
-    }
-    case 'icon': {
-      listSettings.value.cardFields.icon = fieldConfig;
-      break;
-    }
-    case 'subtitle': {
-      listSettings.value.cardFields.subtitle = fieldConfig;
-      break;
-    }
-    case 'tags': {
-      if (listSettings.value.cardFields.tags.length < 3) {
-        listSettings.value.cardFields.tags.push(fieldConfig);
-      }
-      break;
-    }
-    case 'title': {
-      listSettings.value.cardFields.title = fieldConfig;
-      break;
-    }
+function onCardAssignField(payload: {
+  field: { field: string; label: string; component?: string };
+  slot?: { slot: string };
+}) {
+  const columnConfig = ensureCardFieldColumn(payload.field);
+  selectedCardFieldKey.value = payload.field.field;
+  // 封面槽位 + 用户选择器：显式开启头像
+  if (
+    columnConfig &&
+    payload.slot?.slot === 'cover' &&
+    isUserSelectorComponent(payload.field.component || '')
+  ) {
+    columnConfig.showAsAvatar = true;
   }
 }
 
-// 添加字段到选中的卡片区域（已废弃，保留用于向后兼容）
-function addFieldToSelectedArea(field: any) {
-  if (!selectedCardArea.value) {
-    // 如果没有选中区域，默认添加到第一个空的区域
-    if (!listSettings.value.cardFields.title) {
-      selectedCardArea.value = 'title';
-    } else if (!listSettings.value.cardFields.subtitle) {
-      selectedCardArea.value = 'subtitle';
-    } else if (!listSettings.value.cardFields.description) {
-      selectedCardArea.value = 'description';
-    } else if (listSettings.value.cardFields.tags.length < 3) {
-      selectedCardArea.value = 'tags';
-    } else if (!listSettings.value.cardFields.footerLeft) {
-      selectedCardArea.value = 'footerLeft';
-    } else if (!listSettings.value.cardFields.footerRight) {
-      selectedCardArea.value = 'footerRight';
-    } else if (listSettings.value.cardFields.icon) {
-      return; // 所有区域都已填满
-    } else {
-      selectedCardArea.value = 'icon';
-    }
-  }
-
-  addFieldToArea(field, selectedCardArea.value);
-
-  // 清除选中状态
-  selectedCardArea.value = null;
-}
-
-// 移除卡片标签字段
-function removeCardTag(index: number) {
-  listSettings.value.cardFields.tags.splice(index, 1);
-}
-
-// 清除卡片区域字段
-function clearCardArea(area: string) {
-  switch (area) {
-    case 'description': {
-      listSettings.value.cardFields.description = null;
-      break;
-    }
-    case 'footerLeft': {
-      listSettings.value.cardFields.footerLeft = null;
-      break;
-    }
-    case 'footerRight': {
-      listSettings.value.cardFields.footerRight = null;
-      break;
-    }
-    case 'icon': {
-      listSettings.value.cardFields.icon = null;
-      break;
-    }
-    case 'subtitle': {
-      listSettings.value.cardFields.subtitle = null;
-      break;
-    }
-    case 'tags': {
-      listSettings.value.cardFields.tags = [];
-      break;
-    }
-    case 'title': {
-      listSettings.value.cardFields.title = null;
-      break;
-    }
-  }
-}
+watch(
+  () =>
+    [listSettings.value.cardBlocks, listSettings.value.cardTitleField] as const,
+  () => {
+    listSettings.value.cardFields = buildLegacyFixedCardFields(
+      listSettings.value.cardBlocks,
+      listSettings.value.cardTitleField,
+      Object.fromEntries(
+        listLeafConfigs.value
+          .filter((col: any) => col?.field)
+          .map((col: any) => [
+            col.field,
+            {
+              label: col.label,
+              component: col.component || col.originalComponent,
+            },
+          ]),
+      ),
+    );
+  },
+  { deep: true },
+);
 
 // 加载表单数据选择器的可选字段
 async function loadFormDataDisplayFieldOptions(column: any) {
@@ -1885,60 +2043,7 @@ async function loadFormDataDisplayFieldOptions(column: any) {
     const formConfig = formMeta.form_config || {};
     const items = formConfig.items || [];
 
-    // 提取所有可用字段
-    const fields: Array<{ label: string; value: string }> = [];
-
-    // 布局/展示类组件，这些组件不应该出现在字段选项中
-    const layoutTypes = new Set([
-      'alert',
-      'button',
-      'collapse',
-      'divider',
-      'grid',
-      'html',
-      'spacer',
-      'steps',
-      'sub-table',
-      'tabs',
-      'text',
-      'timeline',
-      'title',
-    ]);
-
-    function extractFieldsFromItems(itemList: any[]) {
-      for (const item of itemList) {
-        const itemType = item.type || '';
-
-        // 跳过布局/展示类组件，但需要递归处理其子组件
-        if (layoutTypes.has(itemType)) {
-          // 递归处理嵌套字段（如栅格、标签页等）
-          if (item.columns) {
-            item.columns.forEach((col: any) => {
-              extractFieldsFromItems(col.children || []);
-            });
-          }
-          if (item.items) {
-            item.items.forEach((subItem: any) => {
-              extractFieldsFromItems(subItem.children || []);
-            });
-          }
-          if (item.children) {
-            extractFieldsFromItems(item.children);
-          }
-          continue;
-        }
-
-        // 只添加有 field 属性的真实表单字段
-        if (item.field && item.label) {
-          fields.push({
-            label: item.label,
-            value: item.field,
-          });
-        }
-      }
-    }
-
-    extractFieldsFromItems(items);
+    const fields = extractFormFieldOptions(items);
     column.displayFieldOptions = fields;
 
     // 如果没有选中的字段，默认选择 name 字段（如果存在）
@@ -1954,77 +2059,185 @@ async function loadFormDataDisplayFieldOptions(column: any) {
   }
 }
 
+function processLeafColumnForSave(col: any) {
+  const {
+    isRelation,
+    showDisplayName,
+    displayField,
+    isUserSelector,
+    isFormDataSelector,
+    displayFieldOptions,
+    displayFieldOptionsLoading,
+    ...rest
+  } = col;
+
+  let finalDisplayField: string | undefined;
+  if (isRelation && showDisplayName) {
+    finalDisplayField = displayField;
+  } else if (isFormDataSelector && showDisplayName && rest.displayFieldName) {
+    finalDisplayField = `${rest.field}_${rest.displayFieldName}`;
+  } else if (rest.dataSourceType === 'dict' && rest.dictCode) {
+    finalDisplayField = `${rest.field}_label`;
+  } else if (
+    rest.options &&
+    rest.options.length > 0 &&
+    !rest.dictCode &&
+    (!rest.dataSourceType || rest.dataSourceType === 'static')
+  ) {
+    finalDisplayField = `${rest.field}_label`;
+  }
+
+  const isTableSelector = rest.originalComponent === 'table-selector';
+  const needSelectorConfig = isFormDataSelector || isTableSelector;
+  const keepPerOptionTag = supportsPerOptionTagConfig(rest);
+  const isOptionCol =
+    isOptionComponent(rest.originalComponent) ||
+    rest.originalComponent === 'switch';
+
+  return {
+    ...rest,
+    displayField: finalDisplayField,
+    options: keepPerOptionTag ? rest.options : undefined,
+    optionsLoading: undefined,
+    showAsAvatar:
+      isUserSelector
+        ? rest.showAsAvatar
+          ? true
+          : false
+        : undefined,
+    isFormDataSelector: isFormDataSelector || undefined,
+    displayFieldName:
+      isFormDataSelector && showDisplayName ? rest.displayFieldName : undefined,
+    formCode: needSelectorConfig ? rest.formCode : undefined,
+    valueField: needSelectorConfig ? rest.valueField || 'id' : undefined,
+    labelField: needSelectorConfig ? rest.labelField || 'name' : undefined,
+    labelFields: needSelectorConfig ? rest.labelFields : undefined,
+    labelSeparator: needSelectorConfig ? rest.labelSeparator : undefined,
+    dataSourceType:
+      isOptionCol || isTableSelector ? rest.dataSourceType : undefined,
+    dictCode: isOptionCol || isTableSelector ? rest.dictCode : undefined,
+    dataSourceCode:
+      isOptionCol || isTableSelector ? rest.dataSourceCode : undefined,
+    columns: isTableSelector ? rest.columns : undefined,
+    searchFields: isTableSelector ? rest.searchFields : undefined,
+    cellPopover: toPersistedListCellPopoverConfig(rest.cellPopover),
+  };
+}
+
+function processColumnsTreeForSave(nodes: ListColumnNode[]): ListColumnNode[] {
+  return nodes.map((node) => {
+    if (isListColumnGroup(node)) {
+      return serializeListColumnGroup({
+        ...node,
+        children: processColumnsTreeForSave(node.children || []),
+      });
+    }
+    return processLeafColumnForSave(node);
+  });
+}
+
+function restoreLeafColumnFromData(col: any) {
+  const isRelation = isRelationComponent(col.originalComponent);
+  const isFormDataSelector = col.isFormDataSelector ?? false;
+  const hasDisplayField = !!col.displayField;
+  const showDisplayName =
+    (isRelation && hasDisplayField) ||
+    (isFormDataSelector && hasDisplayField);
+
+  const ds = col.dataSourceType || 'static';
+  const keepPerOptionTag = supportsPerOptionTagConfig(col);
+  const normalizedOptions =
+    keepPerOptionTag && col.options
+      ? col.options.map((opt: any) => ({
+          ...opt,
+          tagType: opt.tagType || '',
+        }))
+      : ds === 'formData' || ds === 'dataSource'
+        ? undefined
+        : keepPerOptionTag
+          ? col.options
+          : undefined;
+
+  return {
+    ...col,
+    type: 'field' as const,
+    options: normalizedOptions,
+    optionsLoading: false,
+    sortable: col.sortable ?? false,
+    sortType: col.sortType || 'frontend',
+    filterable: col.filterable ?? false,
+    filterType: col.filterType || 'input',
+    filterQueryType: col.filterQueryType || 'range',
+    filterShowTime: col.filterShowTime ?? false,
+    filterMultiple: col.filterMultiple ?? true,
+    isRelation,
+    showDisplayName,
+    displayField:
+      col.displayField ||
+      (isRelation ? generateDisplayField(col.field) : '') ||
+      (col.dataSourceType === 'dict' && col.dictCode
+        ? `${col.field}_label`
+        : '') ||
+      (col.options &&
+      col.options.length > 0 &&
+      !col.dictCode &&
+      (!col.dataSourceType || col.dataSourceType === 'static')
+        ? `${col.field}_label`
+        : ''),
+    isUserSelector: isUserSelectorComponent(col.originalComponent),
+    showAsAvatar:
+      col.showAsAvatar === undefined || col.showAsAvatar === null
+        ? isUserSelectorComponent(col.originalComponent)
+        : Boolean(col.showAsAvatar),
+    tagEffect: col.tagEffect || 'light',
+    tagRound: col.tagRound ?? false,
+    dbType: col.dbType || '',
+    isNumeric: col.isNumeric ?? false,
+    summaryEnabled: col.summaryEnabled ?? false,
+    isFormDataSelector,
+    formCode: col.formCode || '',
+    valueField: col.valueField || 'id',
+    labelField: col.labelField || 'name',
+    labelFields: col.labelFields,
+    labelSeparator: col.labelSeparator,
+    dataSourceType: col.dataSourceType || '',
+    dictCode: col.dictCode || '',
+    dataSourceCode: col.dataSourceCode || '',
+    columns: col.columns,
+    searchFields: col.searchFields,
+    displayFieldName: col.displayFieldName || '',
+    displayFieldOptions: [] as Array<{ label: string; value: string }>,
+    displayFieldOptionsLoading: false,
+    isVirtualField: col.isVirtualField ?? false,
+    valueSourceField: col.valueSourceField || '',
+    valueDisplayField: col.valueDisplayField || '',
+    showVirtualValue: col.showVirtualValue ?? true,
+    cellPopover: normalizeListCellPopoverConfig(col.cellPopover),
+  };
+}
+
+function restoreColumnsTreeFromData(cols: any[]): ListColumnNode[] {
+  return normalizeListColumns(cols).map((node) => {
+    if (isListColumnGroup(node)) {
+      return {
+        ...node,
+        children: restoreColumnsTreeFromData(node.children || []),
+      };
+    }
+    return restoreLeafColumnFromData(node);
+  });
+}
+
 // 获取组件数据
 function getData() {
+  // 流程表单未显式配置时，序列化前补齐默认开启，避免初始 false 被持久化
+  applyWorkflowApprovalDefaults();
+
   if (listSettings.value.listType === 'split') {
     dedupeSplitFilterFields();
   }
 
-  // 处理列配置，只有开启显示名称时才保留 displayField
-  const processedColumns = listColumns.value.map((col) => {
-    const {
-      isRelation,
-      showDisplayName,
-      displayField,
-      isUserSelector,
-      isFormDataSelector,
-      displayFieldOptions,
-      displayFieldOptionsLoading,
-      ...rest
-    } = col;
-
-    // 计算最终的 displayField
-    let finalDisplayField: string | undefined;
-    if (isRelation && showDisplayName) {
-      // 关联组件（用户、部门等）
-      finalDisplayField = displayField;
-    } else if (isFormDataSelector && showDisplayName && rest.displayFieldName) {
-      // 表单数据选择器：使用 field_displayFieldName 格式
-      finalDisplayField = `${rest.field}_${rest.displayFieldName}`;
-    } else if (rest.dataSourceType === 'dict' && rest.dictCode) {
-      // 字典数据源：使用自动生成的 _label 字段
-      finalDisplayField = `${rest.field}_label`;
-    } else if (rest.options && rest.options.length > 0 && !rest.dictCode && (!rest.dataSourceType || rest.dataSourceType === 'static')) {
-      // 静态选项：使用自动生成的 _label 字段
-      finalDisplayField = `${rest.field}_label`;
-    }
-
-    // 是否为需要保存选择器配置的组件（form-selector / table-selector）
-    const isTableSelector = rest.originalComponent === 'table-selector';
-    const needSelectorConfig = isFormDataSelector || isTableSelector;
-    const keepPerOptionTag = supportsPerOptionTagConfig(rest);
-    const isOptionCol =
-      isOptionComponent(rest.originalComponent) ||
-      rest.originalComponent === 'switch';
-
-    return {
-      ...rest,
-      displayField: finalDisplayField,
-      options: keepPerOptionTag ? rest.options : undefined,
-      optionsLoading: undefined,
-      // 只有用户选择器且开启显示头像时才保留 showAsAvatar
-      showAsAvatar: isUserSelector && rest.showAsAvatar ? true : undefined,
-      // 保存表单数据选择器的配置（用于后端识别和前端点击跳转）
-      isFormDataSelector: isFormDataSelector || undefined,
-      displayFieldName:
-        isFormDataSelector && showDisplayName
-          ? rest.displayFieldName
-          : undefined,
-      // 保存 formCode 用于点击跳转到关联表单详情
-      formCode: needSelectorConfig ? rest.formCode : undefined,
-      // 保存选择器的 valueField/labelField（用于查询和过滤时显示正确标签）
-      valueField: needSelectorConfig ? rest.valueField || 'id' : undefined,
-      labelField: needSelectorConfig ? rest.labelField || 'name' : undefined,
-      // 选项类列保留数据源类型（列表 Tag 与筛选）
-      dataSourceType:
-        isOptionCol || isTableSelector ? rest.dataSourceType : undefined,
-      dictCode: isOptionCol || isTableSelector ? rest.dictCode : undefined,
-      dataSourceCode:
-        isOptionCol || isTableSelector ? rest.dataSourceCode : undefined,
-      columns: isTableSelector ? rest.columns : undefined,
-      searchFields: isTableSelector ? rest.searchFields : undefined,
-    };
-  });
+  const processedColumns = processColumnsTreeForSave(getMergedListColumns());
 
   return {
     queryFields: queryFields.value,
@@ -2038,18 +2251,38 @@ function getData() {
     containerType: listSettings.value.containerType,
     table: listSettings.value.table,
     card: listSettings.value.card,
-    cardFields: listSettings.value.cardFields,
+    cardBlocks: listSettings.value.cardBlocks,
+    cardTitleField: listSettings.value.cardTitleField,
+    cardFields: buildLegacyFixedCardFields(
+      listSettings.value.cardBlocks,
+      listSettings.value.cardTitleField,
+      Object.fromEntries(
+        listLeafConfigs.value
+          .filter((col: any) => col?.field)
+          .map((col: any) => [
+            col.field,
+            {
+              label: col.label,
+              component: col.component || col.originalComponent,
+            },
+          ]),
+      ),
+    ),
     dialog: listSettings.value.dialog,
     drawer: listSettings.value.drawer,
     page: listSettings.value.page,
     layout: listSettings.value.layout,
     buttons: listSettings.value.buttons,
+    buttonHooks: buttonHooks.value,
     showConfirmButton: listSettings.value.showConfirmButton,
     afterSaveAction: listSettings.value.afterSaveAction,
     enableStartWorkflowOnAdd: listSettings.value.enableStartWorkflowOnAdd,
+    showWorkflowStatusColumn: listSettings.value.showWorkflowStatusColumn,
+    approvalDetailDrawerSize: listSettings.value.approvalDetailDrawerSize,
     subTableButtons: listSettings.value.subTableButtons,
     customButtons: normalizeCustomButtons(listSettings.value.customButtons),
     tree: listSettings.value.tree,
+    viewTabs: normalizeViewTabsConfig(listSettings.value.viewTabs),
   };
 }
 
@@ -2061,6 +2294,10 @@ function mapFilterFieldsFromData(fields: any[]) {
 }
 
 function setData(data: any) {
+  // 每次加载配置时重置「显式」标记，由下方字段是否存在决定
+  approvalDetailExplicit.value = false;
+  workflowStatusColumnExplicit.value = false;
+
   queryFields.value = mapFilterFieldsFromData(data?.queryFields);
   sidebarFilterFields.value = mapFilterFieldsFromData(
     data?.sidebarFilterFields,
@@ -2074,75 +2311,7 @@ function setData(data: any) {
   }));
 
   // 重置列表字段，确保 options 中的 tagType 属性存在，并恢复关联组件配置
-  listColumns.value = (data?.columns || []).map((col: any) => {
-    const isRelation = isRelationComponent(col.originalComponent);
-    const isFormDataSelector = col.isFormDataSelector ?? false;
-    const hasDisplayField = !!col.displayField;
-
-    // 判断是否开启了显示名称
-    const showDisplayName =
-      (isRelation && hasDisplayField) ||
-      (isFormDataSelector && hasDisplayField);
-
-    const ds = col.dataSourceType || 'static';
-    const keepPerOptionTag = supportsPerOptionTagConfig(col);
-    const normalizedOptions =
-      keepPerOptionTag && col.options
-        ? col.options.map((opt: any) => ({
-            ...opt,
-            tagType: opt.tagType || '',
-          }))
-        : ds === 'formData' || ds === 'dataSource'
-          ? undefined
-          : keepPerOptionTag
-            ? col.options
-            : undefined;
-
-    return {
-      ...col,
-      options: normalizedOptions,
-      optionsLoading: false,
-      // 恢复排序配置
-      sortable: col.sortable ?? false,
-      sortType: col.sortType || 'frontend',
-      // 恢复过滤配置
-      filterable: col.filterable ?? false,
-      filterType: col.filterType || 'input',
-      filterQueryType: col.filterQueryType || 'range',
-      filterShowTime: col.filterShowTime ?? false,
-      filterMultiple: col.filterMultiple ?? true,
-      // 恢复关联组件配置
-      isRelation,
-      showDisplayName,
-      displayField:
-        col.displayField || (isRelation ? generateDisplayField(col.field) : '') || (col.dataSourceType === 'dict' && col.dictCode ? `${col.field}_label` : '') || (col.options && col.options.length > 0 && !col.dictCode && (!col.dataSourceType || col.dataSourceType === 'static') ? `${col.field}_label` : ''),
-      // 恢复用户选择器配置（显示头像）
-      isUserSelector: isUserSelectorComponent(col.originalComponent),
-      showAsAvatar: col.showAsAvatar ?? false,
-      // 恢复统计配置（基于保存的 isNumeric 属性）
-      dbType: col.dbType || '',
-      isNumeric: col.isNumeric ?? false,
-      summaryEnabled: col.summaryEnabled ?? false,
-      // 恢复表单数据选择器配置
-      isFormDataSelector,
-      formCode: col.formCode || '',
-      valueField: col.valueField || 'id',
-      labelField: col.labelField || 'name',
-      dataSourceType: col.dataSourceType || '',
-      dictCode: col.dictCode || '',
-      dataSourceCode: col.dataSourceCode || '',
-      columns: col.columns,
-      searchFields: col.searchFields,
-      displayFieldName: col.displayFieldName || '',
-      displayFieldOptions: [] as Array<{ label: string; value: string }>,
-      displayFieldOptionsLoading: false,
-      // 恢复虚拟字段配置
-      isVirtualField: col.isVirtualField ?? false,
-      valueSourceField: col.valueSourceField || '',
-      valueDisplayField: col.valueDisplayField || '',
-      showVirtualValue: col.showVirtualValue ?? true,
-    };
-  });
+  loadListColumnsFromData(data?.columns || []);
 
   // 设置列表类型（默认 table）
   listSettings.value.listType = data?.listType || 'table';
@@ -2217,16 +2386,21 @@ function setData(data: any) {
     showPagination: data?.card?.showPagination ?? true,
   };
 
-  // 恢复卡片字段映射
-  listSettings.value.cardFields = {
-    icon: data?.cardFields?.icon || null,
-    title: data?.cardFields?.title || null,
-    subtitle: data?.cardFields?.subtitle || null,
-    description: data?.cardFields?.description || null,
-    tags: data?.cardFields?.tags || [],
-    footerLeft: data?.cardFields?.footerLeft || null,
-    footerRight: data?.cardFields?.footerRight || null,
-  };
+  // 恢复卡片区块（兼容旧 cardFields）
+  const fieldMeta: Record<string, { label?: string; component?: string }> = {};
+  for (const col of listLeafConfigs.value) {
+    if (col?.field) {
+      fieldMeta[col.field] = {
+        label: col.label,
+        component: col.component || col.originalComponent,
+      };
+    }
+  }
+  const normalizedCard = normalizeListCardBlocks(data || {}, fieldMeta);
+  listSettings.value.cardBlocks = normalizedCard.cardBlocks;
+  listSettings.value.cardTitleField = normalizedCard.cardTitleField;
+  listSettings.value.cardFields = normalizedCard.cardFields;
+  selectedCardFieldKey.value = null;
 
   // 设置容器类型（默认 drawer）
   listSettings.value.containerType = data?.containerType || 'drawer';
@@ -2270,7 +2444,17 @@ function setData(data: any) {
     showExport: data?.buttons?.showExport ?? true,
     showImport: data?.buttons?.showImport ?? false,
     showBatchDelete: data?.buttons?.showBatchDelete ?? true,
+    showApprovalDetail: isWorkflowForm.value,
   };
+  approvalDetailExplicit.value =
+    data?.buttons?.showApprovalDetail !== undefined &&
+    data?.buttons?.showApprovalDetail !== null;
+  if (approvalDetailExplicit.value) {
+    listSettings.value.buttons.showApprovalDetail =
+      !!data.buttons.showApprovalDetail;
+  }
+
+  buttonHooks.value = normalizeListButtonHooks(data?.buttonHooks);
 
   // 恢复确认按钮显示配置（流程表单默认关闭，其他类型默认打开）
   const defaultShowConfirm = !isWorkflowForm.value;
@@ -2291,6 +2475,17 @@ function setData(data: any) {
   listSettings.value.enableStartWorkflowOnAdd =
     data?.enableStartWorkflowOnAdd ?? defaultEnableWorkflow;
 
+  // 流程表单审批状态列（默认开启；仅配置里显式存在时才锁定）
+  workflowStatusColumnExplicit.value =
+    data?.showWorkflowStatusColumn !== undefined &&
+    data?.showWorkflowStatusColumn !== null;
+  listSettings.value.showWorkflowStatusColumn = workflowStatusColumnExplicit.value
+    ? !!data.showWorkflowStatusColumn
+    : isWorkflowForm.value;
+
+  listSettings.value.approvalDetailDrawerSize =
+    data?.approvalDetailDrawerSize || '90%';
+
   // 恢复子表操作按钮
   listSettings.value.subTableButtons = data?.subTableButtons || [];
 
@@ -2298,6 +2493,11 @@ function setData(data: any) {
   listSettings.value.customButtons = normalizeCustomButtons(
     data?.customButtons || [],
   );
+  for (const btn of listSettings.value.customButtons) {
+    if (btn.actionType === 'print_template') {
+      void ensureListButtonPrintParamSchema(btn);
+    }
+  }
 
   // 恢复树形表格配置
   listSettings.value.tree = {
@@ -2309,6 +2509,8 @@ function setData(data: any) {
     checkStrictly: data?.tree?.checkStrictly ?? false,
   };
 
+  listSettings.value.viewTabs = normalizeViewTabsConfig(data?.viewTabs);
+
   void syncListColumnOptionsAfterLoad();
 }
 
@@ -2319,16 +2521,19 @@ defineExpose({
 </script>
 
 <template>
-  <div class="dark:bg-background-deep flex h-full w-full">
+  <div class="dark:bg-background-deep flex h-full min-h-0 w-full overflow-hidden">
     <!-- 右侧属性配置区 -->
-    <div class="bg-card ml-4 mt-4 flex w-[320px] flex-col rounded-[8px] border">
+    <div
+      class="bg-card flex h-[calc(100%-12px)] min-h-0 w-[320px] flex-col rounded-[8px]"
+      :class="{ 'ml-4': !props.embedded }"
+    >
       <!-- Tabs 导航 -->
       <div class="px-3 py-4 pb-0">
         <ZqTabs v-model="activeTab" :items="tabItems" />
       </div>
 
       <!-- Tab 内容 -->
-      <div class="flex-1 overflow-hidden">
+      <div class="min-h-0 flex-1 overflow-hidden">
         <!-- Tab 1: 查询字段 -->
         <div v-show="activeTab === 'query'" class="h-full">
           <ElScrollbar class="h-full">
@@ -2418,7 +2623,7 @@ defineExpose({
           <ElScrollbar class="h-full">
             <div class="p-4">
               <div
-                class="border-border mb-4 flex items-center justify-between border-b pb-2"
+                class="mb-4 flex items-center justify-between pb-2"
               >
                 <span class="text-muted-foreground text-xs">{{
                   $t('form-manager.listDesign.listSelectionTip')
@@ -2466,1214 +2671,181 @@ defineExpose({
         <!-- Tab 3: 列表属性 -->
         <div v-show="activeTab === 'properties'" class="h-full">
           <ElScrollbar class="h-full">
-            <div class="px-4 pb-4">
+            <div class="flex flex-col gap-3 px-4 pb-4">
+              <ListDisplaySettingsPanel
+                v-model="listDisplaySettings"
+                :tree-field-options="availableFields"
+                :show-cursor-pagination="true"
+                :show-tree-lazy="true"
+              />
+
+              <ViewFormSettingsPanel
+                v-model="viewFormSettings"
+                :available-fields="availableFields"
+              />
+
               <ElForm :model="listSettings" label-position="top" size="small">
-                <!-- 列表类型切换 -->
-                <div class="mb-4 mt-4">
-                  <div class="text-muted-foreground mb-2 text-xs font-bold">
-                    {{ $t('form-manager.listDesign.listType') }}
-                  </div>
-                  <ListTypePicker v-model="listSettings.listType" />
-                </div>
-
-                <!-- Split 分栏属性 -->
-                <template v-if="listSettings.listType === 'split'">
-                  <div
-                    class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                    @click="toggleSection('split')"
-                  >
-                    <span class="font-bold">{{
-                      $t('form-manager.listDesign.splitProperties')
-                    }}</span>
-                    <ElIcon class="h-4 w-4">
-                      <ArrowDown v-if="activeSections.includes('split')" />
-                      <ArrowRight v-else />
-                    </ElIcon>
-                      </div>
-                  <div v-show="activeSections.includes('split')">
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.rightListType')"
-                    >
-                      <ElRadioGroup v-model="listSettings.split.rightListType">
-                        <ElRadio value="table">Table</ElRadio>
-                        <ElRadio value="card">Card</ElRadio>
-                  </ElRadioGroup>
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.sidebarWidth')"
-                    >
-                      <ElInputNumber
-                        v-model="listSettings.split.width"
-                        :min="listSettings.split.minWidth"
-                        :max="listSettings.split.maxWidth"
-                        :step="10"
-                        class="w-full"
-                      />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.sidebarMinWidth')"
-                    >
-                      <ElInputNumber
-                        v-model="listSettings.split.minWidth"
-                        :min="180"
-                        :max="listSettings.split.maxWidth - 10"
-                        :step="10"
-                        class="w-full"
-                      />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.sidebarMaxWidth')"
-                    >
-                      <ElInputNumber
-                        v-model="listSettings.split.maxWidth"
-                        :min="listSettings.split.minWidth + 10"
-                        :max="600"
-                        :step="10"
-                        class="w-full"
-                      />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.sidebarCollapsible')"
-                    >
-                      <ElSwitch v-model="listSettings.split.collapsible" />
-                    </ElFormItem>
-                    <ElFormItem
-                      v-if="listSettings.split.collapsible"
-                      :label="$t('form-manager.listDesign.sidebarDefaultCollapsed')"
-                    >
-                      <ElSwitch v-model="listSettings.split.defaultCollapsed" />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.sidebarTitle')"
-                    >
-                      <ElInput
-                        v-model="listSettings.split.title"
-                        :placeholder="
-                          $t('form-manager.listDesign.sidebarTitlePlaceholder')
-                        "
-                        clearable
-                      />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.submitMode')"
-                    >
-                      <ElRadioGroup v-model="listSettings.split.submitMode">
-                        <ElRadio value="manual">{{
-                          $t('form-manager.listDesign.submitModeManual')
-                        }}</ElRadio>
-                        <ElRadio value="auto">{{
-                          $t('form-manager.listDesign.submitModeAuto')
-                        }}</ElRadio>
-                      </ElRadioGroup>
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showReset')"
-                    >
-                      <ElSwitch v-model="listSettings.split.showReset" />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showRightSearch')"
-                    >
-                      <ElSwitch v-model="listSettings.split.showRightSearch" />
-                    </ElFormItem>
-                    <p
-                      v-if="listSettings.split.showRightSearch"
-                      class="text-muted-foreground -mt-2 mb-2 text-xs"
-                    >
-                      {{ $t('form-manager.listDesign.showRightSearchTip') }}
-                    </p>
-                </div>
-                </template>
-
-                <!-- Table 属性（Table 或 Split+Table 右侧） -->
-                <template v-if="isTableListMode">
-                  <div
-                    class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                    @click="toggleSection('table')"
-                  >
-                    <span class="font-bold">{{
-                      $t('form-manager.listDesign.tableProperties')
-                    }}</span>
-                    <ElIcon class="h-4 w-4">
-                      <ArrowDown v-if="activeSections.includes('table')" />
-                      <ArrowRight v-else />
-                    </ElIcon>
-                  </div>
-                  <div v-show="activeSections.includes('table')">
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showPagination')"
-                    >
-                      <ElSwitch v-model="listSettings.table.showPagination" />
-                    </ElFormItem>
-                    <ElFormItem
-                      v-if="listSettings.table.showPagination"
-                      :label="$t('form-manager.listDesign.useCursorPagination')"
-                    >
-                      <ElSwitch
-                        v-model="listSettings.table.useCursorPagination"
-                      />
-                      <span class="text-muted-foreground ml-2 text-xs">
-                        {{
-                          $t(
-                            'form-manager.listDesign.useCursorPaginationTip',
-                          )
-                        }}
-                      </span>
-                    </ElFormItem>
-                    <ElFormItem :label="$t('form-manager.listDesign.pageSize')">
-                      <ElSelect
-                        v-model="listSettings.table.pageSize"
-                        class="w-full"
-                      >
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 10,
-                            })
-                          "
-                          :value="10"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 20,
-                            })
-                          "
-                          :value="20"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 50,
-                            })
-                          "
-                          :value="50"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 100,
-                            })
-                          "
-                          :value="100"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showIndex')"
-                    >
-                      <ElSwitch v-model="listSettings.table.showIndex" />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showSelection')"
-                    >
-                      <ElSwitch v-model="listSettings.table.showSelection" />
-                    </ElFormItem>
-                    <ElFormItem :label="$t('form-manager.listDesign.stripe')">
-                      <ElSwitch v-model="listSettings.table.stripe" />
-                    </ElFormItem>
-                    <ElFormItem :label="$t('form-manager.listDesign.border')">
-                      <ElSwitch v-model="listSettings.table.border" />
-                    </ElFormItem>
-                    <ElFormItem :label="$t('form-manager.listDesign.size')">
-                      <ElRadioGroup v-model="listSettings.table.size">
-                        <ElRadio value="large">
-                          {{ $t('form-manager.listDesign.sizeLarge') }}
-                        </ElRadio>
-                        <ElRadio value="default">
-                          {{ $t('form-manager.listDesign.sizeDefault') }}
-                        </ElRadio>
-                        <ElRadio value="small">
-                          {{ $t('form-manager.listDesign.sizeSmall') }}
-                        </ElRadio>
-                      </ElRadioGroup>
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.tableHeight')"
-                    >
-                      <ElSelect
-                        v-model="listSettings.table.height"
-                        class="w-full"
-                      >
-                        <ElOption
-                          :label="$t('form-manager.listDesign.adaptive')"
-                          value="auto"
-                        />
-                        <ElOption label="400px" value="400" />
-                        <ElOption label="500px" value="500" />
-                        <ElOption label="600px" value="600" />
-                      </ElSelect>
-                    </ElFormItem>
-                  </div>
-
-                  <!-- 表尾统计 -->
-                  <div
-                    class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                    @click="toggleSection('summary')"
-                  >
-                    <span class="font-bold">{{
-                      $t('form-manager.listDesign.tableSummary')
-                    }}</span>
-                    <ElIcon class="h-4 w-4">
-                      <ArrowDown v-if="activeSections.includes('summary')" />
-                      <ArrowRight v-else />
-                    </ElIcon>
-                  </div>
-                  <div v-show="activeSections.includes('summary')">
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showSummary')"
-                    >
-                      <ElSwitch v-model="listSettings.table.showSummary" />
-                    </ElFormItem>
-                    <template v-if="listSettings.table.showSummary">
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.summaryType')"
-                      >
-                        <ElRadioGroup v-model="listSettings.table.summaryType">
-                          <ElRadio value="sum">
-                            {{ $t('form-manager.listDesign.summarySum') }}
-                          </ElRadio>
-                          <ElRadio value="avg">
-                            {{ $t('form-manager.listDesign.summaryAvg') }}
-                          </ElRadio>
-                          <ElRadio value="count">
-                            {{ $t('form-manager.listDesign.summaryCount') }}
-                          </ElRadio>
-                          <ElRadio value="max">
-                            {{ $t('form-manager.listDesign.summaryMax') }}
-                          </ElRadio>
-                          <ElRadio value="min">
-                            {{ $t('form-manager.listDesign.summaryMin') }}
-                          </ElRadio>
-                        </ElRadioGroup>
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.summaryPrecision')"
-                      >
-                        <ElSelect
-                          v-model="listSettings.table.summaryPrecision"
-                          class="!w-24"
-                        >
-                          <ElOption label="0" :value="0" />
-                          <ElOption label="1" :value="1" />
-                          <ElOption label="2" :value="2" />
-                          <ElOption label="3" :value="3" />
-                          <ElOption label="4" :value="4" />
-                        </ElSelect>
-                      </ElFormItem>
-                      <div class="text-muted-foreground mb-2 text-xs">
-                        {{ $t('form-manager.listDesign.summaryColumnTip') }}
-                      </div>
-                    </template>
-                  </div>
-
-                  <!-- 树形表格配置 -->
-                  <div
-                    class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                    @click="toggleSection('tree')"
-                  >
-                    <span class="font-bold">{{
-                      $t('form-manager.listDesign.treeConfig')
-                    }}</span>
-                    <ElIcon class="h-4 w-4">
-                      <ArrowDown v-if="activeSections.includes('tree')" />
-                      <ArrowRight v-else />
-                    </ElIcon>
-                  </div>
-                  <div v-show="activeSections.includes('tree')">
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.enableTree')"
-                    >
-                      <ElSwitch v-model="listSettings.tree.enabled" />
-                    </ElFormItem>
-                    <template v-if="listSettings.tree.enabled">
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.parentField')"
-                      >
-                        <ElSelect
-                          v-model="listSettings.tree.parentField"
-                          class="w-full"
-                          filterable
-                        >
-                          <ElOption
-                            v-for="field in availableFields"
-                            :key="field.field"
-                            :label="`${field.label} (${field.field})`"
-                            :value="field.field"
-                          />
-                        </ElSelect>
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.lazyLoad')"
-                      >
-                        <ElSwitch v-model="listSettings.tree.lazy" />
-                        <div class="text-muted-foreground ml-2 text-xs">
-                          {{
-                            listSettings.tree.lazy
-                              ? $t('form-manager.listDesign.lazyLoadOnTip')
-                              : $t('form-manager.listDesign.lazyLoadOffTip')
-                          }}
-                        </div>
-                      </ElFormItem>
-                      <ElFormItem
-                        v-if="!listSettings.tree.lazy"
-                        :label="$t('form-manager.listDesign.defaultExpandAll')"
-                      >
-                        <ElSwitch v-model="listSettings.tree.defaultExpandAll" />
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.indent')"
-                      >
-                        <ElInputNumber
-                          v-model="listSettings.tree.indent"
-                          :min="8"
-                          :max="64"
-                          :step="8"
-                          class="!w-24"
-                        />
-                        <span class="text-muted-foreground ml-2 text-xs">px</span>
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.checkStrictly')"
-                      >
-                        <ElSwitch v-model="listSettings.tree.checkStrictly" />
-                      </ElFormItem>
-                    </template>
-                  </div>
-                </template>
-
-                <!-- Card 属性（Card 或 Split+Card 右侧） -->
-                <template v-if="isCardListMode">
-                  <div
-                    class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                    @click="toggleSection('card')"
-                  >
-                    <span class="font-bold">{{
-                      $t('form-manager.listDesign.cardProperties')
-                    }}</span>
-                    <ElIcon class="h-4 w-4">
-                      <ArrowDown v-if="activeSections.includes('card')" />
-                      <ArrowRight v-else />
-                    </ElIcon>
-                  </div>
-                  <div v-show="activeSections.includes('card')">
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.cardColumns')"
-                    >
-                      <ElSelect
-                        v-model="listSettings.card.columns"
-                        class="w-full"
-                      >
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.cardColumnsOption', {
-                              count: 1,
-                            })
-                          "
-                          :value="1"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.cardColumnsOption', {
-                              count: 2,
-                            })
-                          "
-                          :value="2"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.cardColumnsOption', {
-                              count: 3,
-                            })
-                          "
-                          :value="3"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.cardColumnsOption', {
-                              count: 4,
-                            })
-                          "
-                          :value="4"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.cardColumnsOption', {
-                              count: 5,
-                            })
-                          "
-                          :value="5"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.cardColumnsOption', {
-                              count: 6,
-                            })
-                          "
-                          :value="6"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
-                    <ElFormItem :label="$t('form-manager.listDesign.cardGap')">
-                      <ElInputNumber
-                        v-model="listSettings.card.gap"
-                        :min="0"
-                        :max="48"
-                        :step="4"
-                        class="w-full"
-                      />
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.cardShadow')"
-                    >
-                      <ElRadioGroup v-model="listSettings.card.shadow">
-                        <ElRadio value="always">
-                          {{ $t('form-manager.listDesign.shadowAlways') }}
-                        </ElRadio>
-                        <ElRadio value="hover">
-                          {{ $t('form-manager.listDesign.shadowHover') }}
-                        </ElRadio>
-                        <ElRadio value="never">
-                          {{ $t('form-manager.listDesign.shadowNever') }}
-                        </ElRadio>
-                      </ElRadioGroup>
-                    </ElFormItem>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showPagination')"
-                    >
-                      <ElSwitch v-model="listSettings.card.showPagination" />
-                    </ElFormItem>
-                    <ElFormItem
-                      v-if="listSettings.card.showPagination"
-                      :label="$t('form-manager.listDesign.useCursorPagination')"
-                    >
-                      <ElSwitch
-                        v-model="listSettings.card.useCursorPagination"
-                      />
-                      <span class="text-muted-foreground ml-2 text-xs">
-                        {{
-                          $t(
-                            'form-manager.listDesign.useCursorPaginationTip',
-                          )
-                        }}
-                      </span>
-                    </ElFormItem>
-                    <ElFormItem :label="$t('form-manager.listDesign.pageSize')">
-                      <ElSelect
-                        v-model="listSettings.card.pageSize"
-                        class="w-full"
-                      >
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 8,
-                            })
-                          "
-                          :value="8"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 12,
-                            })
-                          "
-                          :value="12"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 16,
-                            })
-                          "
-                          :value="16"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.itemsPerPage', {
-                              count: 24,
-                            })
-                          "
-                          :value="24"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
-                  </div>
-                </template>
-
-                <!-- 默认排序与过滤条件（Table 和 Card 模式共用） -->
-                <div class="mt-4">
+                <div class="flex flex-col gap-3">
+                <!-- 视图 Tab 切换 -->
+                <ZqCollapsePanel
+                  v-if="showViewTabsConfig"
+                  :title="$t('form-manager.listDesign.viewTabsTitle')"
+                  :default-expanded="false"
+                >
                   <ElFormItem
-                    :label="$t('form-manager.listDesign.defaultSortField')"
+                    :label="$t('form-manager.listDesign.enableViewTabs')"
+                    class="!mb-2"
                   >
-                    <div class="w-full space-y-2">
-                      <draggable
-                        v-model="listSettings.table.defaultSort"
-                        item-key="field"
-                        handle=".drag-handle"
-                        class="space-y-2"
-                      >
-                        <template #item="{ element, index }">
-                          <div
-                            class="border-border bg-background flex items-center gap-2 rounded border p-2"
-                          >
-                            <div
-                              class="drag-handle text-muted-foreground hover:text-foreground cursor-move"
-                            >
-                              <GripVertical class="h-4 w-4" />
-                            </div>
-                            <ElSelect
-                              v-model="element.field"
-                              size="small"
-                              style="width: 140px"
-                              :placeholder="
-                                $t('form-manager.listDesign.selectSortField')
-                              "
-                            >
-                              <ElOption
-                                v-for="field in availableFields"
-                                :key="field.field"
-                                :label="`${field.label} (${field.field})`"
-                                :value="field.field"
-                              />
-                            </ElSelect>
-                            <ElSelect
-                              v-model="element.order"
-                              class="flex-1"
-                              size="small"
-                            >
-                              <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.ascending')
-                                "
-                                value="asc"
-                              />
-                              <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.descending')
-                                "
-                                value="desc"
-                              />
-                            </ElSelect>
-                            <ElButton
-                              type="danger"
-                              size="small"
-                              :icon="Trash2"
-                              circle
-                              @click="removeSortField(index)"
-                            />
-                          </div>
-                        </template>
-                      </draggable>
-                      <ElButton
-                        type="primary"
-                        size="small"
-                        class="w-full"
-                        @click="addSortField"
-                      >
-                        {{ $t('form-manager.listDesign.addSortField') }}
-                      </ElButton>
-                    </div>
+                    <ElSwitch v-model="listSettings.viewTabs.enabled" />
                   </ElFormItem>
-
+                  <div class="text-muted-foreground mb-3 text-xs">
+                    {{ $t('form-manager.listDesign.enableViewTabsTip') }}
+                  </div>
                   <ElFormItem
-                    :label="$t('form-manager.listDesign.defaultFilterConditions')"
+                    v-if="listSettings.viewTabs.enabled"
+                    :label="$t('form-manager.listDesign.viewTabsSelect')"
+                    class="!mb-2"
                   >
-                    <div class="w-full space-y-2">
-                      <ElRadioGroup
-                        v-model="listSettings.table.defaultFilterMode"
-                        size="small"
+                    <ElSelect
+                      v-model="listSettings.viewTabs.viewIds"
+                      multiple
+                      filterable
+                      collapse-tags
+                      collapse-tags-tooltip
+                      class="w-full"
+                      :placeholder="
+                        $t('form-manager.listDesign.viewTabsSelectPlaceholder')
+                      "
+                    >
+                      <ElOption
+                        v-for="opt in viewTabOptions"
+                        :key="opt.id"
+                        :label="opt.name"
+                        :value="opt.id"
                       >
-                        <ElRadioButton label="conditions">
-                          {{ $t('form-manager.listDesign.defaultFilterModeConditions') }}
-                        </ElRadioButton>
-                        <ElRadioButton label="sql">
-                          {{ $t('form-manager.listDesign.defaultFilterModeSql') }}
-                        </ElRadioButton>
-                      </ElRadioGroup>
-
-                      <template v-if="listSettings.table.defaultFilterMode === 'sql'">
-                        <div
-                          class="w-full cursor-pointer transition-colors"
-                          @dblclick="openDefaultFilterSqlEditor"
-                        >
-                          <CodeEditor
-                            v-model="listSettings.table.defaultFilterSql"
-                            language="sql"
-                            :line-numbers="false"
-                            :fold-gutter="false"
-                            :highlight-active-line="false"
-                            readonly
-                            :placeholder="$t('form-manager.listDesign.defaultFilterSqlOpenEditor')"
-                            min-height="80px"
-                            max-height="140px"
-                          />
-                        </div>
                         <div class="flex items-center justify-between gap-2">
-                          <span
-                            class="text-xs text-[var(--el-text-color-placeholder)]"
-                          >
-                            {{ $t('form-manager.listDesign.defaultFilterSqlOpenEditor') }}
-                          </span>
-                          <ElButton
-                            type="primary"
-                            size="small"
-                            @click="openDefaultFilterSqlEditor"
-                          >
-                            {{ $t('form-manager.listDesign.defaultFilterSqlEdit') }}
-                          </ElButton>
+                          <span>{{ opt.name }}</span>
+                          <span class="text-muted-foreground text-xs">{{
+                            opt.typeLabel
+                          }}</span>
                         </div>
-                      </template>
-
-                      <template v-else>
-                      <ElRadioGroup
-                        v-if="listSettings.table.defaultFilters.length > 1"
-                        v-model="listSettings.table.defaultFilterLogic"
-                        size="small"
-                        class="mb-1"
-                      >
-                        <ElRadioButton label="and">
-                          {{ $t('form-manager.listDesign.filterLogicAnd') }}
-                        </ElRadioButton>
-                        <ElRadioButton label="or">
-                          {{ $t('form-manager.listDesign.filterLogicOr') }}
-                        </ElRadioButton>
-                      </ElRadioGroup>
-                      <div
-                        v-for="(condition, index) in listSettings.table.defaultFilters"
-                        :key="index"
-                        class="border-border bg-background flex flex-wrap items-center gap-2 rounded border p-2"
-                      >
-                        <ElSelect
-                          v-model="condition.field"
-                          size="small"
-                          style="width: 130px"
-                          :placeholder="
-                            $t('form-manager.listDesign.selectFilterField')
-                          "
-                        >
-                          <ElOption
-                            v-for="field in availableFields"
-                            :key="field.field"
-                            :label="`${field.label} (${field.field})`"
-                            :value="field.field"
-                          />
-                        </ElSelect>
-                        <ElSelect
-                          v-model="condition.operator"
-                          size="small"
-                          style="width: 110px"
-                        >
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorEq')"
-                            value="eq"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorNe')"
-                            value="ne"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorGt')"
-                            value="gt"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorGte')"
-                            value="gte"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorLt')"
-                            value="lt"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorLte')"
-                            value="lte"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorLike')"
-                            value="like"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorIn')"
-                            value="in"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorNull')"
-                            value="null"
-                          />
-                          <ElOption
-                            :label="$t('form-manager.listDesign.filterOperatorNotNull')"
-                            value="not_null"
-                          />
-                        </ElSelect>
-                        <template
-                          v-if="filterOperatorNeedsValue(condition.operator) && condition.field"
-                        >
-                          <ElSelect
-                            :model-value="getFilterValueSource(condition)"
-                            size="small"
-                            style="width: 120px"
-                            @update:model-value="(val: string) => setFilterValueSource(condition, val)"
-                          >
-                            <ElOption
-                              :label="$t('form-manager.listDesign.filterValueTypeFixed')"
-                              value="fixed"
-                            />
-                            <ElOption
-                              :label="$t('form-manager.listDesign.filterValueTypeCurrentUserId')"
-                              value="currentUserId"
-                            />
-                            <ElOption
-                              :label="$t('form-manager.listDesign.filterValueTypeCurrentDeptId')"
-                              value="currentDeptId"
-                            />
-                          </ElSelect>
-                          <template v-if="getFilterValueSource(condition) === 'fixed'">
-                          <ElSelect
-                            v-if="getFilterValueType(condition.field) === 'boolean'"
-                            v-model="condition.value"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 80px"
-                          >
-                            <ElOption label="true" value="true" />
-                            <ElOption label="false" value="false" />
-                          </ElSelect>
-                          <ElInputNumber
-                            v-else-if="getFilterValueType(condition.field) === 'number'"
-                            :model-value="condition.value ? Number(condition.value) : undefined"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 100px"
-                            controls-position="right"
-                            @update:model-value="(val: any) => condition.value = val !== undefined && val !== null ? String(val) : ''"
-                          />
-                          <ElSelect
-                            v-else-if="getFilterValueType(condition.field) === 'select'"
-                            v-model="condition.value"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 100px"
-                            clearable
-                            :placeholder="$t('form-manager.listDesign.filterValuePlaceholder')"
-                          >
-                            <ElOption
-                              v-for="opt in getFilterFieldOptions(condition.field)"
-                              :key="opt.value"
-                              :label="opt.label"
-                              :value="String(opt.value)"
-                            />
-                          </ElSelect>
-                          <ElDatePicker
-                            v-else-if="getFilterValueType(condition.field) === 'date'"
-                            v-model="condition.value"
-                            type="date"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 140px"
-                            value-format="YYYY-MM-DD"
-                            :placeholder="$t('form-manager.listDesign.filterValuePlaceholder')"
-                          />
-                          <ElDatePicker
-                            v-else-if="getFilterValueType(condition.field) === 'datetime'"
-                            v-model="condition.value"
-                            type="datetime"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 180px"
-                            value-format="YYYY-MM-DD HH:mm:ss"
-                            :placeholder="$t('form-manager.listDesign.filterValuePlaceholder')"
-                          />
-                          <ElDatePicker
-                            v-else-if="getFilterValueType(condition.field) === 'time'"
-                            v-model="condition.value"
-                            type="datetime"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 140px"
-                            value-format="HH:mm:ss"
-                            :placeholder="$t('form-manager.listDesign.filterValuePlaceholder')"
-                          />
-                          <UserSelector
-                            v-else-if="getFilterValueType(condition.field) === 'user'"
-                            v-model="condition.value"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 140px"
-                          />
-                          <DeptSelector
-                            v-else-if="getFilterValueType(condition.field) === 'dept'"
-                            v-model="condition.value"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 140px"
-                          />
-                          <PostSelector
-                            v-else-if="getFilterValueType(condition.field) === 'post'"
-                            v-model="condition.value"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 140px"
-                          />
-                          <RoleSelector
-                            v-else-if="getFilterValueType(condition.field) === 'role'"
-                            v-model="condition.value"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 140px"
-                          />
-                          <FormSelector
-                            v-else-if="getFilterValueType(condition.field) === 'form-selector'"
-                            v-model="condition.value"
-                            :form-code="getFilterFieldConfig(condition.field)?.formCode"
-                            :value-field="getFilterFieldConfig(condition.field)?.valueField || 'id'"
-                            :label-field="getFilterFieldConfig(condition.field)?.labelField || 'name'"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 140px"
-                          />
-                          <ElInput
-                            v-else
-                            v-model="condition.value"
-                            size="small"
-                            class="flex-1"
-                            style="min-width: 100px"
-                            :placeholder="$t('form-manager.listDesign.filterValuePlaceholder')"
-                          />
-                          </template>
-                        </template>
-                        <ElInput
-                          v-else-if="filterOperatorNeedsValue(condition.operator)"
-                          v-model="condition.value"
-                          size="small"
-                          class="flex-1"
-                          style="min-width: 100px"
-                          :placeholder="
-                            $t('form-manager.listDesign.filterValuePlaceholder')
-                          "
-                        />
-                        <ElButton
-                          type="danger"
-                          size="small"
-                          :icon="Trash2"
-                          circle
-                          @click="removeFilterCondition(index)"
-                        />
-                      </div>
-                      <ElButton
-                        type="primary"
-                        size="small"
-                        class="w-full"
-                        @click="addFilterCondition"
-                      >
-                        {{ $t('form-manager.listDesign.addFilterCondition') }}
-                      </ElButton>
-                      </template>
-                    </div>
-                  </ElFormItem>
-                </div>
-
-                <!-- 容器类型选择 -->
-                <div
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('container')"
-                >
-                  <span class="font-bold">容器类型</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('container')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('container')">
-                  <ElFormItem label="表单容器">
-                    <ElRadioGroup v-model="listSettings.containerType">
-                      <ElRadio value="drawer">Drawer（抽屉）</ElRadio>
-                      <ElRadio value="dialog">Dialog（对话框）</ElRadio>
-                      <ElRadio value="page">Page（独立页面）</ElRadio>
-                      <ElRadio value="layout">Layout（系统布局）</ElRadio>
-                    </ElRadioGroup>
-                    <div
-                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      选择添加、编辑、查看表单时使用的容器类型
-                    </div>
-                  </ElFormItem>
-                </div>
-
-                <!-- Dialog 属性 -->
-                <div
-                  v-if="listSettings.containerType === 'dialog'"
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('dialog')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-manager.listDesign.dialogProperties')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('dialog')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-if="listSettings.containerType === 'dialog'"
-                  v-show="activeSections.includes('dialog')"
-                >
-                  <ElFormItem
-                    :label="$t('form-manager.listDesign.dialogWidth')"
-                  >
-                    <ElSelect
-                      v-model="listSettings.dialog.width"
-                      class="w-full"
-                      filterable
-                      allow-create
-                      default-first-option
-                      :placeholder="
-                        $t('form-manager.listDesign.containerSizePlaceholder')
-                      "
-                    >
-                      <ElOption
-                        :label="$t('form-manager.listDesign.widthSmall')"
-                        value="600px"
-                      />
-                      <ElOption
-                        :label="$t('form-manager.listDesign.widthMedium')"
-                        value="800px"
-                      />
-                      <ElOption
-                        :label="$t('form-manager.listDesign.widthLarge')"
-                        value="1000px"
-                      />
-                      <ElOption
-                        :label="$t('form-manager.listDesign.widthExtraLarge')"
-                        value="1200px"
-                      />
-                      <ElOption label="80%" value="80%" />
-                      <ElOption label="90%" value="90%" />
+                      </ElOption>
                     </ElSelect>
-                    <div
-                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      {{ $t('form-manager.listDesign.containerSizeTip') }}
-                    </div>
-                  </ElFormItem>
-                  <ElFormItem :label="$t('form-manager.listDesign.fullscreen')">
-                    <ElSwitch v-model="listSettings.dialog.fullscreen" />
-                  </ElFormItem>
-                  <ElFormItem :label="$t('form-manager.listDesign.draggable')">
-                    <ElSwitch v-model="listSettings.dialog.draggable" />
                   </ElFormItem>
                   <ElFormItem
-                    :label="$t('form-manager.listDesign.closeOnClickModal')"
+                    v-if="listSettings.viewTabs.enabled"
+                    :label="$t('form-manager.listDesign.viewTabsKeepAlive')"
+                    class="!mb-0"
                   >
-                    <ElSwitch v-model="listSettings.dialog.closeOnClickModal" />
+                    <ElSwitch v-model="listSettings.viewTabs.keepAlive" />
                   </ElFormItem>
-                  <ElFormItem
-                    :label="$t('form-manager.listDesign.closeOnPressEscape')"
+                  <div
+                    v-if="listSettings.viewTabs.enabled"
+                    class="text-muted-foreground mt-1 text-xs"
                   >
-                    <ElSwitch
-                      v-model="listSettings.dialog.closeOnPressEscape"
-                    />
-                  </ElFormItem>
-                </div>
-
-                <!-- Drawer 属性 -->
-                <div
-                  v-if="listSettings.containerType === 'drawer'"
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('drawer')"
-                >
-                  <span class="font-bold">Drawer 属性</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('drawer')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-if="listSettings.containerType === 'drawer'"
-                  v-show="activeSections.includes('drawer')"
-                >
-                  <ElFormItem
-                    :label="$t('form-manager.listDesign.drawerSize')"
-                  >
-                    <ElSelect
-                      v-model="listSettings.drawer.size"
-                      class="w-full"
-                      filterable
-                      allow-create
-                      default-first-option
-                      :placeholder="
-                        $t('form-manager.listDesign.containerSizePlaceholder')
-                      "
-                    >
-                      <ElOption label="600px" value="600px" />
-                      <ElOption label="800px" value="800px" />
-                      <ElOption label="1000px" value="1000px" />
-                      <ElOption label="1200px" value="1200px" />
-                      <ElOption label="50%" value="50%" />
-                      <ElOption label="60%" value="60%" />
-                      <ElOption label="70%" value="70%" />
-                      <ElOption label="80%" value="80%" />
-                    </ElSelect>
-                    <div
-                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      {{ $t('form-manager.listDesign.containerSizeTip') }}
-                    </div>
-                  </ElFormItem>
-                  <ElFormItem label="打开方向">
-                    <ElRadioGroup v-model="listSettings.drawer.direction">
-                      <ElRadio value="rtl">从右往左</ElRadio>
-                      <ElRadio value="ltr">从左往右</ElRadio>
-                      <ElRadio value="ttb">从上往下</ElRadio>
-                      <ElRadio value="btt">从下往上</ElRadio>
-                    </ElRadioGroup>
-                  </ElFormItem>
-                  <ElFormItem label="显示标题栏">
-                    <ElSwitch v-model="listSettings.drawer.withHeader" />
-                  </ElFormItem>
-                  <ElFormItem label="点击遮罩关闭">
-                    <ElSwitch v-model="listSettings.drawer.closeOnClickModal" />
-                  </ElFormItem>
-                  <ElFormItem label="按 ESC 关闭">
-                    <ElSwitch
-                      v-model="listSettings.drawer.closeOnPressEscape"
-                    />
-                  </ElFormItem>
-                </div>
-
-                <!-- Page 属性 -->
-                <div
-                  v-if="listSettings.containerType === 'page'"
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('page')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-manager.listDesign.pageProperties')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('page')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-if="listSettings.containerType === 'page'"
-                  v-show="activeSections.includes('page')"
-                >
-                  <ElFormItem
-                    :label="$t('form-manager.listDesign.showBackButton')"
-                  >
-                    <ElSwitch v-model="listSettings.page.showBackButton" />
-                    <div
-                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      {{ $t('form-manager.listDesign.showBackButtonTip') }}
-                    </div>
-                  </ElFormItem>
-                  <ElFormItem
-                    :label="$t('form-manager.listDesign.openInNewTab')"
-                  >
-                    <ElSwitch v-model="listSettings.page.openInNewTab" />
-                    <div
-                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      {{ $t('form-manager.listDesign.openInNewTabTip') }}
-                    </div>
-                  </ElFormItem>
-                </div>
-
-                <!-- Layout 属性 -->
-                <div
-                  v-if="listSettings.containerType === 'layout'"
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('layout')"
-                >
-                  <span class="font-bold">Layout 属性</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('layout')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-if="listSettings.containerType === 'layout'"
-                  v-show="activeSections.includes('layout')"
-                >
-                  <ElFormItem
-                    :label="$t('form-manager.listDesign.layoutRenderMode')"
-                  >
-                    <ElRadioGroup v-model="listSettings.layout.renderMode">
-                      <ElRadio value="condition">
-                        {{ $t('form-manager.listDesign.conditionRender') }}
-                      </ElRadio>
-                      <ElRadio value="route">
-                        {{ $t('form-manager.listDesign.routeRender') }}
-                      </ElRadio>
-                    </ElRadioGroup>
-                    <div
-                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      {{
-                        listSettings.layout.renderMode === 'condition'
-                          ? $t('form-manager.listDesign.conditionRenderTip')
-                          : $t('form-manager.listDesign.routeRenderTip')
-                      }}
-                    </div>
-                  </ElFormItem>
-                  <ElFormItem
-                    :label="$t('form-manager.listDesign.showBackButton')"
-                  >
-                    <ElSwitch v-model="listSettings.layout.showBackButton" />
-                    <div
-                      class="mt-1 text-xs text-[var(--el-text-color-secondary)]"
-                    >
-                      {{ $t('form-manager.listDesign.showBackButtonTip') }}
-                    </div>
-                  </ElFormItem>
-                </div>
+                    {{ $t('form-manager.listDesign.viewTabsKeepAliveTip') }}
+                  </div>
+                </ZqCollapsePanel>
 
                 <!-- 按钮显示 -->
-                <div
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('buttons')"
+                <ZqCollapsePanel
+                  :title="$t('form-manager.listDesign.buttonDisplay')"
+                  :default-expanded="false"
                 >
-                  <span class="font-bold">{{
-                    $t('form-manager.listDesign.buttonDisplay')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown v-if="activeSections.includes('buttons')" />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('buttons')">
                   <!-- 列表头部按钮 -->
                   <div class="mb-3 mt-2">
                     <div class="text-muted-foreground mb-2 text-xs font-medium">
                       {{ $t('form-manager.listDesign.toolbarButtons') }}
                     </div>
-                    <div class="grid grid-cols-2 gap-x-4 gap-y-2">
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.addBtn')"
-                        class="!mb-2"
+
+                    <div class="list-button-switch-item">
+                      <div class="list-button-switch-row">
+                        <span>{{ $t('form-manager.listDesign.addBtn') }}</span>
+                        <ElSwitch
+                          v-model="listSettings.buttons.showAdd"
+                          size="small"
+                        />
+                      </div>
+                      <div
+                        v-if="listSettings.buttons.showAdd"
+                        class="list-button-hook-panel"
                       >
-                        <ElSwitch v-model="listSettings.buttons.showAdd" />
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.batchDeleteBtn')"
-                        class="!mb-2"
-                      >
+                        <ListButtonHooksPanel
+                          v-model="buttonHooks"
+                          button="add"
+                          :columns="getMergedListColumns()"
+                          :query-fields="queryFields"
+                          :pk-field="resolvedPkField"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="list-button-switch-item">
+                      <div class="list-button-switch-row">
+                        <span>{{
+                          $t('form-manager.listDesign.batchDeleteBtn')
+                        }}</span>
                         <ElSwitch
                           v-model="listSettings.buttons.showBatchDelete"
+                          size="small"
                         />
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.exportBtn')"
-                        class="!mb-2"
+                      </div>
+                      <div
+                        v-if="listSettings.buttons.showBatchDelete"
+                        class="list-button-hook-panel"
                       >
-                        <ElSwitch v-model="listSettings.buttons.showExport" />
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.importBtn')"
-                        class="!mb-2"
+                        <ListButtonHooksPanel
+                          v-model="buttonHooks"
+                          button="batchDelete"
+                          :columns="getMergedListColumns()"
+                          :query-fields="queryFields"
+                          :pk-field="resolvedPkField"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="list-button-switch-item">
+                      <div class="list-button-switch-row">
+                        <span>{{ $t('form-manager.listDesign.exportBtn') }}</span>
+                        <ElSwitch
+                          v-model="listSettings.buttons.showExport"
+                          size="small"
+                        />
+                      </div>
+                      <div
+                        v-if="listSettings.buttons.showExport"
+                        class="list-button-hook-panel"
                       >
-                        <ElSwitch v-model="listSettings.buttons.showImport" />
-                      </ElFormItem>
+                        <ListButtonHooksPanel
+                          v-model="buttonHooks"
+                          button="export"
+                          :columns="getMergedListColumns()"
+                          :query-fields="queryFields"
+                          :pk-field="resolvedPkField"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="list-button-switch-item">
+                      <div class="list-button-switch-row">
+                        <span>{{ $t('form-manager.listDesign.importBtn') }}</span>
+                        <ElSwitch
+                          v-model="listSettings.buttons.showImport"
+                          size="small"
+                        />
+                      </div>
+                      <div
+                        v-if="listSettings.buttons.showImport"
+                        class="list-button-hook-panel"
+                      >
+                        <ListButtonHooksPanel
+                          v-model="buttonHooks"
+                          button="import"
+                          :columns="getMergedListColumns()"
+                          :query-fields="queryFields"
+                          :pk-field="resolvedPkField"
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -3682,117 +2854,182 @@ defineExpose({
                     <div class="text-muted-foreground mb-2 text-xs font-medium">
                       {{ $t('form-manager.listDesign.rowActionButtons') }}
                     </div>
-                    <div class="grid grid-cols-2 gap-x-4 gap-y-2">
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.viewBtn')"
-                        class="!mb-2"
+
+                    <div class="list-button-switch-item">
+                      <div class="list-button-switch-row">
+                        <span>{{ $t('form-manager.listDesign.viewBtn') }}</span>
+                        <ElSwitch
+                          v-model="listSettings.buttons.showView"
+                          size="small"
+                        />
+                      </div>
+                      <div
+                        v-if="listSettings.buttons.showView"
+                        class="list-button-hook-panel"
                       >
-                        <ElSwitch v-model="listSettings.buttons.showView" />
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.editBtn')"
-                        class="!mb-2"
+                        <ListButtonHooksPanel
+                          v-model="buttonHooks"
+                          button="view"
+                          :columns="getMergedListColumns()"
+                          :query-fields="queryFields"
+                          :pk-field="resolvedPkField"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="list-button-switch-item">
+                      <div class="list-button-switch-row">
+                        <span>{{ $t('form-manager.listDesign.editBtn') }}</span>
+                        <ElSwitch
+                          v-model="listSettings.buttons.showEdit"
+                          size="small"
+                        />
+                      </div>
+                      <div
+                        v-if="listSettings.buttons.showEdit"
+                        class="list-button-hook-panel"
                       >
-                        <ElSwitch v-model="listSettings.buttons.showEdit" />
-                      </ElFormItem>
-                      <ElFormItem
-                        :label="$t('form-manager.listDesign.deleteBtn')"
-                        class="!mb-2"
+                        <ListButtonHooksPanel
+                          v-model="buttonHooks"
+                          button="edit"
+                          :columns="getMergedListColumns()"
+                          :query-fields="queryFields"
+                          :pk-field="resolvedPkField"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="list-button-switch-item">
+                      <div class="list-button-switch-row">
+                        <span>{{
+                          $t('form-manager.listDesign.deleteBtn')
+                        }}</span>
+                        <ElSwitch
+                          v-model="listSettings.buttons.showDelete"
+                          size="small"
+                        />
+                      </div>
+                      <div
+                        v-if="listSettings.buttons.showDelete"
+                        class="list-button-hook-panel"
                       >
-                        <ElSwitch v-model="listSettings.buttons.showDelete" />
-                      </ElFormItem>
+                        <ListButtonHooksPanel
+                          v-model="buttonHooks"
+                          button="delete"
+                          :columns="getMergedListColumns()"
+                          :query-fields="queryFields"
+                          :pk-field="resolvedPkField"
+                        />
+                      </div>
                     </div>
                   </div>
 
-                  <!-- 表单操作设置 -->
-                  <div class="mt-3">
-                    <div class="text-muted-foreground mb-2 text-xs font-medium">
-                      {{ $t('form-manager.listDesign.formActionSettings') }}
-                    </div>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.showConfirmButton')"
-                      class="!mb-2"
-                    >
-                      <ElSwitch v-model="listSettings.showConfirmButton" />
-                    </ElFormItem>
-                    <div class="text-muted-foreground mb-3 text-xs">
-                      {{ $t('form-manager.listDesign.showConfirmButtonTip') }}
-                    </div>
-                    <ElFormItem
-                      :label="$t('form-manager.listDesign.afterSaveAction')"
-                      class="!mb-2"
-                    >
-                      <ElSelect
-                        v-model="listSettings.afterSaveAction"
-                        size="small"
-                        class="w-full"
+                  <div v-if="isWorkflowForm" class="mt-3 space-y-3">
+                    <div>
+                      <ElFormItem
+                        :label="
+                          $t('form-manager.listDesign.enableStartWorkflowOnAdd')
+                        "
+                        class="!mb-2"
                       >
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.afterSaveClose')
-                          "
-                          value="close"
+                        <ElSwitch
+                          v-model="listSettings.enableStartWorkflowOnAdd"
                         />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.afterSaveEditMode')
-                          "
-                          value="editMode"
-                        />
-                        <ElOption
-                          :label="
-                            $t('form-manager.listDesign.afterSaveContinueAdd')
-                          "
-                          value="continueAdd"
-                        />
-                      </ElSelect>
-                    </ElFormItem>
-                    <div class="text-muted-foreground mb-3 text-xs">
-                      {{ $t('form-manager.listDesign.afterSaveActionTip') }}
+                      </ElFormItem>
+                      <div class="text-muted-foreground text-xs">
+                        {{
+                          $t(
+                            'form-manager.listDesign.enableStartWorkflowOnAddTip',
+                          )
+                        }}
+                      </div>
                     </div>
-                    <ElFormItem
-                      v-if="isWorkflowForm"
-                      :label="
-                        $t('form-manager.listDesign.enableStartWorkflowOnAdd')
-                      "
-                      class="!mb-2"
-                    >
-                      <ElSwitch
-                        v-model="listSettings.enableStartWorkflowOnAdd"
-                      />
-                    </ElFormItem>
-                    <div
-                      v-if="isWorkflowForm"
-                      class="text-muted-foreground text-xs"
-                    >
-                      {{
-                        $t(
-                          'form-manager.listDesign.enableStartWorkflowOnAddTip',
-                        )
-                      }}
+                    <div>
+                      <ElFormItem
+                        :label="
+                          $t('form-manager.listDesign.approvalDetailBtn')
+                        "
+                        class="!mb-2"
+                      >
+                        <ElSwitch
+                          v-model="listSettings.buttons.showApprovalDetail"
+                          @change="approvalDetailExplicit = true"
+                        />
+                      </ElFormItem>
+                      <div class="text-muted-foreground text-xs">
+                        {{
+                          $t('form-manager.listDesign.approvalDetailBtnTip')
+                        }}
+                      </div>
+                    </div>
+                    <div>
+                      <ElFormItem
+                        :label="
+                          $t('form-manager.listDesign.showWorkflowStatusColumn')
+                        "
+                        class="!mb-2"
+                      >
+                        <ElSwitch
+                          v-model="listSettings.showWorkflowStatusColumn"
+                          @change="workflowStatusColumnExplicit = true"
+                        />
+                      </ElFormItem>
+                      <div class="text-muted-foreground text-xs">
+                        {{
+                          $t(
+                            'form-manager.listDesign.showWorkflowStatusColumnTip',
+                          )
+                        }}
+                      </div>
+                    </div>
+                    <div>
+                      <ElFormItem
+                        :label="
+                          $t(
+                            'form-manager.listDesign.approvalDetailDrawerSize',
+                          )
+                        "
+                        class="!mb-2"
+                      >
+                        <ElSelect
+                          v-model="listSettings.approvalDetailDrawerSize"
+                          class="w-full"
+                          filterable
+                          allow-create
+                          default-first-option
+                          :placeholder="
+                            $t(
+                              'form-manager.listDesign.containerSizePlaceholder',
+                            )
+                          "
+                        >
+                          <ElOption label="600px" value="600px" />
+                          <ElOption label="800px" value="800px" />
+                          <ElOption label="1000px" value="1000px" />
+                          <ElOption label="1200px" value="1200px" />
+                          <ElOption label="50%" value="50%" />
+                          <ElOption label="60%" value="60%" />
+                          <ElOption label="70%" value="70%" />
+                          <ElOption label="80%" value="80%" />
+                          <ElOption label="90%" value="90%" />
+                        </ElSelect>
+                      </ElFormItem>
+                      <div class="text-muted-foreground text-xs">
+                        {{
+                          $t(
+                            'form-manager.listDesign.approvalDetailDrawerSizeTip',
+                          )
+                        }}
+                      </div>
                     </div>
                   </div>
-                </div>
+                </ZqCollapsePanel>
 
                 <!-- 子表操作按钮 -->
-                <div
+                <ZqCollapsePanel
                   v-if="props.subTables && props.subTables.length > 0"
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('subTableButtons')"
-                >
-                  <span class="font-bold">{{
-                    $t('form-manager.listDesign.subTableButtons')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('subTableButtons')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div
-                  v-if="props.subTables && props.subTables.length > 0"
-                  v-show="activeSections.includes('subTableButtons')"
+                  :title="$t('form-manager.listDesign.subTableButtons')"
+                  :default-expanded="true"
                 >
                   <div class="text-muted-foreground mb-2 text-xs">
                     {{ $t('form-manager.listDesign.subTableButtonsTip') }}
@@ -4139,24 +3376,13 @@ defineExpose({
                   >
                     {{ $t('form-manager.listDesign.noSubTableButtons') }}
                   </div>
-                </div>
+                </ZqCollapsePanel>
 
                 <!-- 自定义按钮 -->
-                <div
-                  class="group-title border-border text-muted-foreground hover:text-primary mb-2 mt-4 flex cursor-pointer select-none items-center justify-between border-b pb-2 text-xs"
-                  @click="toggleSection('customButtons')"
+                <ZqCollapsePanel
+                  :title="$t('form-manager.listDesign.customButtons')"
+                  :default-expanded="false"
                 >
-                  <span class="font-bold">{{
-                    $t('form-manager.listDesign.customButtons')
-                  }}</span>
-                  <ElIcon class="h-4 w-4">
-                    <ArrowDown
-                      v-if="activeSections.includes('customButtons')"
-                    />
-                    <ArrowRight v-else />
-                  </ElIcon>
-                </div>
-                <div v-show="activeSections.includes('customButtons')">
                   <div class="mb-2 flex gap-2">
                     <ElButton plain size="small" @click="addCustomButton">
                       {{ $t('form-manager.listDesign.addCustomButton') }}
@@ -4283,6 +3509,18 @@ defineExpose({
                                 {{
                                   $t(
                                     'form-manager.generateDocument.positionHint',
+                                  )
+                                }}
+                              </div>
+                              <div
+                                v-else-if="
+                                  element.actionType === 'print_template'
+                                "
+                                class="text-muted-foreground mt-1 text-xs"
+                              >
+                                {{
+                                  $t(
+                                    'form-manager.listDesign.printTemplatePositionHint',
                                   )
                                 }}
                               </div>
@@ -4514,9 +3752,33 @@ defineExpose({
                                 />
                                 <ElOption
                                   :label="
-                                    $t('form-manager.listDesign.actionAgent')
+                                    $t('form-design.formLifecycle.action.script')
                                   "
-                                  value="agent"
+                                  value="script"
+                                />
+                                <ElOption
+                                  :label="
+                                    $t('form-design.formLifecycle.action.dataSource')
+                                  "
+                                  value="dataSource"
+                                />
+                                <ElOption
+                                  :label="
+                                    $t('form-design.formLifecycle.action.redirect')
+                                  "
+                                  value="redirect"
+                                />
+                                <ElOption
+                                  :label="
+                                    $t('form-design.formLifecycle.action.message')
+                                  "
+                                  value="message"
+                                />
+                                <ElOption
+                                  :label="
+                                    $t('form-design.formLifecycle.action.workflow')
+                                  "
+                                  value="workflow"
                                 />
                                 <ElOption
                                   :label="
@@ -4532,6 +3794,14 @@ defineExpose({
                                   "
                                   value="generate_document"
                                 />
+                                <ElOption
+                                  :label="
+                                    $t(
+                                      'form-manager.listDesign.actionPrintTemplate',
+                                    )
+                                  "
+                                  value="print_template"
+                                />
                               </ElSelect>
                               <div
                                 v-if="
@@ -4542,6 +3812,18 @@ defineExpose({
                                 {{
                                   $t(
                                     'form-manager.generateDocument.buttonTooltip',
+                                  )
+                                }}
+                              </div>
+                              <div
+                                v-else-if="
+                                  element.actionType === 'print_template'
+                                "
+                                class="text-muted-foreground mt-1 text-xs"
+                              >
+                                {{
+                                  $t(
+                                    'form-manager.listDesign.bindPrintTemplatesHint',
                                   )
                                 }}
                               </div>
@@ -4637,6 +3919,150 @@ defineExpose({
                                 </div>
                               </ElFormItem>
                             </template>
+                            <!-- 打印：绑定打印模板 -->
+                            <template
+                              v-if="element.actionType === 'print_template'"
+                            >
+                              <ElFormItem
+                                :label="
+                                  $t(
+                                    'form-manager.listDesign.bindPrintTemplates',
+                                  )
+                                "
+                                class="!mb-0"
+                              >
+                                <ElSelect
+                                  v-model="element.actionConfig.printTemplateIds"
+                                  multiple
+                                  filterable
+                                  clearable
+                                  collapse-tags
+                                  collapse-tags-tooltip
+                                  size="small"
+                                  class="w-full"
+                                  :loading="printTemplatesLoading"
+                                  :placeholder="
+                                    $t(
+                                      'form-manager.listDesign.bindPrintTemplatesPlaceholder',
+                                    )
+                                  "
+                                  @visible-change="
+                                    (visible: boolean) =>
+                                      visible && loadPrintTemplates()
+                                  "
+                                  @change="
+                                    () => ensureListButtonPrintParamSchema(element)
+                                  "
+                                >
+                                  <ElOption
+                                    v-for="tpl in printTemplates"
+                                    :key="tpl.id"
+                                    :label="`${tpl.name} (${tpl.code})`"
+                                    :value="tpl.id"
+                                  />
+                                </ElSelect>
+                                <div
+                                  class="text-muted-foreground mt-1 text-xs"
+                                >
+                                  {{
+                                    $t(
+                                      'form-manager.listDesign.bindPrintTemplatesHint',
+                                    )
+                                  }}
+                                </div>
+                                <div
+                                  v-if="
+                                    !printTemplatesLoading &&
+                                    printTemplates.length === 0
+                                  "
+                                  class="text-muted-foreground mt-1 text-xs"
+                                >
+                                  {{
+                                    $t(
+                                      'form-design.attribute.buttonPrintTemplateEmpty',
+                                    )
+                                  }}
+                                </div>
+                              </ElFormItem>
+                              <ElFormItem
+                                v-if="
+                                  element.actionConfig.printTemplateIds
+                                    ?.length &&
+                                  (isListButtonPrintParamSchemaLoading(
+                                    element,
+                                  ) ||
+                                    getListButtonPrintParamSchema(element)
+                                      .length > 0)
+                                "
+                                :label="
+                                  $t('print-manager.params.buttonDefaultsTitle')
+                                "
+                                class="!mb-0"
+                              >
+                                <div
+                                  v-loading="
+                                    isListButtonPrintParamSchemaLoading(element)
+                                  "
+                                  class="w-full"
+                                >
+                                  <PrintParamPresetForm
+                                    v-if="
+                                      getListButtonPrintParamSchema(element)
+                                        .length > 0
+                                    "
+                                    :model-value="
+                                      getListButtonPrintParamsModel(element)
+                                    "
+                                    :schema="
+                                      getListButtonPrintParamSchema(element)
+                                    "
+                                    :field-options="listPrintParamFieldOptions"
+                                    @update:model-value="
+                                      (val) =>
+                                        setListButtonPrintParams(element, val)
+                                    "
+                                  />
+                                  <div
+                                    class="text-muted-foreground mt-1 text-xs"
+                                  >
+                                    {{
+                                      $t(
+                                        'print-manager.params.buttonDefaultsHint',
+                                      )
+                                    }}
+                                  </div>
+                                </div>
+                              </ElFormItem>
+                              <div
+                                v-else-if="
+                                  element.actionConfig.printTemplateIds
+                                    ?.length &&
+                                  !isListButtonPrintParamSchemaLoading(
+                                    element,
+                                  ) &&
+                                  isListButtonPrintParamSchemaFailed(element)
+                                "
+                                class="text-xs text-[var(--el-color-warning)]"
+                              >
+                                {{
+                                  $t('print-manager.params.schemaLoadFailed')
+                                }}
+                              </div>
+                              <div
+                                v-else-if="
+                                  element.actionConfig.printTemplateIds
+                                    ?.length &&
+                                  !isListButtonPrintParamSchemaLoading(element)
+                                "
+                                class="text-muted-foreground text-xs"
+                              >
+                                {{
+                                  $t(
+                                    'print-manager.params.buttonDefaultsEmpty',
+                                  )
+                                }}
+                              </div>
+                            </template>
                             <template v-if="element.actionType === 'link'">
                               <ElFormItem
                                 :label="$t('form-manager.listDesign.linkUrl')"
@@ -4665,143 +4091,15 @@ defineExpose({
                               </ElFormItem>
                             </template>
 
-                            <!-- Agent 类型配置 -->
-                            <template v-if="element.actionType === 'agent'">
-                              <ElFormItem
-                                :label="$t('form-manager.listDesign.agentId')"
-                                class="!mb-0"
-                              >
-                                <ElSelect
-                                  v-model="element.actionConfig.agentId"
-                                  size="small"
-                                  :placeholder="
-                                    $t(
-                                      'form-manager.listDesign.agentIdPlaceholder',
-                                    )
-                                  "
-                                  :loading="agentsLoading"
-                                  filterable
-                                  clearable
-                                  class="w-full"
-                                  @change="
-                                    (val) => {
-                                      const agent = publishedAgents.find(
-                                        (a) => a.id === val,
-                                      );
-                                      if (agent) {
-                                        element.actionConfig.agentCode =
-                                          agent.code;
-                                      }
-                                    }
-                                  "
-                                >
-                                  <ElOption
-                                    v-for="agent in publishedAgents"
-                                    :key="agent.id"
-                                    :label="`${agent.name} (${agent.code})`"
-                                    :value="agent.id"
-                                  >
-                                    <div
-                                      class="flex items-center justify-between"
-                                    >
-                                      <span>{{ agent.name }}</span>
-                                      <span
-                                        class="ml-2 text-xs text-gray-400"
-                                        >{{ agent.code }}</span>
-                                    </div>
-                                  </ElOption>
-                                </ElSelect>
-                              </ElFormItem>
-                              <ElFormItem
-                                :label="$t('form-manager.listDesign.agentCode')"
-                                class="!mb-0"
-                              >
-                                <ElInput
-                                  v-model="element.actionConfig.agentCode"
-                                  size="small"
-                                  :placeholder="
-                                    $t(
-                                      'form-manager.listDesign.agentCodePlaceholder',
-                                    )
-                                  "
-                                  disabled
-                                />
-                              </ElFormItem>
-                              <ElFormItem
-                                :label="
-                                  $t('form-manager.listDesign.initialMessage')
-                                "
-                                class="!mb-0"
-                              >
-                                <ElInput
-                                  v-model="element.actionConfig.initialMessage"
-                                  size="small"
-                                  type="textarea"
-                                  :rows="3"
-                                  :placeholder="
-                                    $t(
-                                      'form-manager.listDesign.initialMessagePlaceholder',
-                                    )
-                                  "
-                                />
-                              </ElFormItem>
-                              <div class="flex items-center gap-1">
-                                <ElSwitch
-                                  v-model="element.actionConfig.autoSend"
-                                  size="small"
-                                />
-                                <span class="text-xs">{{
-                                  $t('form-manager.listDesign.autoSend')
-                                }}</span>
-                              </div>
-                              <ElFormItem
-                                :label="
-                                  $t('form-manager.listDesign.dialogTitle')
-                                "
-                                class="!mb-0"
-                              >
-                                <ElInput
-                                  v-model="element.actionConfig.dialogTitle"
-                                  size="small"
-                                  :placeholder="
-                                    $t(
-                                      'form-manager.listDesign.dialogTitlePlaceholder',
-                                    )
-                                  "
-                                />
-                              </ElFormItem>
-                              <div class="grid grid-cols-2 gap-2">
-                                <ElFormItem
-                                  :label="
-                                    $t(
-                                      'form-manager.listDesign.pageDialogWidth',
-                                    )
-                                  "
-                                  class="!mb-0"
-                                >
-                                  <ElInput
-                                    v-model="element.actionConfig.dialogWidth"
-                                    size="small"
-                                    placeholder="80%"
-                                  />
-                                </ElFormItem>
-                                <ElFormItem
-                                  :label="
-                                    $t(
-                                      'form-manager.listDesign.pageDialogFullscreen',
-                                    )
-                                  "
-                                  class="!mb-0"
-                                >
-                                  <ElSwitch
-                                    v-model="
-                                      element.actionConfig.dialogFullscreen
-                                    "
-                                    size="small"
-                                  />
-                                </ElFormItem>
-                              </div>
-                            </template>
+                            <ActionHookConfigFields
+                              v-if="isCustomButtonHookActionType(element.actionType)"
+                              :action-type="element.actionType"
+                              :action-config="element.actionConfig"
+                              :columns="getMergedListColumns()"
+                              :query-fields="queryFields"
+                              :pk-field="resolvedPkField"
+                              compact
+                            />
 
                             <!-- Page 类型配置 -->
                             <template v-if="element.actionType === 'page'">
@@ -4933,6 +4231,7 @@ defineExpose({
                   >
                     {{ $t('form-manager.listDesign.noCustomButtons') }}
                   </div>
+                </ZqCollapsePanel>
                 </div>
               </ElForm>
             </div>
@@ -4941,13 +4240,13 @@ defineExpose({
       </div>
     </div>
     <!-- 中间主要配置区 -->
-    <div class="flex-1 overflow-hidden">
+    <div class="min-h-0 flex-1 overflow-hidden">
       <ElScrollbar class="h-full">
-        <div class="p-4">
+        <div class="px-3">
           <!-- 查询字段配置（Table/Card 模式） -->
           <div
             v-if="listSettings.listType !== 'split'"
-            class="border-border bg-card mb-4 min-h-[350px] rounded-lg border shadow-sm"
+            class="bg-card mb-4 min-h-[350px] rounded-lg shadow-sm"
           >
             <div class="border-border border-b px-4 py-3">
               <h3 class="font-medium">
@@ -5202,7 +4501,7 @@ defineExpose({
           <!-- 查询字段配置（分栏模式：侧栏与顶部统一配置，互斥） -->
           <div
             v-if="listSettings.listType === 'split'"
-            class="border-border bg-card mb-4 min-h-[350px] rounded-lg border shadow-sm"
+            class="bg-card mb-4 min-h-[350px] rounded-lg shadow-sm"
           >
             <div class="border-border border-b px-4 py-3">
               <h3 class="font-medium">
@@ -5659,7 +4958,7 @@ defineExpose({
           <!-- 列表字段配置（Table 或 Split+Table 右侧） -->
           <div
             v-if="isTableListMode"
-            class="border-border bg-card min-h-[350px] rounded-lg border shadow-sm"
+            class="bg-card min-h-[350px] rounded-lg shadow-sm"
           >
             <div class="border-border border-b px-4 py-3">
               <h3 class="font-medium">
@@ -5667,19 +4966,28 @@ defineExpose({
               </h3>
             </div>
             <div class="p-4">
-              <div v-if="listColumns.length > 0" class="flex flex-col gap-3">
-                <!-- 列表项 -->
-                <draggable
-                  v-model="listColumns"
-                  item-key="field"
-                  handle=".drag-handle"
-                  animation="200"
-                  class="flex flex-col gap-3"
-                >
-                  <template #item="{ element, index }">
-                    <div
-                      class="border-border bg-background hover:border-primary rounded-lg border transition-colors"
-                    >
+              <div v-if="listLeafConfigs.length > 0" class="flex flex-col gap-3">
+                <ZqTabs
+                  v-model="listFieldConfigTab"
+                  :items="listFieldTabItems"
+                  width="fit-content"
+                  :item-width="120"
+                />
+
+                <div v-show="listFieldConfigTab === 'list'">
+                  <draggable
+                    v-model="listLeafConfigs"
+                    item-key="field"
+                    handle=".drag-handle"
+                    group="list-leaf-configs"
+                    :animation="200"
+                    class="flex flex-col gap-3"
+                    @end="syncHeaderTreeWithLeafConfigs"
+                  >
+                    <template #item="{ element }">
+                      <div
+                        class="border-border bg-background hover:border-primary rounded-lg border transition-colors"
+                      >
                       <!-- 第一行：基础信息 -->
                       <div
                         class="border-border flex items-center gap-2 border-b p-3"
@@ -5780,7 +5088,7 @@ defineExpose({
                           link
                           type="danger"
                           :icon="Trash2"
-                          @click="removeListColumn(index)"
+                          @click="removeListColumnByField(element.field)"
                         />
                       </div>
 
@@ -5815,6 +5123,12 @@ defineExpose({
                               $t('form-manager.listDesign.ellipsis')
                             }}</span>
                           </div>
+                          <div class="flex items-center gap-1">
+                            <ElSwitch v-model="element.copyable" size="small" />
+                            <span class="text-xs">{{
+                              $t('form-manager.listDesign.copyable')
+                            }}</span>
+                          </div>
                         </template>
                         <div
                           v-if="isOptionComponent(element.originalComponent)"
@@ -5825,6 +5139,38 @@ defineExpose({
                             $t('form-manager.listDesign.showAsTag')
                           }}</span>
                         </div>
+
+                        <template v-if="element.showAsTag">
+                          <div class="flex items-center gap-1">
+                            <span class="text-muted-foreground text-xs">{{
+                              $t('form-manager.listDesign.tagEffect')
+                            }}</span>
+                            <ElSelect
+                              v-model="element.tagEffect"
+                              size="small"
+                              class="!w-20"
+                            >
+                              <ElOption
+                                :label="$t('form-manager.listDesign.tagEffectLight')"
+                                value="light"
+                              />
+                              <ElOption
+                                :label="$t('form-manager.listDesign.tagEffectDark')"
+                                value="dark"
+                              />
+                              <ElOption
+                                :label="$t('form-manager.listDesign.tagEffectPlain')"
+                                value="plain"
+                              />
+                            </ElSelect>
+                          </div>
+                          <div class="flex items-center gap-1">
+                            <ElSwitch v-model="element.tagRound" size="small" />
+                            <span class="text-xs">{{
+                              $t('form-manager.listDesign.tagRound')
+                            }}</span>
+                          </div>
+                        </template>
 
                         <!-- Tag 类型配置（静态 / 字典 / 开关） -->
                         <template
@@ -5845,7 +5191,9 @@ defineExpose({
                               class="flex items-center gap-1"
                             >
                               <ElTag
-                                :type="element.options[optIdx].tagType || ''"
+                                :type="element.options[optIdx].tagType || undefined"
+                                :effect="element.tagEffect || 'light'"
+                                :round="!!element.tagRound"
                                 size="small"
                                 class="cursor-default"
                               >
@@ -6219,6 +5567,14 @@ defineExpose({
                           </template>
                         </template>
 
+                        <!-- 单元格数据源 Popover -->
+                        <div class="w-full basis-full pt-1">
+                          <ListColumnCellPopoverConfig
+                            v-model="element.cellPopover"
+                            :available-fields="availableFields"
+                          />
+                        </div>
+
                         <!-- 表尾统计配置（仅数值类型字段显示） -->
                         <template
                           v-if="
@@ -6239,7 +5595,15 @@ defineExpose({
                       </div>
                     </div>
                   </template>
-                </draggable>
+                  </draggable>
+                </div>
+
+                <div v-show="listFieldConfigTab === 'header'">
+                  <ListHeaderDesignPanel
+                    v-model="headerColumnTree"
+                    :leaf-configs="listLeafConfigs"
+                  />
+                </div>
               </div>
 
               <div
@@ -6262,7 +5626,7 @@ defineExpose({
           <!-- 卡片字段配置（Card 或 Split+Card 右侧） -->
           <div
             v-if="isCardListMode"
-            class="border-border bg-card min-h-[350px] rounded-lg border shadow-sm"
+            class="bg-card min-h-[350px] rounded-lg shadow-sm"
           >
             <div class="border-border border-b px-4 py-3">
               <h3 class="font-medium">
@@ -6270,304 +5634,28 @@ defineExpose({
               </h3>
             </div>
             <div class="p-4">
-              <div class="flex gap-6">
-                <!-- 左侧：卡片预览 -->
-                <div class="w-[420px] flex-shrink-0">
-                  <div class="text-muted-foreground mb-2 text-xs">
-                    {{ $t('form-manager.listDesign.cardPreview') }}
-                  </div>
-                  <div
-                    class="border-border bg-background rounded-lg border p-5 shadow-sm"
-                  >
-                    <!-- 卡片头部 -->
-                    <div class="mb-3 flex items-start gap-3">
-                      <!-- 图标区域 -->
-                      <div
-                        class="card-drop-area group relative flex h-12 w-12 flex-shrink-0 cursor-pointer items-center justify-center rounded-lg border-2 border-dashed transition-colors"
-                        :class="[
-                          listSettings.cardFields.icon
-                            ? 'border-primary bg-primary/10'
-                            : 'border-border hover:border-primary',
-                          selectedCardArea === 'icon' ? 'selected' : '',
-                          dragOverArea === 'icon' ? 'drag-over' : '',
-                        ]"
-                        @click="selectCardArea('icon')"
-                        @drop="handleDrop($event, 'icon')"
-                        @dragover.prevent
-                        @dragenter="handleDragEnter('icon')"
-                        @dragleave="handleDragLeave"
-                      >
-                        <span
-                          v-if="listSettings.cardFields.icon"
-                          class="text-primary truncate px-1 text-xs font-medium"
-                        >
-                          {{ listSettings.cardFields.icon.label }}
-                        </span>
-                        <span v-else class="text-muted-foreground text-xs">{{
-                          $t('form-manager.listDesign.cardAreaIcon')
-                        }}</span>
-                        <!-- 移除按钮 -->
-                        <ElButton
-                          v-if="listSettings.cardFields.icon"
-                          link
-                          type="danger"
-                          size="small"
-                          class="!absolute -right-1 -top-1 !h-4 !w-4 !min-w-0 !rounded-full !p-0 opacity-0 group-hover:opacity-100"
-                          @click.stop="clearCardArea('icon')"
-                        >
-                          <Trash2 class="h-3 w-3" />
-                        </ElButton>
-                      </div>
-                      <!-- 标题和副标题 -->
-                      <div class="min-w-0 flex-1">
-                        <div
-                          class="card-drop-area group relative mb-1 cursor-pointer rounded border-2 border-dashed px-2 py-1 transition-colors"
-                          :class="[
-                            listSettings.cardFields.title
-                              ? 'border-primary bg-primary/10'
-                              : 'border-border hover:border-primary',
-                            selectedCardArea === 'title' ? 'selected' : '',
-                            dragOverArea === 'title' ? 'drag-over' : '',
-                          ]"
-                          @click="selectCardArea('title')"
-                          @drop="handleDrop($event, 'title')"
-                          @dragover.prevent
-                          @dragenter="handleDragEnter('title')"
-                          @dragleave="handleDragLeave"
-                        >
-                          <span
-                            v-if="listSettings.cardFields.title"
-                            class="text-primary text-sm font-medium"
-                          >
-                            {{ listSettings.cardFields.title.label }}
-                          </span>
-                          <span v-else class="text-muted-foreground text-xs">
-                            {{ $t('form-manager.listDesign.cardAreaTitle') }}
-                            <span class="text-danger">*</span>
-                          </span>
-                          <ElButton
-                            v-if="listSettings.cardFields.title"
-                            link
-                            type="danger"
-                            size="small"
-                            class="!absolute -right-1 -top-1 !h-4 !w-4 !min-w-0 !rounded-full !p-0 opacity-0 group-hover:opacity-100"
-                            @click.stop="clearCardArea('title')"
-                          >
-                            <Trash2 class="h-3 w-3" />
-                          </ElButton>
-                        </div>
-                        <div
-                          class="card-drop-area group relative cursor-pointer rounded border-2 border-dashed px-2 py-1 transition-colors"
-                          :class="[
-                            listSettings.cardFields.subtitle
-                              ? 'border-primary bg-primary/10'
-                              : 'border-border hover:border-primary',
-                            selectedCardArea === 'subtitle' ? 'selected' : '',
-                            dragOverArea === 'subtitle' ? 'drag-over' : '',
-                          ]"
-                          @click="selectCardArea('subtitle')"
-                          @drop="handleDrop($event, 'subtitle')"
-                          @dragover.prevent
-                          @dragenter="handleDragEnter('subtitle')"
-                          @dragleave="handleDragLeave"
-                        >
-                          <span
-                            v-if="listSettings.cardFields.subtitle"
-                            class="text-primary text-xs"
-                          >
-                            {{ listSettings.cardFields.subtitle.label }}
-                          </span>
-                          <span v-else class="text-muted-foreground text-xs">{{
-                            $t('form-manager.listDesign.cardAreaSubtitle')
-                          }}</span>
-                          <ElButton
-                            v-if="listSettings.cardFields.subtitle"
-                            link
-                            type="danger"
-                            size="small"
-                            class="!absolute -right-1 -top-1 !h-4 !w-4 !min-w-0 !rounded-full !p-0 opacity-0 group-hover:opacity-100"
-                            @click.stop="clearCardArea('subtitle')"
-                          >
-                            <Trash2 class="h-3 w-3" />
-                          </ElButton>
-                        </div>
-                      </div>
-                    </div>
-
-                    <!-- 描述区域 -->
-                    <div
-                      class="card-drop-area group relative mb-3 cursor-pointer rounded border-2 border-dashed px-2 py-2 transition-colors"
-                      :class="[
-                        listSettings.cardFields.description
-                          ? 'border-primary bg-primary/10'
-                          : 'border-border hover:border-primary',
-                        selectedCardArea === 'description' ? 'selected' : '',
-                        dragOverArea === 'description' ? 'drag-over' : '',
-                      ]"
-                      @click="selectCardArea('description')"
-                      @drop="handleDrop($event, 'description')"
-                      @dragover.prevent
-                      @dragenter="handleDragEnter('description')"
-                      @dragleave="handleDragLeave"
-                    >
-                      <span
-                        v-if="listSettings.cardFields.description"
-                        class="text-primary text-sm"
-                      >
-                        {{ listSettings.cardFields.description.label }}
-                      </span>
-                      <span v-else class="text-muted-foreground text-xs">{{
-                        $t('form-manager.listDesign.cardAreaDescription')
-                      }}</span>
-                      <ElButton
-                        v-if="listSettings.cardFields.description"
-                        link
-                        type="danger"
-                        size="small"
-                        class="!absolute -right-1 -top-1 !h-4 !w-4 !min-w-0 !rounded-full !p-0 opacity-0 group-hover:opacity-100"
-                        @click.stop="clearCardArea('description')"
-                      >
-                        <Trash2 class="h-3 w-3" />
-                      </ElButton>
-                    </div>
-
-                    <!-- 标签区域 -->
-                    <div
-                      class="card-drop-area mb-3 cursor-pointer rounded border-2 border-dashed px-2 py-2 transition-colors"
-                      :class="[
-                        listSettings.cardFields.tags.length > 0
-                          ? 'border-primary bg-primary/10'
-                          : 'border-border hover:border-primary',
-                        selectedCardArea === 'tags' ? 'selected' : '',
-                        dragOverArea === 'tags' ? 'drag-over' : '',
-                      ]"
-                      @click="selectCardArea('tags')"
-                      @drop="handleDrop($event, 'tags')"
-                      @dragover.prevent
-                      @dragenter="handleDragEnter('tags')"
-                      @dragleave="handleDragLeave"
-                    >
-                      <div
-                        v-if="listSettings.cardFields.tags.length > 0"
-                        class="flex flex-wrap gap-1"
-                      >
-                        <ElTag
-                          v-for="(tag, idx) in listSettings.cardFields.tags"
-                          :key="idx"
-                          size="small"
-                          closable
-                          @close="removeCardTag(idx)"
-                        >
-                          {{ tag.label }}
-                        </ElTag>
-                      </div>
-                      <span v-else class="text-muted-foreground text-xs">
-                        {{ $t('form-manager.listDesign.cardAreaTags') }} ({{
-                          $t('form-manager.listDesign.cardAreaMaxTags', {
-                            count: 3,
-                          })
-                        }})
-                      </span>
-                    </div>
-
-                    <!-- 底部区域 -->
-                    <div class="flex items-center justify-between">
-                      <div
-                        class="card-drop-area group relative mr-2 flex-1 cursor-pointer rounded border-2 border-dashed px-2 py-1 transition-colors"
-                        :class="[
-                          listSettings.cardFields.footerLeft
-                            ? 'border-primary bg-primary/10'
-                            : 'border-border hover:border-primary',
-                          selectedCardArea === 'footerLeft' ? 'selected' : '',
-                          dragOverArea === 'footerLeft' ? 'drag-over' : '',
-                        ]"
-                        @click="selectCardArea('footerLeft')"
-                        @drop="handleDrop($event, 'footerLeft')"
-                        @dragover.prevent
-                        @dragenter="handleDragEnter('footerLeft')"
-                        @dragleave="handleDragLeave"
-                      >
-                        <span
-                          v-if="listSettings.cardFields.footerLeft"
-                          class="text-primary text-xs"
-                        >
-                          {{ listSettings.cardFields.footerLeft.label }}
-                        </span>
-                        <span v-else class="text-muted-foreground text-xs">{{
-                          $t('form-manager.listDesign.cardAreaFooterLeft')
-                        }}</span>
-                        <ElButton
-                          v-if="listSettings.cardFields.footerLeft"
-                          link
-                          type="danger"
-                          size="small"
-                          class="!absolute -right-1 -top-1 !h-4 !w-4 !min-w-0 !rounded-full !p-0 opacity-0 group-hover:opacity-100"
-                          @click.stop="clearCardArea('footerLeft')"
-                        >
-                          <Trash2 class="h-3 w-3" />
-                        </ElButton>
-                      </div>
-                      <div
-                        class="card-drop-area group relative flex-1 cursor-pointer rounded border-2 border-dashed px-2 py-1 text-right transition-colors"
-                        :class="[
-                          listSettings.cardFields.footerRight
-                            ? 'border-primary bg-primary/10'
-                            : 'border-border hover:border-primary',
-                          selectedCardArea === 'footerRight' ? 'selected' : '',
-                          dragOverArea === 'footerRight' ? 'drag-over' : '',
-                        ]"
-                        @click="selectCardArea('footerRight')"
-                        @drop="handleDrop($event, 'footerRight')"
-                        @dragover.prevent
-                        @dragenter="handleDragEnter('footerRight')"
-                        @dragleave="handleDragLeave"
-                      >
-                        <span
-                          v-if="listSettings.cardFields.footerRight"
-                          class="text-primary text-xs"
-                        >
-                          {{ listSettings.cardFields.footerRight.label }}
-                        </span>
-                        <span v-else class="text-muted-foreground text-xs">{{
-                          $t('form-manager.listDesign.cardAreaFooterRight')
-                        }}</span>
-                        <ElButton
-                          v-if="listSettings.cardFields.footerRight"
-                          link
-                          type="danger"
-                          size="small"
-                          class="!absolute -right-1 -top-1 !h-4 !w-4 !min-w-0 !rounded-full !p-0 opacity-0 group-hover:opacity-100"
-                          @click.stop="clearCardArea('footerRight')"
-                        >
-                          <Trash2 class="h-3 w-3" />
-                        </ElButton>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="text-muted-foreground mt-2 text-xs">
-                    {{ $t('form-manager.listDesign.cardFieldsTip') }}
-                  </div>
-                </div>
-
-                <!-- 右侧：字段属性配置 + 可用字段列表 -->
-                <div class="flex flex-1 flex-col gap-4">
-                  <!-- 字段属性配置（当选中区域有字段时显示） -->
-                  <div v-if="selectedCardField">
+              <SharedCardBlocksDesigner
+                v-model:card-blocks="listSettings.cardBlocks"
+                v-model:title-field="listSettings.cardTitleField"
+                :available-fields="cardAvailableFields"
+                preview-class="w-full xl:w-[420px]"
+                @select-field="onCardSelectField"
+                @assign-field="onCardAssignField"
+              >
+                <template #side>
+                  <div v-if="selectedCardField" class="mb-4">
                     <div
                       class="text-muted-foreground mb-2 flex items-center justify-between text-xs"
                     >
-                      <span>{{
-                        $t('form-manager.listDesign.fieldProperties')
-                      }}</span>
-                      <span class="text-primary">{{ selectedCardField.label }} ({{
+                      <span>{{ $t('form-manager.listDesign.fieldProperties') }}</span>
+                      <span class="text-primary"
+                        >{{ selectedCardField.label }} ({{
                           selectedCardField.field
-                        }})</span>
+                        }})</span
+                      >
                     </div>
-                    <div
-                      class="border-border bg-background rounded-lg border p-3"
-                    >
+                    <div class="border-border bg-background rounded-lg border p-3">
                       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-                        <!-- 关联字段显示名称 -->
                         <div
                           v-if="selectedCardField.isRelation"
                           class="flex items-center gap-1"
@@ -6580,56 +5668,6 @@ defineExpose({
                             $t('form-manager.listDesign.showDisplayName')
                           }}</span>
                         </div>
-
-                        <!-- 表单数据选择器显示关联字段 -->
-                        <div
-                          v-if="selectedCardField.isFormDataSelector"
-                          class="flex items-center gap-2"
-                        >
-                          <div class="flex items-center gap-1">
-                            <ElSwitch
-                              v-model="selectedCardField.showDisplayName"
-                              size="small"
-                              @change="
-                                (val: boolean) => {
-                                  if (val && selectedCardField.formCode)
-                                    loadFormDataDisplayFieldOptions(
-                                      selectedCardField,
-                                    );
-                                }
-                              "
-                            />
-                            <span class="text-xs">{{
-                              $t('form-manager.listDesign.showRelationField')
-                            }}</span>
-                          </div>
-                          <ElSelect
-                            v-if="selectedCardField.showDisplayName"
-                            v-model="selectedCardField.displayFieldName"
-                            size="small"
-                            class="!w-32"
-                            :placeholder="
-                              $t(
-                                'form-manager.listDesign.selectDisplayFieldPlaceholder',
-                              )
-                            "
-                            :loading="
-                              selectedCardField.displayFieldOptionsLoading
-                            "
-                            @focus="
-                              loadFormDataDisplayFieldOptions(selectedCardField)
-                            "
-                          >
-                            <ElOption
-                              v-for="opt in selectedCardField.displayFieldOptions"
-                              :key="opt.value"
-                              :label="opt.label"
-                              :value="opt.value"
-                            />
-                          </ElSelect>
-                        </div>
-
-                        <!-- 用户选择器显示头像 -->
                         <div
                           v-if="selectedCardField.isUserSelector"
                           class="flex items-center gap-1"
@@ -6642,8 +5680,6 @@ defineExpose({
                             $t('form-manager.listDesign.showAvatar')
                           }}</span>
                         </div>
-
-                        <!-- 选项字段显示为 Tag -->
                         <div
                           v-if="isOptionComponent(selectedCardField.component)"
                           class="flex items-center gap-1"
@@ -6656,249 +5692,115 @@ defineExpose({
                             $t('form-manager.listDesign.showAsTag')
                           }}</span>
                         </div>
-
-                        <span
-                          v-if="
-                            isFileImageComponent(
-                              selectedCardField.originalComponent,
-                            )
-                          "
-                          class="text-muted-foreground text-xs"
-                        >
-                          {{ $t('form-manager.listDesign.fileImageDisplayHint') }}
-                        </span>
-                        <template v-else>
-                          <div class="bg-border mx-2 h-4 w-px"></div>
-
-                          <!-- 格式化 -->
+                        <template v-if="selectedCardField.showAsTag">
                           <div class="flex items-center gap-1">
                             <span class="text-muted-foreground text-xs">{{
-                              $t('form-manager.listDesign.formatter')
+                              $t('form-manager.listDesign.tagEffect')
                             }}</span>
                             <ElSelect
-                              v-model="selectedCardField.formatter"
-                              size="small"
-                              class="!w-24"
-                              clearable
-                            >
-                              <ElOption
-                                :label="$t('form-manager.listDesign.none')"
-                                value="none"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.formatDate')"
-                                value="date"
-                              />
-                              <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.formatDateTime')
-                                "
-                                value="datetime"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.formatMoney')"
-                                value="money"
-                              />
-                              <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.formatPercent')
-                                "
-                                value="percent"
-                              />
-                              <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.formatNumber')
-                                "
-                                value="number"
-                              />
-                            </ElSelect>
-                          </div>
-
-                          <!-- 前缀 -->
-                          <div class="flex items-center gap-1">
-                            <span class="text-muted-foreground text-xs">{{
-                              $t('form-manager.listDesign.prefix')
-                            }}</span>
-                            <ElSelect
-                              v-model="selectedCardField.prefix"
-                              size="small"
-                              class="!w-16"
-                              :placeholder="$t('form-manager.listDesign.custom')"
-                              clearable
-                              filterable
-                              allow-create
-                              default-first-option
-                            >
-                              <ElOption label="￥" value="￥" />
-                              <ElOption label="$" value="$" />
-                              <ElOption label="€" value="€" />
-                            </ElSelect>
-                          </div>
-
-                          <!-- 后缀 -->
-                          <div class="flex items-center gap-1">
-                            <span class="text-muted-foreground text-xs">{{
-                              $t('form-manager.listDesign.suffix')
-                            }}</span>
-                            <ElSelect
-                              v-model="selectedCardField.suffix"
-                              size="small"
-                              class="!w-16"
-                              :placeholder="$t('form-manager.listDesign.custom')"
-                              clearable
-                              filterable
-                              allow-create
-                              default-first-option
-                            >
-                              <ElOption label="%" value="%" />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.unitYuan')"
-                                value="元"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.unitGe')"
-                                value="个"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.unitCi')"
-                                value="次"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.unitDay')"
-                                value="天"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.unitHour')"
-                                value="小时"
-                              />
-                            </ElSelect>
-                          </div>
-                        </template>
-                      </div>
-
-                      <!-- Tag 类型配置（静态 / 字典 / 开关） -->
-                      <div
-                        v-if="
-                          selectedCardField.showAsTag &&
-                          supportsPerOptionTagConfig(selectedCardField) &&
-                          selectedCardField.options?.length
-                        "
-                        class="border-border mt-3 border-t pt-3"
-                      >
-                        <div class="flex flex-wrap items-center gap-2">
-                          <span class="text-muted-foreground text-xs">{{
-                            $t('form-manager.listDesign.tagType')
-                          }}</span>
-                          <div
-                            v-for="(opt, optIdx) in selectedCardField.options"
-                            :key="optIdx"
-                            class="flex items-center gap-1"
-                          >
-                            <ElTag
-                              :type="
-                                selectedCardField.options[optIdx].tagType || ''
-                              "
-                              size="small"
-                            >
-                              {{ opt.label }}
-                            </ElTag>
-                            <ElSelect
-                              v-model="
-                                selectedCardField.options[optIdx].tagType
-                              "
+                              v-model="selectedCardField.tagEffect"
                               size="small"
                               class="!w-20"
-                              clearable
                             >
                               <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.tagDefault')
-                                "
-                                value=""
+                                :label="$t('form-manager.listDesign.tagEffectLight')"
+                                value="light"
                               />
                               <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.tagSuccess')
-                                "
-                                value="success"
+                                :label="$t('form-manager.listDesign.tagEffectDark')"
+                                value="dark"
                               />
                               <ElOption
-                                :label="
-                                  $t('form-manager.listDesign.tagWarning')
-                                "
-                                value="warning"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.tagInfo')"
-                                value="info"
-                              />
-                              <ElOption
-                                :label="$t('form-manager.listDesign.tagDanger')"
-                                value="danger"
+                                :label="$t('form-manager.listDesign.tagEffectPlain')"
+                                value="plain"
                               />
                             </ElSelect>
                           </div>
+                          <div class="flex items-center gap-1">
+                            <ElSwitch
+                              v-model="selectedCardField.tagRound"
+                              size="small"
+                            />
+                            <span class="text-xs">{{
+                              $t('form-manager.listDesign.tagRound')
+                            }}</span>
+                          </div>
+                        </template>
+                        <div class="bg-border mx-1 h-4 w-px" />
+                        <div class="flex items-center gap-1">
+                          <span class="text-muted-foreground text-xs">{{
+                            $t('form-manager.listDesign.formatter')
+                          }}</span>
+                          <ElSelect
+                            v-model="selectedCardField.formatter"
+                            size="small"
+                            class="!w-24"
+                            clearable
+                          >
+                            <ElOption
+                              :label="$t('form-manager.listDesign.none')"
+                              value="none"
+                            />
+                            <ElOption
+                              :label="$t('form-manager.listDesign.formatDate')"
+                              value="date"
+                            />
+                            <ElOption
+                              :label="$t('form-manager.listDesign.formatDateTime')"
+                              value="datetime"
+                            />
+                            <ElOption
+                              :label="$t('form-manager.listDesign.formatMoney')"
+                              value="money"
+                            />
+                            <ElOption
+                              :label="$t('form-manager.listDesign.formatNumber')"
+                              value="number"
+                            />
+                            <ElOption
+                              :label="$t('form-manager.listDesign.formatPercent')"
+                              value="percent"
+                            />
+                          </ElSelect>
+                        </div>
+                        <div class="flex items-center gap-1">
+                          <span class="text-muted-foreground text-xs">{{
+                            $t('form-manager.listDesign.prefix')
+                          }}</span>
+                          <ElInput
+                            v-model="selectedCardField.prefix"
+                            size="small"
+                            class="!w-20"
+                          />
+                        </div>
+                        <div class="flex items-center gap-1">
+                          <span class="text-muted-foreground text-xs">{{
+                            $t('form-manager.listDesign.suffix')
+                          }}</span>
+                          <ElInput
+                            v-model="selectedCardField.suffix"
+                            size="small"
+                            class="!w-20"
+                          />
                         </div>
                       </div>
                     </div>
                   </div>
-
-                  <!-- 可用字段列表 -->
-                  <div class="min-h-0 flex-1">
-                    <div class="text-muted-foreground mb-2 text-xs">
-                      {{ $t('form-manager.listDesign.listTab') }}
-                    </div>
-                    <div
-                      class="border-border rounded border"
-                      :class="selectedCardField ? 'h-[220px]' : 'h-[400px]'"
-                    >
-                      <ElScrollbar class="h-full">
-                        <div class="p-2">
-                          <div
-                            v-for="field in cardAvailableFields"
-                            :key="field.field"
-                            draggable="true"
-                            class="border-border bg-background hover:border-primary mb-2 flex cursor-move items-center justify-between rounded border p-2 transition-colors"
-                            @dragstart="handleDragStart($event, field)"
-                            @dragend="handleDragEnd"
-                          >
-                            <div class="flex flex-col">
-                              <span
-                                class="text-foreground text-sm font-medium"
-                                >{{ field.label }}</span>
-                              <span class="text-muted-foreground text-xs">{{
-                                field.field
-                              }}</span>
-                            </div>
-                            <GripVertical
-                              class="text-muted-foreground h-4 w-4"
-                            />
-                          </div>
-                          <div
-                            v-if="cardAvailableFields.length === 0"
-                            class="text-muted-foreground py-4 text-center text-xs"
-                          >
-                            {{
-                              $t('form-manager.listDesign.noAvailableFields')
-                            }}
-                          </div>
-                        </div>
-                      </ElScrollbar>
-                    </div>
+                  <div
+                    v-else
+                    class="text-muted-foreground mb-4 rounded-lg border border-dashed px-3 py-4 text-center text-xs"
+                  >
+                    {{ $t('form-manager.listDesign.selectCardFieldTip') }}
                   </div>
-                </div>
-              </div>
+                </template>
+              </SharedCardBlocksDesigner>
             </div>
           </div>
+
         </div>
       </ElScrollbar>
     </div>
 
-    <DefaultFilterSqlEditorDialog
-      ref="defaultFilterSqlEditorRef"
-      v-model="listSettings.table.defaultFilterSql"
-      :fields="defaultFilterSqlDialogFields"
-    />
   </div>
 </template>
 
@@ -6956,5 +5858,26 @@ defineExpose({
 [draggable='true']:active {
   opacity: 0.5;
   cursor: grabbing !important;
+}
+
+.list-button-switch-item {
+  margin-bottom: 4px;
+}
+
+.list-button-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+
+.list-button-hook-panel {
+  margin: 4px 0 12px 8px;
+  padding: 8px 0 4px 12px;
+  /* border-left: 2px solid var(--el-border-color-lighter); */
 }
 </style>

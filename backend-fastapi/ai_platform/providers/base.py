@@ -143,6 +143,7 @@ class LLMResponse:
     total_tokens: int = 0
     finish_reason: str = ''
     raw_response: Optional[Dict] = None
+    reasoning_content: str = ''
     # Function Calling 相关
     tool_calls: Optional[List[ToolCall]] = None  # 工具调用列表
     
@@ -160,6 +161,7 @@ class LLMResponse:
 class LLMStreamChunk:
     """LLM 流式响应块"""
     content: str = ''
+    reasoning_content: str = ''
     is_finished: bool = False
     finish_reason: str = ''
     prompt_tokens: int = 0

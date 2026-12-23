@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import { Check, Clock, RefreshCw, Smartphone } from '@vben/icons';
@@ -8,7 +9,6 @@ import { ElButton, ElIcon, ElMessage, ElResult } from 'element-plus';
 import QRCode from 'qrcode';
 
 import { checkSignatureStatus, createSignatureToken } from '#/api/core/file';
-import { ZqDialog } from '#/components/zq-dialog';
 
 interface Props {
   visible: boolean;

@@ -2,11 +2,11 @@
 import type { ChatMessage } from '#/api/core/chat';
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 
 import { AuthenticationLoginExpiredModal } from '@vben/common-ui';
 import { useWatermark } from '@vben/hooks';
-import { BookOpen } from '@vben/icons';
+import { BookOpen, Home } from '@vben/icons';
 import { BasicLayout, LockScreen, UserDropdown } from '@vben/layouts';
 import { $t } from '@vben/locales';
 import { preferences } from '@vben/preferences';
@@ -15,6 +15,7 @@ import { openWindow } from '@vben/utils';
 
 import { ElTooltip } from 'element-plus';
 
+import { GlobalAiAssistantHost } from '#/components/global-ai-assistant';
 import NotificationPopup from '#/components/notification/NotificationPopup.vue';
 import { getFileUrl } from '#/composables/useFileUrl';
 import { useNotification } from '#/composables/useNotification';
@@ -46,6 +47,7 @@ const { destroyWatermark, updateWatermark } = useWatermark();
 
 // 初始化消息通知
 const router = useRouter();
+const route = useRoute();
 const {
   connectChat,
   disconnectChat,
@@ -124,6 +126,16 @@ watch(
   },
   { immediate: true },
 );
+
+/** 平台主应用首页（与 defaultPreferences 一致；子应用会话里的 defaultHomePath 不能用） */
+const MAIN_APP_HOME_PATH = '/page-render/main_home';
+
+function handleGoMainHome() {
+  if (route.path === MAIN_APP_HOME_PATH) {
+    return;
+  }
+  void router.push(MAIN_APP_HOME_PATH);
+}
 
 function handleOpenWiki() {
   const url = router.resolve('/wiki').href;
@@ -207,10 +219,21 @@ watch(
         @logout="handleLogout"
       />
     </template>
+    <template #header-left-1>
+      <ElTooltip :content="$t('ui.layout.mainAppHome')" placement="bottom">
+        <button
+          type="button"
+          class="text-foreground/80 hover:bg-accent hover:text-accent-foreground my-0 mr-1 inline-flex h-8 w-8 items-center justify-center rounded-md px-1"
+          @click="handleGoMainHome"
+        >
+          <Home class="size-4" />
+        </button>
+      </ElTooltip>
+    </template>
     <template #header-right-55>
       <ElTooltip :content="$t('wiki.title')" placement="bottom">
         <div
-          class="flex-center mr-2 cursor-pointer"
+          class="flex-center mr-1 cursor-pointer"
           @click="handleOpenWiki"
         >
           <BookOpen
@@ -266,6 +289,7 @@ watch(
       >
         <LoginForm />
       </AuthenticationLoginExpiredModal>
+      <GlobalAiAssistantHost />
     </template>
     <template #lock-screen>
       <LockScreen :avatar @to-login="handleLogout" />

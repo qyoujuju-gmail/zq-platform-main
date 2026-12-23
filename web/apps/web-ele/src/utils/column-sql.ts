@@ -1,4 +1,5 @@
 import { mapToDbType } from '#/utils/database-types';
+import { buildRenameColumnSql } from '#/utils/table-ddl-sql';
 import {
   quoteIdentifier,
   quoteTable,
@@ -15,17 +16,21 @@ export interface ColumnFieldDefinition {
   primaryKey: boolean;
   unique: boolean;
   comment?: string;
-  /**
-   * 该行对应的数据库原列名。只有「从库里读出来的既有列」才有值，新增列为 undefined。
-   * 用来把「改名」识别为 RENAME COLUMN，而不是「删一列 + 加一列」。
-   */
-  originalName?: string;
 }
 
 function normalizeDbType(dbType: string): string {
   const db = (dbType || 'postgresql').toLowerCase();
-  if (db === 'sql server' || db === 'mssql') {
+  if (
+    db === 'sql server' ||
+    db === 'mssql' ||
+    db === 'azure_sql' ||
+    db === 'azuresql' ||
+    db === 'azure sql'
+  ) {
     return 'sqlserver';
+  }
+  if (db === 'dm' || db === 'dameng' || db === 'dm8') {
+    return 'oracle';
   }
   return db;
 }
@@ -34,9 +39,74 @@ function escapeSqlString(value: string): string {
   return value.replaceAll("'", "''");
 }
 
+interface ColumnRename {
+  from: string;
+  to: string;
+}
+
+function isSameFieldStructure(
+  left: ColumnFieldDefinition,
+  right: ColumnFieldDefinition,
+): boolean {
+  return (
+    left.type === right.type &&
+    left.length === right.length &&
+    left.precision === right.precision &&
+    left.scale === right.scale &&
+    left.nullable === right.nullable &&
+    (left.default || '') === (right.default || '')
+  );
+}
+
+function detectColumnRenames(
+  originalFields: ColumnFieldDefinition[],
+  currentFields: ColumnFieldDefinition[],
+): ColumnRename[] {
+  const removed = originalFields.filter(
+    (field) => !currentFields.some((item) => item.name === field.name),
+  );
+  const added = currentFields.filter(
+    (field) => !originalFields.some((item) => item.name === field.name),
+  );
+  const renames: ColumnRename[] = [];
+  const usedAdded = new Set<number>();
+
+  for (const oldField of removed) {
+    const matchIndex = added.findIndex(
+      (newField, index) =>
+        !usedAdded.has(index) && isSameFieldStructure(oldField, newField),
+    );
+    if (matchIndex >= 0) {
+      const newField = added[matchIndex];
+      if (newField) {
+        renames.push({ from: oldField.name, to: newField.name });
+        usedAdded.add(matchIndex);
+      }
+    }
+  }
+
+  return renames;
+}
+
+function resolveOriginalField(
+  field: ColumnFieldDefinition,
+  originalFields: ColumnFieldDefinition[],
+  renames: ColumnRename[],
+): ColumnFieldDefinition | undefined {
+  const direct = originalFields.find((item) => item.name === field.name);
+  if (direct) {
+    return direct;
+  }
+  const rename = renames.find((item) => item.to === field.name);
+  if (!rename) {
+    return undefined;
+  }
+  return originalFields.find((item) => item.name === rename.from);
+}
+
 function buildTypeDef(field: ColumnFieldDefinition, dbType: string): string {
   const db = normalizeDbType(dbType);
-  let typeDef = mapToDbType(field.type, dbType);
+  let typeDef = mapToDbType(field.type, db);
 
   const typesWithLength = [
     'varchar',
@@ -278,120 +348,6 @@ export function buildColumnCommentAlterSql(
   return statements;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** 生成「改列名」语句。用原生 RENAME COLUMN，数据与依赖对象（索引/约束/默认值）都会保留 */
-function buildRenameColumnSql(
-  tableRef: string,
-  tableName: string,
-  from: string,
-  to: string,
-  dbType: string,
-  schema?: string,
-): string {
-  const db = normalizeDbType(dbType);
-
-  if (db === 'sqlserver') {
-    const qualified = `${schema ? `${schema}.` : ''}${tableName}.${from}`;
-    return `EXEC sp_rename '${escapeSqlString(qualified)}', '${escapeSqlString(to)}', 'COLUMN';`;
-  }
-
-  // mysql 需要 8.0+；不用 CHANGE COLUMN，因为它会重写列定义、丢掉未建模的属性
-  return `ALTER TABLE ${tableRef} RENAME COLUMN ${quoteIdentifier(from, db)} TO ${quoteIdentifier(to, db)};`;
-}
-
-/** 比较两列的「定义」是否一致，忽略仅用于识别的 originalName */
-function stripOriginalName(
-  field: ColumnFieldDefinition,
-): ColumnFieldDefinition {
-  const copy: ColumnFieldDefinition = { ...field };
-  delete copy.originalName;
-  return copy;
-}
-
-function sameFieldDefinition(
-  left: ColumnFieldDefinition,
-  right: ColumnFieldDefinition,
-): boolean {
-  return (
-    JSON.stringify(stripOriginalName(left)) ===
-    JSON.stringify(stripOriginalName(right))
-  );
-}
-
-/**
- * 找出本次编辑里的「改列名」。
- * 判定依据：该行带 originalName（说明是从库里读出来的既有列）、原列名与新列名不同、
- * 原列名确实在原列表中、且新列名没有被别的原列占用。
- */
-export function detectColumnRenames(
-  originalFields: ColumnFieldDefinition[],
-  currentFields: ColumnFieldDefinition[],
-): Array<{ from: string; to: string }> {
-  const renames: Array<{ from: string; to: string }> = [];
-
-  for (const field of currentFields) {
-    const from = field.originalName;
-    if (!from || !field.name || from === field.name) continue;
-    if (!originalFields.some((f) => f.name === from)) continue;
-    if (originalFields.some((f) => f.name === field.name)) continue;
-    renames.push({ from, to: field.name });
-  }
-
-  return renames;
-}
-
-/** 按改名映射重写一串列名（用于索引/约束里存的 columns） */
-export function renameColumnsInList(
-  columns: string[] | undefined,
-  renames: Array<{ from: string; to: string }>,
-): string[] | undefined {
-  if (!columns?.length || !renames.length) return columns;
-  return columns.map((name) => renames.find((r) => r.from === name)?.to ?? name);
-}
-
-/**
- * 按改名映射重写文本里的列名（用于约束的 definition 原文，如 CHECK / FOREIGN KEY）。
- * 用整词匹配，避免误伤同前缀的其它标识符。
- */
-export function renameColumnsInText(
-  text: string | undefined,
-  renames: Array<{ from: string; to: string }>,
-): string | undefined {
-  if (!text || !renames.length) return text;
-
-  let result = text;
-  for (const { from, to } of renames) {
-    if (!from || from === to) continue;
-    const pattern = new RegExp(`(^|[^\\w$])${escapeRegExp(from)}(?![\\w$])`, 'g');
-    result = result.replaceAll(pattern, (_match, prefix: string) => prefix + to);
-  }
-  return result;
-}
-
-/**
- * 从生成的 SQL 里提取所有 DROP COLUMN 的列名。
- *
- * 刻意从 SQL 文本反推、不依赖改名判断 —— 这样它是**独立的一道防线**：
- * 即使改名识别有遗漏，执行前也能把「要删掉的列」明确摆给人看。
- */
-export function extractDroppedColumns(statements: string[]): string[] {
-  const names: string[] = [];
-  const pattern =
-    /\bDROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][\w$]*))/gi;
-
-  for (const statement of statements) {
-    for (const match of statement.matchAll(pattern)) {
-      const name = match[1] ?? match[2] ?? match[3] ?? match[4];
-      if (name && !names.includes(name)) names.push(name);
-    }
-  }
-
-  return names;
-}
-
 export function buildFieldAlterSql(
   originalFields: ColumnFieldDefinition[],
   currentFields: ColumnFieldDefinition[],
@@ -403,35 +359,43 @@ export function buildFieldAlterSql(
   const db = normalizeDbType(dbType);
   const statements: string[] = [];
   const colRef = (name: string) => quoteIdentifier(name, db);
-
-  // 先识别「改名」。顺序很关键：DROP → RENAME → ADD，
-  // 这样即使新名刚好是本次被删掉的旧名，也能先腾出名字再改。
   const renames = detectColumnRenames(originalFields, currentFields);
-  const renamedFrom = new Set(renames.map((r) => r.from));
+  const appliedRenames = new Set<string>();
 
-  // 1) 删除列：原列既没留在当前字段名里，也不是某一行改名的来源
+  for (const rename of renames) {
+    const renameSql = buildRenameColumnSql(
+      tableRef,
+      rename.from,
+      rename.to,
+      dbType,
+    );
+    if (renameSql) {
+      statements.push(renameSql);
+      appliedRenames.add(rename.from);
+    }
+  }
+
+  const renamedFrom = appliedRenames;
+  const renamedTo = new Set(
+    renames
+      .filter((item) => appliedRenames.has(item.from))
+      .map((item) => item.to),
+  );
+
   for (const origField of originalFields) {
-    const stillPresent =
-      currentFields.some((f) => f.name === origField.name) ||
-      renamedFrom.has(origField.name);
-    if (!stillPresent) {
+    if (renamedFrom.has(origField.name)) {
+      continue;
+    }
+    if (!currentFields.find((f) => f.name === origField.name)) {
       statements.push(buildDropColumnSql(tableRef, origField.name, dbType));
     }
   }
 
-  // 2) 改名列：用原生 RENAME COLUMN，保留数据与依赖对象
-  for (const r of renames) {
-    statements.push(
-      buildRenameColumnSql(tableRef, tableName, r.from, r.to, dbType, schema),
-    );
-  }
-
-  // 3) 新增列：当前列既不在原列表中，也不是由某个原列改名而来
   for (const field of currentFields) {
-    const existed = originalFields.some(
-      (f) => f.name === (field.originalName ?? field.name),
-    );
-    if (!existed) {
+    if (renamedTo.has(field.name)) {
+      continue;
+    }
+    if (!originalFields.find((f) => f.name === field.name)) {
       statements.push(
         ...buildAddColumnSql(tableRef, field, dbType, {
           schema,
@@ -442,11 +406,8 @@ export function buildFieldAlterSql(
   }
 
   for (const field of currentFields) {
-    // 改过名的列要按「原列名」找回它原来的定义，否则比对不上、本分支会被静默跳过
-    const origField = originalFields.find(
-      (f) => f.name === (field.originalName ?? field.name),
-    );
-    if (!origField || sameFieldDefinition(field, origField)) {
+    const origField = resolveOriginalField(field, originalFields, renames);
+    if (!origField || JSON.stringify(field) === JSON.stringify(origField)) {
       continue;
     }
 
@@ -671,7 +632,8 @@ export function buildCreateTableCommentSql(
   if (tableComment) {
     switch (db) {
       case 'postgresql':
-      case 'oracle': {
+      case 'oracle':
+      case 'dameng': {
         statements.push(
           `COMMENT ON TABLE ${tableRef} IS '${escapeSqlString(tableComment)}';`,
         );
@@ -706,7 +668,8 @@ export function buildCreateTableCommentSql(
     }
     switch (db) {
       case 'postgresql':
-      case 'oracle': {
+      case 'oracle':
+      case 'dameng': {
         statements.push(
           `COMMENT ON COLUMN ${tableRef}.${quoteIdentifier(field.name, db)} IS '${escapeSqlString(field.comment)}';`,
         );

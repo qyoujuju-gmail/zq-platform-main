@@ -1,8 +1,9 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type { FieldPermissions, FormPermissions } from '#/api/online-dev/form-data-api';
 import type { WorkflowListItem } from '#/api/online-dev/workflow';
 
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, provide, reactive, ref, watch } from 'vue';
 
 import { $t } from '@vben/locales';
 
@@ -16,11 +17,21 @@ import {
   updateFormDataApi,
 } from '#/api/online-dev/form-data-api';
 import { startWorkflowApi } from '#/api/online-dev/workflow';
+import {
+  subscribeAssistantClientActions,
+  consumePendingFormFill,
+  type ProposeFormFillAction,
+} from '#/components/global-ai-assistant/composables/assistantClientActions';
+import { confirmAssistantFormFill } from '#/components/global-ai-assistant/composables/confirmAssistantFormFill';
+import { useFormRuntimeContext } from '#/components/global-ai-assistant/composables/useFormRuntimeContext';
 import PreviewItem from '#/components/form-design/components/PreviewItem.vue';
-import { ZqDialog } from '#/components/zq-dialog';
+import { ensureSubmitCodeGenerators } from '#/components/form-design/utils/ensureSubmitCodeGenerators';
+
 import { ZqDrawer } from '#/components/zq-drawer';
 import { executeFormLifecycleHooks, runFormLoadPipeline } from '#/utils/form-lifecycle-hooks';
-import { useFormData } from '#/views/online-dev/form-manager/composables/useFormData';
+import { getRowPk, getRowUiKey, resolveSubTablePkField } from '#/views/online-dev/form-render/utils/form-pk';
+import { resolveFormContainerStyle } from '#/utils/form-container-style';
+import { useFormData, normalizeMultipleFieldsInFormData } from '#/views/online-dev/form-manager/composables/useFormData';
 
 interface DialogConfig {
   width?: string;
@@ -57,9 +68,15 @@ interface Props {
   boundWorkflows?: WorkflowListItem[];
   // 新增时的默认数据（用于子表单自动填充外键）
   defaultFormData?: Record<string, any>;
+  /** 主表主键字段名，默认从 formConfig.tableConfigs 解析或 id */
+  pkField?: string;
+  /** 当前 list View id（助手上下文） */
+  viewId?: string;
 }
 
-const props = defineProps<Props>();
+const props = withDefaults(defineProps<Props>(), {
+  pkField: undefined,
+});
 
 const emit = defineEmits<{
   saved: [];
@@ -72,6 +89,10 @@ const dialogVisible = computed({
 });
 
 const loading = ref(false);
+// 供 PreviewItem 判断「详情回填期间」：此时日期等依赖字段从空变成记录值，不能按用户手改来清空已选值。
+// 要等到 watcher flush 完成（nextTick）后才解除，否则 loading=false 先于 watcher 执行会拦不住。
+const formDialogHydrating = ref(false);
+provide('formDataDialogHydrating', formDialogHydrating);
 const formRef = ref();
 const formData = reactive<Record<string, any>>({});
 const fieldPermissions = ref<FieldPermissions>({});
@@ -87,8 +108,129 @@ const formPermissions = ref<FormPermissions>({
 const currentEditId = ref<null | string>(null);
 const currentMode = ref<'add' | 'edit' | 'view'>('add');
 
+const resolvedPkField = computed(() => {
+  if (props.pkField) return props.pkField;
+  const configs = props.formConfig?.tableConfigs || [];
+  const main = configs.find((t: any) => t.type === 'main') || configs[0];
+  if (main?.fields) {
+    const pks = main.fields
+      .filter((f: any) => f.isPrimaryKey)
+      .map((f: any) => f.name)
+      .filter(Boolean);
+    if (pks.length === 1) return pks[0];
+  }
+  return 'id';
+});
+
+/** 有效模式：保存后切编辑时用 currentMode */
+const effectiveMode = computed(() =>
+  props.mode === 'add' && currentMode.value === 'edit'
+    ? 'edit'
+    : props.mode,
+);
+
+const effectiveEditId = computed(
+  () => props.editId || currentEditId.value || undefined,
+);
+
 const { initFormData, extractMainData, extractSubTables, resetFormData } =
   useFormData(formData);
+
+const { patchContext: patchFormRuntimeContext, getContext: getFormRuntimeContext } =
+  useFormRuntimeContext();
+
+function syncDialogAssistantContext(visible: boolean) {
+  if (!props.formCode) return;
+  if (visible) {
+    patchFormRuntimeContext({
+      form_code: props.formCode,
+      view_id: props.viewId,
+      view_type: 'list',
+      mode: effectiveMode.value,
+      record_id: effectiveEditId.value,
+      permissions: { ...formPermissions.value },
+    });
+    return;
+  }
+  // 仅当上下文仍是本弹窗写入的增改态时才恢复列表，避免误覆盖其它 Tab/页面
+  const runtime = getFormRuntimeContext();
+  if (
+    !runtime ||
+    runtime.form_code !== props.formCode ||
+    (props.viewId && runtime.view_id && runtime.view_id !== props.viewId) ||
+    (runtime.mode !== 'add' && runtime.mode !== 'edit')
+  ) {
+    return;
+  }
+  patchFormRuntimeContext({
+    form_code: props.formCode,
+    view_id: props.viewId,
+    view_type: 'list',
+    mode: 'list',
+    record_id: undefined,
+  });
+}
+
+function filterWritableFillValues(
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const accepted: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values || {})) {
+    const field = String(key || '').trim();
+    if (!field) continue;
+    const perm = fieldPermissions.value?.[field];
+    const ptype = String(perm?.permission_type || 'write').toLowerCase();
+    if (ptype === 'hidden' || ptype === 'read' || ptype === 'masked') continue;
+    accepted[field] = value;
+  }
+  return accepted;
+}
+
+async function handleAssistantFormFill(action: ProposeFormFillAction) {
+  if (!dialogVisible.value) return;
+  if (action.form_code !== props.formCode) return;
+  if (effectiveMode.value !== 'add' && effectiveMode.value !== 'edit') return;
+  if (isFormReadonly.value) return;
+  if (effectiveMode.value === 'add' && !formPermissions.value.add) return;
+  if (effectiveMode.value === 'edit' && !formPermissions.value.edit) return;
+
+  const runtime = getFormRuntimeContext();
+  // 已切到其它 view 时不要再弹确认
+  if (
+    props.viewId &&
+    runtime?.view_id &&
+    runtime.view_id !== props.viewId
+  ) {
+    return;
+  }
+  // 确保上下文仍是弹窗增改态
+  syncDialogAssistantContext(true);
+
+  const values = filterWritableFillValues(action.values || {});
+  const keys = Object.keys(values);
+  if (!keys.length) return;
+
+  const confirmed = await confirmAssistantFormFill({
+    values,
+    formItems: formConf.value?.items,
+  });
+  if (!confirmed) return;
+
+  Object.assign(formData, values);
+  normalizeMultipleFieldsInFormData(formData, formConf.value?.items || []);
+  ElMessage.success($t('global-ai-assistant.formFillApplied'));
+}
+
+const unsubscribeAssistantFill = subscribeAssistantClientActions((action) => {
+  if (action.client_action !== 'propose_form_fill') return false;
+  if (!dialogVisible.value) return false;
+  void handleAssistantFormFill(action);
+  return true;
+});
+
+onUnmounted(() => {
+  unsubscribeAssistantFill();
+});
 
 // 对话框标题
 const dialogTitle = computed(() => {
@@ -97,18 +239,19 @@ const dialogTitle = computed(() => {
     edit: '编辑数据',
     view: '查看数据',
   };
-  return titles[props.mode];
+  return titles[effectiveMode.value];
 });
 
 // 是否只读模式（查看模式或无对应操作权限）
 const isFormReadonly = computed(() => {
-  if (props.mode === 'view') {
+  const mode = effectiveMode.value;
+  if (mode === 'view') {
     return true;
   }
-  if (props.mode === 'edit' && !formPermissions.value.edit) {
+  if (mode === 'edit' && !formPermissions.value.edit) {
     return true;
   }
-  if (props.mode === 'add' && !formPermissions.value.add) {
+  if (mode === 'add' && !formPermissions.value.add) {
     return true;
   }
   return false;
@@ -128,6 +271,24 @@ const formConf = computed(() => {
     }
   );
 });
+
+const formContainerStyle = computed(() =>
+  resolveFormContainerStyle(formConf.value, {
+    defaultPadding: 0,
+    defaultMaxWidth: false,
+    defaultBackground: 'transparent',
+  }),
+);
+
+provide(
+  'codeGeneratorFormItems',
+  computed(() => formConf.value?.items || []),
+);
+provide(
+  'formDesignTableConfigs',
+  computed(() => formConf.value?.tableConfigs || []),
+);
+provide('formRenderRef', formRef);
 
 // 拉取并写入编辑/查看数据（供加载管线 fetchDetail 使用，失败时抛错）
 async function applyFormDetail(editId: string) {
@@ -152,14 +313,23 @@ async function applyFormDetail(editId: string) {
   if (subTables) {
     Object.keys(subTables).forEach((key) => {
       if (Array.isArray(subTables[key])) {
+        const subPk = resolveSubTablePkField(
+          { form_config: props.formConfig },
+          key,
+        );
         formData[key] = subTables[key].map((row: any) => ({
           ...row,
-          _id: row.id || `${Date.now()}_${Math.random()}`,
+          _id: getRowUiKey(row, subPk),
           _isEditing: false,
         }));
       }
     });
   }
+
+  normalizeMultipleFieldsInFormData(
+    formData,
+    formConf.value?.items || [],
+  );
 }
 
 // 加载字段权限
@@ -188,17 +358,22 @@ async function loadFormPermissions() {
   }
 }
 
-// 监听弹窗打开
+// 监听弹窗打开/关闭：同步助手上下文（打开=增改模式，关闭=恢复列表）
 watch(
   () => props.modelValue,
   async (visible) => {
-    if (!visible) return;
+    if (!visible) {
+      syncDialogAssistantContext(false);
+      return;
+    }
 
     loading.value = true;
+    formDialogHydrating.value = true;
     currentEditId.value = null;
     currentMode.value = props.mode;
     resetFormData();
     fieldPermissions.value = {};
+    let applyPendingFill = false;
 
     try {
       await Promise.all([loadFieldPermissions(), loadFormPermissions()]);
@@ -211,15 +386,20 @@ watch(
         mode: props.mode,
         formCode: props.formCode,
         formData,
+        formItems: formConf.value?.items,
         editId,
         initForm: () => {
           if (formConf.value.items) {
-            initFormData(formConf.value.items);
+            initFormData(formConf.value.items, formConf.value.tableConfigs);
           }
         },
         applyDefaults: () => {
           if (props.mode === 'add' && props.defaultFormData) {
             Object.assign(formData, props.defaultFormData);
+            normalizeMultipleFieldsInFormData(
+              formData,
+              formConf.value?.items || [],
+            );
           }
         },
         fetchDetail:
@@ -230,13 +410,34 @@ watch(
       });
 
       if (!loaded) {
+        // 加载被拦截时丢弃孤儿预填，避免下次误弹
+        if (props.mode === 'add') {
+          consumePendingFormFill(props.formCode);
+        }
         return;
       }
+      syncDialogAssistantContext(true);
+      applyPendingFill = props.mode === 'add';
     } catch (error: any) {
+      if (props.mode === 'add') {
+        consumePendingFormFill(props.formCode);
+      }
       ElMessage.error(error?.message || '加载数据失败');
       dialogVisible.value = false;
     } finally {
       loading.value = false;
+      await nextTick();
+      await nextTick();
+      formDialogHydrating.value = false;
+    }
+
+    // loading 结束后再弹预填确认，避免盖在加载态上
+    if (applyPendingFill) {
+      const pending = consumePendingFormFill(props.formCode);
+      if (pending) {
+        await nextTick();
+        void handleAssistantFormFill(pending);
+      }
     }
   },
 );
@@ -281,8 +482,9 @@ async function handleSubmit() {
 
   loading.value = true;
   try {
+    await ensureSubmitCodeGenerators(formConf.value.items, formData, props.formCode);
     const mainData = extractMainData(formConf.value.items);
-    const subTables = extractSubTables(formConf.value.items);
+    const subTables = extractSubTables(formConf.value.items, formConf.value.tableConfigs);
 
     const payload = {
       main: mainData,
@@ -302,6 +504,7 @@ async function handleSubmit() {
       {
         formCode: props.formCode,
         formData,
+        formItems: formConf.value?.items,
         savedId: hookMode === 'edit' ? editIdToUse || undefined : undefined,
         payload,
       },
@@ -320,7 +523,8 @@ async function handleSubmit() {
         {
           formCode: props.formCode,
           formData,
-          savedId: result?.id,
+          formItems: formConf.value?.items,
+          savedId: getRowPk(result, resolvedPkField.value),
           payload,
           response: result,
         },
@@ -329,18 +533,29 @@ async function handleSubmit() {
       ElMessage.success('新增成功');
 
       emit('saved');
-      if (action === 'editMode' && result?.id) {
-        currentEditId.value = result.id;
-        currentMode.value = 'edit';
-        return;
+      if (action === 'editMode' && result) {
+        const pkVal = getRowPk(result, resolvedPkField.value);
+        if (pkVal != null) {
+          currentEditId.value = String(pkVal);
+          currentMode.value = 'edit';
+          syncDialogAssistantContext(true);
+          return;
+        }
       } else if (action === 'continueAdd') {
         resetFormData();
         if (formConf.value.items) {
-          initFormData(formConf.value.items);
+          initFormData(formConf.value.items, formConf.value.tableConfigs);
         }
         if (props.defaultFormData) {
           Object.assign(formData, props.defaultFormData);
+          normalizeMultipleFieldsInFormData(
+            formData,
+            formConf.value?.items || [],
+          );
         }
+        currentMode.value = 'add';
+        currentEditId.value = null;
+        syncDialogAssistantContext(true);
         return;
       }
     } else {
@@ -353,6 +568,7 @@ async function handleSubmit() {
         {
           formCode: props.formCode,
           formData,
+          formItems: formConf.value?.items,
           savedId: editIdToUse || undefined,
           payload,
         },
@@ -377,6 +593,7 @@ async function handleSubmit() {
       {
         formCode: props.formCode,
         formData,
+        formItems: formConf.value?.items,
         error,
       },
     );
@@ -419,8 +636,13 @@ async function confirmStartWorkflow() {
   showWorkflowTitleDialog.value = false;
 
   try {
+    await ensureSubmitCodeGenerators(
+      formConf.value.items,
+      formData,
+      props.formCode,
+    );
     const mainData = extractMainData(formConf.value.items);
-    const subTables = extractSubTables(formConf.value.items);
+    const subTables = extractSubTables(formConf.value.items, formConf.value.tableConfigs);
 
     const payload = {
       main: mainData,
@@ -469,31 +691,13 @@ function cancelStartWorkflow() {
     max-height="60vh"
     align-center
   >
-    <div
-      :style="{
-        width: formConf.formWidth || '100%',
-        maxWidth: formConf.formMaxWidth || 'none',
-        padding: `${formConf.formPaddingTop ?? formConf.formPadding ?? 0}px ${formConf.formPaddingRight ?? formConf.formPadding ?? 0}px ${formConf.formPaddingBottom ?? formConf.formPadding ?? 0}px ${formConf.formPaddingLeft ?? formConf.formPadding ?? 0}px`,
-        margin: `${formConf.formMarginTop ?? formConf.formMargin ?? 0}px ${formConf.formMarginRight ?? formConf.formMargin ?? 0}px ${formConf.formMarginBottom ?? formConf.formMargin ?? 0}px ${formConf.formMarginLeft ?? formConf.formMargin ?? 0}px`,
-        backgroundColor: formConf.formBackground || 'transparent',
-        border: formConf.formBorder
-          ? '1px solid var(--el-border-color)'
-          : 'none',
-        borderRadius: formConf.formBorder
-          ? `${formConf.formBorderRadius || 4}px`
-          : '0',
-        boxShadow: formConf.formShadow
-          ? '0 2px 12px 0 rgba(0, 0, 0, 0.1)'
-          : 'none',
-      }"
-    >
+    <div :style="formContainerStyle">
       <ElForm
         ref="formRef"
         :model="formData"
         :label-width="`${formConf.labelWidth || 100}px`"
         :label-position="formConf.labelPosition || 'right'"
         :size="formConf.size || 'default'"
-        :disabled="isReadonly"
         class="pr-4"
         :style="{
           '--el-form-item-margin-bottom': `${formConf.itemSpacing || 18}px`,
@@ -504,11 +708,11 @@ function cancelStartWorkflow() {
           :key="item.id"
           :item="item"
           :model-value="formData"
-          :is-edit="mode !== 'add'"
+          :is-edit="effectiveMode !== 'add'"
           :form-readonly="isFormReadonly"
           :field-permissions="fieldPermissions"
           :form-code="formCode"
-          :edit-id="editId ?? undefined"
+          :edit-id="effectiveEditId"
         />
       </ElForm>
     </div>
@@ -549,32 +753,15 @@ function cancelStartWorkflow() {
     :close-on-press-escape="props.drawerConfig?.closeOnPressEscape ?? true"
     :loading="loading"
     :confirm-loading="loading"
+    :show-footer="true"
   >
-    <div
-      :style="{
-        width: formConf.formWidth || '100%',
-        maxWidth: formConf.formMaxWidth || 'none',
-        padding: `${formConf.formPaddingTop ?? formConf.formPadding ?? 0}px ${formConf.formPaddingRight ?? formConf.formPadding ?? 0}px ${formConf.formPaddingBottom ?? formConf.formPadding ?? 0}px ${formConf.formPaddingLeft ?? formConf.formPadding ?? 0}px`,
-        margin: `${formConf.formMarginTop ?? formConf.formMargin ?? 0}px ${formConf.formMarginRight ?? formConf.formMargin ?? 0}px ${formConf.formMarginBottom ?? formConf.formMargin ?? 0}px ${formConf.formMarginLeft ?? formConf.formMargin ?? 0}px`,
-        backgroundColor: formConf.formBackground || 'transparent',
-        border: formConf.formBorder
-          ? '1px solid var(--el-border-color)'
-          : 'none',
-        borderRadius: formConf.formBorder
-          ? `${formConf.formBorderRadius || 4}px`
-          : '0',
-        boxShadow: formConf.formShadow
-          ? '0 2px 12px 0 rgba(0, 0, 0, 0.1)'
-          : 'none',
-      }"
-    >
+    <div :style="formContainerStyle">
       <ElForm
         ref="formRef"
         :model="formData"
         :label-width="`${formConf.labelWidth || 100}px`"
         :label-position="formConf.labelPosition || 'right'"
         :size="formConf.size || 'default'"
-        :disabled="isReadonly"
         class="pr-4"
         :style="{
           '--el-form-item-margin-bottom': `${formConf.itemSpacing || 18}px`,
@@ -585,11 +772,11 @@ function cancelStartWorkflow() {
           :key="item.id"
           :item="item"
           :model-value="formData"
-          :is-edit="mode !== 'add'"
+          :is-edit="effectiveMode !== 'add'"
           :form-readonly="isFormReadonly"
           :field-permissions="fieldPermissions"
           :form-code="formCode"
-          :edit-id="editId ?? undefined"
+          :edit-id="effectiveEditId"
         />
       </ElForm>
     </div>

@@ -1,6 +1,7 @@
 """
 Anthropic Claude 提供商适配器
 """
+import json
 import logging
 from typing import AsyncGenerator, Dict, List, Any
 
@@ -84,11 +85,19 @@ class ClaudeProvider(BaseLLMProvider):
                 if msg.content:
                     content.append({'type': 'text', 'text': msg.content})
                 for tc in msg.tool_calls:
+                    raw_args = tc.get('function', {}).get('arguments', {})
+                    if isinstance(raw_args, str):
+                        try:
+                            raw_args = json.loads(raw_args) if raw_args else {}
+                        except Exception:
+                            raw_args = {'raw': raw_args}
+                    if not isinstance(raw_args, dict):
+                        raw_args = {}
                     content.append({
                         'type': 'tool_use',
                         'id': tc.get('id', ''),
                         'name': tc.get('function', {}).get('name', ''),
-                        'input': tc.get('function', {}).get('arguments', {}),
+                        'input': raw_args,
                     })
                 converted_messages.append({
                     'role': 'assistant',

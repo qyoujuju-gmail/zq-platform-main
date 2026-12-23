@@ -21,6 +21,15 @@ class PersonaConfig(BaseModel):
     examples: List[Dict[str, str]] = Field(default_factory=list, description="对话示例")
 
 
+class AgentToolConfig(BaseModel):
+    """智能体工具配置"""
+    enable_platform_tools: bool = Field(default=False, description="是否启用平台 MCP 工具")
+    platform_tool_names: Optional[List[str]] = Field(
+        default=None, description="平台工具白名单：null=全部已允许，[]=无"
+    )
+    platform_allow_write: bool = Field(default=False, description="是否允许平台 write 工具")
+
+
 class AgentCreate(BaseModel):
     """创建智能体"""
     model_config = ConfigDict(protected_namespaces=())
@@ -44,6 +53,8 @@ class AgentCreate(BaseModel):
     workflow_id: Optional[str] = Field(None, description="工作流 ID（对话流模式）")
     knowledge_base_ids: List[str] = Field(default_factory=list, description="关联的知识库ID列表")
     knowledge_config: Dict[str, Any] = Field(default_factory=dict, description="知识库检索配置")
+    mcp_server_ids: List[str] = Field(default_factory=list, description="绑定的外部 MCP 服务 ID")
+    tool_config: Dict[str, Any] = Field(default_factory=dict, description="工具配置")
     is_public: bool = Field(default=False, description="是否公开")
 
 
@@ -69,6 +80,8 @@ class AgentUpdate(BaseModel):
     workflow_id: Optional[str] = None
     knowledge_base_ids: Optional[List[str]] = None
     knowledge_config: Optional[Dict[str, Any]] = None
+    mcp_server_ids: Optional[List[str]] = None
+    tool_config: Optional[Dict[str, Any]] = None
     is_public: Optional[bool] = None
     enable_memory: Optional[bool] = None
     memory_window: Optional[int] = None
@@ -107,6 +120,8 @@ class AgentResponse(BaseModel):
     enable_streaming: bool = True
     knowledge_base_ids: List[str] = Field(default_factory=list)
     knowledge_config: Dict[str, Any] = Field(default_factory=dict)
+    mcp_server_ids: List[str] = Field(default_factory=list)
+    tool_config: Dict[str, Any] = Field(default_factory=dict)
     conversation_count: int = 0
     message_count: int = 0
     total_tokens: int = 0
@@ -152,6 +167,8 @@ class AgentImportCheckOut(BaseModel):
 
 class AgentImportIn(BaseModel):
     """智能体配置导入"""
+    model_config = ConfigDict(protected_namespaces=())
+
     application_id: Optional[str] = Field(None, description="所属应用ID")
     is_global: bool = Field(default=False, description="是否在子应用中可见")
     name: str = Field(..., description="智能体名称")
@@ -171,10 +188,15 @@ class AgentImportIn(BaseModel):
     workflow_code: str = Field(default="", description="关联工作流编码")
     knowledge_base_codes: List[str] = Field(default_factory=list, description="知识库编码列表")
     knowledge_config: Dict[str, Any] = Field(default_factory=dict, description="知识库检索配置")
+    mcp_server_codes: List[str] = Field(
+        default_factory=list, description="外部 MCP 服务编码列表"
+    )
+    tool_config: Dict[str, Any] = Field(default_factory=dict, description="工具配置")
     enable_memory: bool = Field(default=False, description="是否启用对话记忆")
     memory_window: int = Field(default=10, description="记忆窗口大小")
     enable_streaming: bool = Field(default=True, description="是否启用流式输出")
     is_public: bool = Field(default=False, description="是否公开")
+    status: str = Field(default="draft", description="源状态（published 时尽量保持发布）")
 
 
 # ==================== Conversation Schema ====================
@@ -213,13 +235,36 @@ class AgentConversationListResponse(BaseModel):
 
 # ==================== Message Schema ====================
 
+class RetrievalCitationResult(BaseModel):
+    """知识库检索引用结果"""
+    index: Optional[int] = Field(None, description="引用序号")
+    segment_id: Optional[str] = Field(None, description="分段ID")
+    paragraph_id: Optional[str] = Field(None, description="逻辑段ID")
+    document_id: Optional[str] = Field(None, description="文档ID")
+    document_name: str = Field(default="", description="文档名称")
+    knowledge_base_id: Optional[str] = Field(None, description="知识库ID")
+    knowledge_base_name: str = Field(default="", description="知识库名称")
+    score: float = Field(default=0.0, description="相似度分数")
+    content_preview: str = Field(default="", description="内容预览")
+    match_source: Optional[str] = Field(None, description="命中来源")
+    file_id: Optional[str] = Field(None, description="原文件ID")
+    file_type: Optional[str] = Field(None, description="原文件类型")
+
+
 class ReasoningStep(BaseModel):
     """推理步骤"""
-    type: str = Field(..., description="步骤类型: thought/action/observation")
+    type: str = Field(..., description="步骤类型: thought/action/observation/knowledge_retrieval")
     content: str = Field(default="", description="内容")
     tool: str = Field(default="", description="工具名称（action 类型）")
     params: Dict[str, Any] = Field(default_factory=dict, description="工具参数（action 类型）")
     timestamp: str = Field(default="", description="时间戳")
+    query: Optional[str] = Field(None, description="知识库检索查询")
+    results: List[RetrievalCitationResult] = Field(default_factory=list, description="知识库检索结果")
+    citations_used: List[int] = Field(default_factory=list, description="回复中实际引用的序号")
+    node_id: Optional[str] = Field(None, description="节点ID")
+    node_type: Optional[str] = Field(None, description="节点类型")
+    output: Optional[Any] = Field(None, description="节点输出")
+    status: Optional[str] = Field(None, description="步骤状态")
 
 
 class ToolCallRecord(BaseModel):
@@ -277,6 +322,7 @@ class ChatInput(BaseModel):
     """对话输入"""
     message: str = Field(..., description="用户消息")
     conversation_id: Optional[str] = Field(None, description="对话 ID（续聊时提供）")
+    re_chat: bool = Field(default=False, description="Re-chat 去重：同一问题重问时排除已召回分段")
     application_id: Optional[str] = Field(None, description="子应用 ID（在子应用下自动注入）")
     form_code: Optional[str] = Field(None, description="表单编码（从表单列表调用时自动注入）")
     attachments: Optional[List[AttachmentInput]] = Field(None, description="附件列表")

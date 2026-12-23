@@ -173,7 +173,7 @@ async def update_ui_config(config_id: str, data: UIConfigUpdate, db: AsyncSessio
 @router.delete("/{config_id}", response_model=ResponseModel, summary="删除UI配置")
 async def delete_ui_config(
     config_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除UI配置"""

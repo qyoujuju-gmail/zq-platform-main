@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_platform.models import Agent, AIWorkflow, LLMModel
 from ai_platform.knowledge.models import KnowledgeBase
+from ai_platform.mcp.agent_tools import normalize_tool_config
+from ai_platform.models.mcp import McpServer
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,17 @@ async def export_config(db: AsyncSession, agent_id: str) -> Dict[str, Any]:
         )
         knowledge_base_codes = [row[0] for row in kb_result if row[0]]
 
+    mcp_server_codes: List[str] = []
+    mcp_ids = agent.mcp_server_ids or []
+    if mcp_ids:
+        mcp_result = await db.execute(
+            select(McpServer.code).where(
+                McpServer.id.in_(mcp_ids),
+                McpServer.is_deleted == False,  # noqa: E712
+            )
+        )
+        mcp_server_codes = [row[0] for row in mcp_result if row[0]]
+
     return {
         "name": agent.name,
         "code": agent.code,
@@ -86,12 +99,15 @@ async def export_config(db: AsyncSession, agent_id: str) -> Dict[str, Any]:
         "workflow_code": workflow_code,
         "knowledge_base_codes": knowledge_base_codes,
         "knowledge_config": agent.knowledge_config or {},
+        "mcp_server_codes": mcp_server_codes,
+        "tool_config": normalize_tool_config(getattr(agent, "tool_config", None)),
         "enable_memory": agent.enable_memory or False,
         "memory_window": agent.memory_window or 10,
         "enable_streaming": (
             agent.enable_streaming if agent.enable_streaming is not None else True
         ),
         "is_public": agent.is_public or False,
+        "status": agent.status or "draft",
     }
 
 
@@ -163,6 +179,29 @@ async def _resolve_knowledge_base_ids(
     return resolved_ids, unresolved
 
 
+async def _resolve_mcp_server_ids(
+    db: AsyncSession,
+    codes: List[str],
+) -> tuple[List[str], List[str]]:
+    if not codes:
+        return [], []
+    result = await db.execute(
+        select(McpServer.id, McpServer.code).where(
+            McpServer.code.in_(codes),
+            McpServer.is_deleted == False,  # noqa: E712
+        )
+    )
+    code_to_id = {row.code: row.id for row in result}
+    resolved_ids: List[str] = []
+    unresolved: List[str] = []
+    for code in codes:
+        if code in code_to_id:
+            resolved_ids.append(code_to_id[code])
+        else:
+            unresolved.append(code)
+    return resolved_ids, unresolved
+
+
 async def import_config(db: AsyncSession, data: Dict[str, Any]) -> Agent:
     """导入智能体配置"""
     required_fields = ["name", "code"]
@@ -181,19 +220,46 @@ async def import_config(db: AsyncSession, data: Dict[str, Any]) -> Agent:
 
     model_id = await _resolve_model_id(db, data.get("model_name") or "")
     if data.get("model_name") and not model_id:
+        # 模型属环境基础设施，允许缺省并保留草稿；仅告警
         logger.warning("导入智能体时未找到模型: %s", data.get("model_name"))
 
-    workflow_id = await _resolve_workflow_id(db, data.get("workflow_code") or "")
-    if data.get("workflow_code") and not workflow_id:
-        logger.warning("导入智能体时未找到工作流: %s", data.get("workflow_code"))
+    workflow_code = (data.get("workflow_code") or "").strip()
+    workflow_id = await _resolve_workflow_id(db, workflow_code)
+    if workflow_code and not workflow_id:
+        raise AgentImportExportException(f"AI 工作流不存在: {workflow_code}")
 
     kb_codes = data.get("knowledge_base_codes") or []
     knowledge_base_ids, unresolved_kb = await _resolve_knowledge_base_ids(db, kb_codes)
     if unresolved_kb:
-        logger.warning(
-            "导入智能体时部分知识库未找到: %s",
-            ", ".join(unresolved_kb),
+        raise AgentImportExportException(
+            f"知识库不存在: {', '.join(unresolved_kb)}"
         )
+
+    mcp_codes = data.get("mcp_server_codes") or []
+    if not isinstance(mcp_codes, list):
+        mcp_codes = []
+    mcp_server_ids, unresolved_mcp = await _resolve_mcp_server_ids(db, mcp_codes)
+    if unresolved_mcp:
+        raise AgentImportExportException(
+            f"外部 MCP 服务不存在: {', '.join(unresolved_mcp)}"
+        )
+    tool_config = normalize_tool_config(data.get("tool_config"))
+
+    want_published = (data.get("status") or "").strip() == "published"
+    agent_status = "draft"
+    if want_published:
+        if not model_id:
+            logger.warning(
+                "智能体 %s 源为 published 但目标环境缺少模型，保持草稿",
+                data.get("code"),
+            )
+        elif data.get("mode") == "dialog_flow" and not workflow_id:
+            logger.warning(
+                "智能体 %s 源为 published 但工作流未就绪，保持草稿",
+                data.get("code"),
+            )
+        else:
+            agent_status = "published"
 
     agent = Agent(
         application_id=data.get("application_id"),
@@ -203,7 +269,7 @@ async def import_config(db: AsyncSession, data: Dict[str, Any]) -> Agent:
         description=data.get("description", ""),
         avatar=data.get("avatar", ""),
         mode=data.get("mode", "autonomous"),
-        status="draft",
+        status=agent_status,
         persona=data.get("persona") or {},
         system_prompt=data.get("system_prompt", ""),
         model_id=model_id,
@@ -216,6 +282,8 @@ async def import_config(db: AsyncSession, data: Dict[str, Any]) -> Agent:
         workflow_id=workflow_id,
         knowledge_base_ids=knowledge_base_ids,
         knowledge_config=data.get("knowledge_config") or {},
+        mcp_server_ids=mcp_server_ids,
+        tool_config=tool_config,
         enable_memory=data.get("enable_memory", False),
         memory_window=data.get("memory_window", 10),
         enable_streaming=data.get("enable_streaming", True),

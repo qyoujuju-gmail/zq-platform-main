@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import type {
   ApiSelectOption,
   ZqApiSelectEmits,
@@ -20,7 +21,6 @@ import {
   ElTag,
 } from 'element-plus';
 
-import { ZqDialog } from '#/components/zq-dialog';
 
 defineOptions({
   name: 'ZqApiSelect',

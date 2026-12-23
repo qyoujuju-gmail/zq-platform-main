@@ -5,6 +5,7 @@ AI 工作流服务
 - 使用 list_workflows_with_data_scope() 自动应用数据权限
 - 支持本人、本部门、本部门及下级、全部等数据范围
 """
+import asyncio
 import copy
 import logging
 import time
@@ -19,9 +20,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_platform.models import AIWorkflow, AIWorkflowVersion, AIWorkflowRun
 from ai_platform.nodes import NodeContext, NodeRegistry, NodeResult
+from ai_platform.services.chat_output_coordinator import ChatOutputCoordinator
 from app.data_scope_utils import get_data_scope_filter, apply_data_scope_to_conditions
 
 logger = logging.getLogger(__name__)
+
+
+def _next_sync_generator_item(gen):
+    """在线程池中安全地推进同步生成器，避免 StopIteration 传入 Future"""
+    try:
+        return 'item', next(gen)
+    except StopIteration as exc:
+        return 'done', exc.value
 
 
 def _apply_node_result_warnings(event: Dict[str, Any], result: NodeResult) -> Dict[str, Any]:
@@ -29,6 +39,8 @@ def _apply_node_result_warnings(event: Dict[str, Any], result: NodeResult) -> Di
     warnings = (result.metadata or {}).get('warnings')
     if warnings:
         event['warnings'] = warnings
+    if result.metadata:
+        event['metadata'] = result.metadata
     return event
 
 
@@ -36,6 +48,25 @@ def _resolve_workflow_definition(workflow: AIWorkflow, use_draft: bool) -> dict:
     if use_draft:
         return workflow.definition or {}
     return workflow.published_definition or workflow.definition or {}
+
+
+def _definition_from_run(run: AIWorkflowRun, workflow: AIWorkflow) -> dict:
+    """优先使用运行快照，避免恢复执行时与草稿定义不一致"""
+    snapshot = run.definition_snapshot or {}
+    if snapshot.get('nodes'):
+        return snapshot
+    if run.use_draft:
+        return workflow.definition or {}
+    return workflow.published_definition or workflow.definition or {}
+
+
+def _llm_use_streaming(node_data: Dict[str, Any]) -> bool:
+    return bool(
+        node_data.get(
+            'stream_to_chat',
+            node_data.get('use_streaming', False),
+        )
+    )
 
 
 def _resolve_trigger_type(use_draft: bool, trigger_type: Optional[str] = None) -> str:
@@ -48,6 +79,13 @@ def _node_label_from_map(node_map: Dict[str, Any], node_id: str) -> str:
     node = node_map.get(node_id) or {}
     data = node.get('data') or {}
     return data.get('label') or node.get('label') or node_id
+
+
+def _node_label_from_config(node_config: Optional[Dict[str, Any]], node_id: str = '') -> str:
+    if not node_config:
+        return node_id
+    data = node_config.get('data') or {}
+    return str(data.get('label') or node_config.get('label') or node_id)
 
 
 def _make_execution_log_entry(
@@ -237,14 +275,8 @@ class AIWorkflowService:
             output_variables=data.get('output_variables', []),
         )
         
-        # 自动填充创建人和部门
-        from utils.context import get_current_user_info_from_context
-        user_info = get_current_user_info_from_context()
-        if user_info:
-            if not workflow.sys_creator_id:
-                workflow.sys_creator_id = user_info.get('user_id')
-            if not workflow.sys_dept_id and user_info.get('dept_id'):
-                workflow.sys_dept_id = user_info.get('dept_id')
+        from app.base_service import BaseService
+        BaseService.apply_create_audit_fields(workflow)
         
         self._db.add(workflow)
         await self._db.commit()
@@ -902,7 +934,7 @@ class AIWorkflowService:
                     break
                 
                 node_type = node_config.get('type', '')
-                node_label = node_config.get('data', {}).get('label', current_id)
+                node_label = _node_label_from_config(node_config, current_id)
                 
                 if node_type in ('end', 'merge'):
                     break
@@ -951,6 +983,7 @@ class AIWorkflowService:
                     'type': 'node_complete',
                     'node_id': current_id,
                     'node_type': node_type,
+                    'node_label': node_label,
                     'branch_id': branch_id,
                     'status': 'success' if result.success else 'failed',
                     'elapsed_time': elapsed,
@@ -1188,6 +1221,7 @@ class AIWorkflowService:
                     break
                 
                 node_type = node_config.get('type', '')
+                node_label = _node_label_from_config(node_config, current_id)
                 
                 # 创建节点实例
                 node_instance = NodeRegistry.create_instance(node_type, node_config.get('data', {}))
@@ -1201,7 +1235,7 @@ class AIWorkflowService:
                     'type': 'node_start',
                     'node_id': current_id,
                     'node_type': node_type,
-                    'node_label': node_config.get('data', {}).get('label', ''),
+                    'node_label': node_label,
                     'loop_iteration': iteration,
                     'inputs': {
                         'previous_output': context.previous_output,
@@ -1239,6 +1273,7 @@ class AIWorkflowService:
                     'type': 'node_complete',
                     'node_id': current_id,
                     'node_type': node_type,
+                    'node_label': node_label,
                     'status': 'success' if result.success else 'failed',
                     'elapsed_time': elapsed,
                     'tokens_used': result.tokens_used,
@@ -1418,13 +1453,33 @@ class AIWorkflowService:
         
         try:
             # 使用异步生成器执行工作流
+            complete_sent = False
             async for event in self._execute_workflow_stream(workflow, inputs, run, conversation_history, use_draft):
+                if event.get('type') == 'complete':
+                    complete_sent = True
                 yield event
                 
                 # 在关键事件后提交数据库状态
                 event_type = event.get('type')
                 if event_type in ('node_complete', 'waiting_input', 'complete', 'error'):
                     await self._db.commit()
+            
+            # 未经过结束节点时补发 complete，避免前端 running 状态卡住
+            if run.status == 'completed' and not complete_sent:
+                definition = _definition_from_run(run, workflow)
+                chat_coordinator = ChatOutputCoordinator(
+                    trigger_type=run.trigger_type,
+                    nodes=definition.get('nodes', []),
+                    edges=definition.get('edges', []),
+                )
+                yield chat_coordinator.build_complete_event(
+                    run_id=str(run.id),
+                    status='completed',
+                    run_outputs=run.outputs or {},
+                    elapsed_time=run.elapsed_time or 0,
+                    total_tokens=run.total_tokens or 0,
+                )
+                await self._db.commit()
             
             # 更新运行记录
             if run.status == 'waiting':
@@ -1461,6 +1516,64 @@ class AIWorkflowService:
                 'workflow_id': workflow.id,
             }
     
+    async def _stream_llm_node_execution(
+        self,
+        node_instance: Any,
+        current_node_id: str,
+        node_data: Dict[str, Any],
+        context: NodeContext,
+        chat_coordinator: ChatOutputCoordinator,
+    ):
+        """
+        执行 LLM 节点（含流式），yield ('event', dict) 或 ('result', NodeResult)
+        """
+        use_streaming = _llm_use_streaming(node_data)
+        if use_streaming and hasattr(node_instance, 'execute_stream_async'):
+            result = None
+            async for stream_event in node_instance.execute_stream_async(context):
+                if isinstance(stream_event, NodeResult):
+                    result = stream_event
+                    continue
+                if stream_event.content:
+                    for evt in chat_coordinator.wrap_llm_chunk(
+                        current_node_id,
+                        node_data,
+                        stream_event.content,
+                        stream_event.accumulated_content,
+                    ):
+                        yield ('event', evt)
+            if result is None:
+                result = NodeResult(success=False, error='LLM 节点执行异常')
+            yield ('result', result)
+            return
+
+        if use_streaming and hasattr(node_instance, 'execute_stream'):
+            result = None
+            stream_gen = node_instance.execute_stream(context)
+            while True:
+                kind, payload = await asyncio.get_running_loop().run_in_executor(
+                    None, _next_sync_generator_item, stream_gen
+                )
+                if kind == 'done':
+                    result = payload
+                    break
+                chunk_event = payload
+                if chunk_event.content:
+                    for evt in chat_coordinator.wrap_llm_chunk(
+                        current_node_id,
+                        node_data,
+                        chunk_event.content,
+                        chunk_event.accumulated_content,
+                    ):
+                        yield ('event', evt)
+            if result is None:
+                result = NodeResult(success=False, error='LLM 节点执行异常')
+            yield ('result', result)
+            return
+
+        result = await node_instance.execute_async(context)
+        yield ('result', result)
+
     async def _execute_workflow_stream(
         self,
         workflow: AIWorkflow,
@@ -1535,12 +1648,23 @@ class AIWorkflowService:
             user_id=str(run.user_id) if run.user_id else '',
             conversation_history=conversation_history or [],
             db_session=self._db,
+            metadata={
+                'conversation_id': str(run.conversation_id) if run.conversation_id else '',
+            },
         )
+        if inputs.get('re_chat'):
+            context.variables['re_chat'] = True
         
         logs = []
         total_tokens = 0
         total_steps = 0
         current_node_id = start_node['id']
+
+        chat_coordinator = ChatOutputCoordinator(
+            trigger_type=run.trigger_type,
+            nodes=nodes,
+            edges=edges,
+        )
         
         # 发送工作流开始事件（包含 run_id，用于对话流恢复）
         yield {
@@ -1556,7 +1680,7 @@ class AIWorkflowService:
                 break
             
             node_type = node_config.get('type', '')
-            node_label = node_config.get('data', {}).get('label', current_node_id)
+            node_label = _node_label_from_config(node_config, current_node_id)
             
             # 获取节点输入（当前上下文变量的快照）
             node_inputs = {
@@ -1579,6 +1703,7 @@ class AIWorkflowService:
                 node_instance = NodeRegistry.create_instance(node_type, node_config.get('data', {}))
                 if node_instance:
                     result = node_instance.execute(context)
+                    end_data = node_config.get('data', {})
                     logs.append(_make_execution_log_entry(
                         node_map,
                         current_node_id,
@@ -1591,10 +1716,19 @@ class AIWorkflowService:
                         'type': 'node_complete',
                         'node_id': current_node_id,
                         'node_type': node_type,
+                        'node_label': node_label,
                         'status': 'success',
                         'elapsed_time': 0,
                         'tokens_used': 0,
                     }
+
+                    for evt in chat_coordinator.wrap_end_outputs(
+                        current_node_id,
+                        end_data,
+                        result.output,
+                        stream_output=bool(end_data.get('stream_output', False)),
+                    ):
+                        yield evt
                     
                     # 保存结束节点输出和上下文变量到运行记录
                     run.execution_log = logs.copy()
@@ -1613,14 +1747,13 @@ class AIWorkflowService:
                     run.elapsed_time = int((run.completed_at - run.started_at).total_seconds() * 1000)
                     
                     # 发送 complete 事件
-                    yield {
-                        'type': 'complete',
-                        'run_id': str(run.id),
-                        'status': 'completed',
-                        'outputs': run.outputs,
-                        'elapsed_time': run.elapsed_time,
-                        'total_tokens': total_tokens,
-                    }
+                    yield chat_coordinator.build_complete_event(
+                        run_id=str(run.id),
+                        status='completed',
+                        run_outputs=run.outputs,
+                        elapsed_time=run.elapsed_time,
+                        total_tokens=total_tokens,
+                    )
                 break
             
             # 创建节点实例
@@ -1633,36 +1766,22 @@ class AIWorkflowService:
             
             # 执行节点（在线程池中运行同步代码）
             start_time = time.time()
-            
-            # LLM 节点：根据配置决定是否使用流式执行
             node_data = node_config.get('data', {})
-            use_streaming = node_data.get('use_streaming', False) if node_type == 'llm' else False
-            if node_type == 'llm' and use_streaming and hasattr(node_instance, 'execute_stream'):
-                result = None
-                stream_gen = node_instance.execute_stream(context)
-                
-                try:
-                    while True:
-                        # 在线程池中获取下一个chunk
-                        chunk_event = await asyncio.get_event_loop().run_in_executor(
-                            None, next, stream_gen
-                        )
-                        # 发送 LLM 流式内容事件
-                        if chunk_event.content:
-                            yield {
-                                'type': 'llm_chunk',
-                                'node_id': current_node_id,
-                                'content': chunk_event.content,
-                                'accumulated_content': chunk_event.accumulated_content,
-                            }
-                except StopIteration as e:
-                    # 生成器结束，获取返回值（NodeResult）
-                    result = e.value
-                
-                if result is None:
-                    result = NodeResult(success=False, error='LLM 节点执行异常')
+            result: Optional[NodeResult] = None
+
+            if node_type == 'llm':
+                async for kind, payload in self._stream_llm_node_execution(
+                    node_instance,
+                    current_node_id,
+                    node_data,
+                    context,
+                    chat_coordinator,
+                ):
+                    if kind == 'event':
+                        yield payload
+                    else:
+                        result = payload
             else:
-                # 其他节点使用异步执行
                 result = await node_instance.execute_async(context)
             
             elapsed = int((time.time() - start_time) * 1000)
@@ -1671,12 +1790,12 @@ class AIWorkflowService:
             if result.events:
                 for event in result.events:
                     if event.get('type') == 'message':
-                        # 消息事件直接发送为 answer 类型
-                        yield {
-                            'type': 'answer',
-                            'node_id': current_node_id,
-                            'content': event.get('content', ''),
-                        }
+                        for evt in chat_coordinator.wrap_message_event(
+                            current_node_id,
+                            node_config.get('data', {}),
+                            event.get('content', ''),
+                        ):
+                            yield evt
                     else:
                         # 其他事件保持 node_event 格式
                         yield {
@@ -1753,6 +1872,7 @@ class AIWorkflowService:
                 'type': 'node_complete',
                 'node_id': current_node_id,
                 'node_type': node_type,
+                'node_label': node_label,
                 'status': 'success' if result.success else 'failed',
                 'elapsed_time': elapsed,
                 'tokens_used': result.tokens_used,
@@ -1920,19 +2040,27 @@ class AIWorkflowService:
         
         try:
             # 恢复执行（异步）
+            complete_sent = False
             async for event in self._resume_workflow_stream(workflow, run, user_input, conversation_history):
+                if event.get('type') == 'complete':
+                    complete_sent = True
                 yield event
             
-            # 发送完成事件（如果已完成）
-            if run.status == 'completed':
-                yield {
-                    'type': 'complete',
-                    'run_id': str(run.id),
-                    'status': 'completed',
-                    'outputs': run.outputs,
-                    'elapsed_time': run.elapsed_time,
-                    'total_tokens': run.total_tokens,
-                }
+            # 发送完成事件（如果已完成且尚未由结束节点发出）
+            if run.status == 'completed' and not complete_sent:
+                definition = _definition_from_run(run, workflow)
+                chat_coordinator = ChatOutputCoordinator(
+                    trigger_type=run.trigger_type,
+                    nodes=definition.get('nodes', []),
+                    edges=definition.get('edges', []),
+                )
+                yield chat_coordinator.build_complete_event(
+                    run_id=str(run.id),
+                    status='completed',
+                    run_outputs=run.outputs or {},
+                    elapsed_time=run.elapsed_time or 0,
+                    total_tokens=run.total_tokens or 0,
+                )
                 
         except Exception as e:
             logger.exception(f'工作流恢复执行失败: {e}')
@@ -2031,7 +2159,7 @@ class AIWorkflowService:
             conversation_history: 对话历史（用于 LLM 节点的上下文记忆）
         """
         import asyncio
-        definition = workflow.definition
+        definition = _definition_from_run(run, workflow)
         nodes = definition.get('nodes', [])
         edges = definition.get('edges', [])
         
@@ -2061,7 +2189,12 @@ class AIWorkflowService:
             user_id=str(run.user_id) if run.user_id else '',
             conversation_history=conversation_history or [],
             db_session=self._db,
+            metadata={
+                'conversation_id': str(run.conversation_id) if run.conversation_id else '',
+            },
         )
+        if (run.inputs or {}).get('re_chat'):
+            context.variables['re_chat'] = True
         
         logger.info(f'[WorkflowService] context.user_input 设置为: {context.user_input}')
         
@@ -2085,6 +2218,12 @@ class AIWorkflowService:
         total_tokens = run.total_tokens
         total_steps = run.total_steps
         current_node_id = run.current_node_id
+
+        chat_coordinator = ChatOutputCoordinator(
+            trigger_type=run.trigger_type,
+            nodes=nodes,
+            edges=edges,
+        )
         
         # 检查是否有循环状态需要恢复
         loop_state = run.waiting_config.get('_loop_state') if run.waiting_config else None
@@ -2106,7 +2245,7 @@ class AIWorkflowService:
                 break
             
             node_type = node_config.get('type', '')
-            node_label = node_config.get('data', {}).get('label', current_node_id)
+            node_label = _node_label_from_config(node_config, current_node_id)
             
             # 获取节点输入
             node_inputs = {
@@ -2133,6 +2272,7 @@ class AIWorkflowService:
                 node_instance = NodeRegistry.create_instance(node_type, node_config.get('data', {}))
                 if node_instance:
                     result = node_instance.execute(context)
+                    end_data = node_config.get('data', {})
                     logs.append(_make_execution_log_entry(
                         node_map,
                         current_node_id,
@@ -2145,10 +2285,19 @@ class AIWorkflowService:
                         'type': 'node_complete',
                         'node_id': current_node_id,
                         'node_type': node_type,
+                        'node_label': node_label,
                         'status': 'success',
                         'elapsed_time': 0,
                         'outputs': {'output': result.output},
                     }
+
+                    for evt in chat_coordinator.wrap_end_outputs(
+                        current_node_id,
+                        end_data,
+                        result.output,
+                        stream_output=bool(end_data.get('stream_output', False)),
+                    ):
+                        yield evt
                     
                     # 更新运行记录，保存结束节点的输出
                     run.status = 'completed'
@@ -2163,6 +2312,14 @@ class AIWorkflowService:
                         }
                     else:
                         run.outputs = dict(context.variables)
+
+                    yield chat_coordinator.build_complete_event(
+                        run_id=str(run.id),
+                        status='completed',
+                        run_outputs=run.outputs,
+                        elapsed_time=run.elapsed_time,
+                        total_tokens=total_tokens,
+                    )
                     # 注意：save由调用方处理
                 break
             
@@ -2172,19 +2329,35 @@ class AIWorkflowService:
                 raise ValueError(f'未知节点类型: {node_type}')
             
             start_time = time.time()
-            result = await node_instance.execute_async(context)
+            node_data = node_config.get('data', {})
+            result: Optional[NodeResult] = None
+
+            if node_type == 'llm':
+                async for kind, payload in self._stream_llm_node_execution(
+                    node_instance,
+                    current_node_id,
+                    node_data,
+                    context,
+                    chat_coordinator,
+                ):
+                    if kind == 'event':
+                        yield payload
+                    else:
+                        result = payload
+            else:
+                result = await node_instance.execute_async(context)
             elapsed = int((time.time() - start_time) * 1000)
             
             # 处理节点事件
             if result.events:
                 for event in result.events:
                     if event.get('type') == 'message':
-                        # 消息事件直接发送为 answer 类型
-                        yield {
-                            'type': 'answer',
-                            'node_id': current_node_id,
-                            'content': event.get('content', ''),
-                        }
+                        for evt in chat_coordinator.wrap_message_event(
+                            current_node_id,
+                            node_config.get('data', {}),
+                            event.get('content', ''),
+                        ):
+                            yield evt
                     else:
                         # 其他事件保持 node_event 格式
                         yield {
@@ -2257,6 +2430,7 @@ class AIWorkflowService:
                 'type': 'node_complete',
                 'node_id': current_node_id,
                 'node_type': node_type,
+                'node_label': node_label,
                 'status': 'success' if result.success else 'failed',
                 'elapsed_time': elapsed,
                 'tokens_used': result.tokens_used,

@@ -235,7 +235,7 @@ onBeforeRouteLeave(() => {
 <template>
   <Page auto-content-height>
     <!-- 主内容区域 -->
-    <div class="flex h-full">
+    <div class="flex h-full gap-3">
       <!-- 左侧菜单 -->
       <div class="w-1/6 flex-shrink-0">
         <CardList

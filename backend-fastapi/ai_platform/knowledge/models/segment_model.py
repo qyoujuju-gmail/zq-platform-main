@@ -34,7 +34,10 @@ class KnowledgeSegment(BaseModel):
     # 向量化状态（向量数据存在 Qdrant 中，这里只记录状态）
     embedding_status = Column(String(20), default="pending", comment="向量化状态: pending/completed/failed")
 
-    # 父子分段（Small-to-Big）
+    # 所属逻辑段（Paragraph + Segment 双层分块）
+    paragraph_id = Column(String(21), nullable=True, index=True, comment="所属逻辑段ID（Paragraph）")
+
+    # 父子分段（Small-to-Big，兼容旧数据）
     parent_segment_id = Column(String(21), nullable=True, index=True, comment="父分段ID（逻辑外键，用于 Small-to-Big 检索）")
 
     # 状态

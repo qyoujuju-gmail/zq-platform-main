@@ -56,7 +56,7 @@ async def get_registry_info():
     return ResponseModel(message="获取成功", data=info)
 
 
-@router.post("/", response_model=ResourceDataScopeConfigResponse, summary="创建资源权限配置")
+@router.post("", response_model=ResourceDataScopeConfigResponse, summary="创建资源权限配置")
 async def create_config(
     data: ResourceDataScopeConfigCreate,
     db: AsyncSession = Depends(get_db)
@@ -118,7 +118,7 @@ async def update_config(
 @router.delete("/{config_id}", response_model=ResponseModel, summary="删除配置")
 async def delete_config(
     config_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除资源权限配置"""

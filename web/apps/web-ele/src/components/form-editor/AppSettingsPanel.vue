@@ -62,6 +62,27 @@ export interface AppSettingsData {
     theme?: {
       builtinType?: string;
       colorPrimary?: string;
+      glassLayout?: boolean;
+      glassBlur?: number;
+      glassOpacity?: number;
+      glassSidebarOpacity?: number;
+      glassCard?: boolean;
+      glassCardBlur?: number;
+      glassElBgOpacity?: number;
+      glassElBgPageOpacity?: number;
+      glassElFillBlankOpacity?: number;
+      glassCardOpacity?: number;
+      glassBgOpacity?: number;
+      glassOverlay?: boolean;
+      glassOverlayBlur?: number;
+      glassOverlayOpacity?: number;
+      glassPopperOpacity?: number;
+      glassMessageOpacity?: number;
+      glassNotificationOpacity?: number;
+      glassLoadingOpacity?: number;
+      layoutShadow?: boolean;
+      layoutShadowBlur?: number;
+      layoutShadowIntensity?: number;
       mode?: string;
       radius?: string;
       semiDarkHeader?: boolean;
@@ -114,6 +135,27 @@ const themeBuiltinType = ref<BuiltinThemeType>('default');
 const themeColorPrimary = ref('hsl(212 100% 45%)');
 const themeSemiDarkSidebar = ref(false);
 const themeSemiDarkHeader = ref(false);
+const themeGlassLayout = ref(false);
+const themeGlassBlur = ref(16);
+const themeGlassOpacity = ref(55);
+const themeGlassSidebarOpacity = ref(38);
+const themeGlassCard = ref(false);
+const themeGlassCardBlur = ref(16);
+const themeGlassElBgOpacity = ref(72);
+const themeGlassElBgPageOpacity = ref(72);
+const themeGlassElFillBlankOpacity = ref(72);
+const themeGlassCardOpacity = ref(72);
+const themeGlassBgOpacity = ref(72);
+const themeGlassOverlay = ref(false);
+const themeGlassOverlayBlur = ref(16);
+const themeGlassOverlayOpacity = ref(100);
+const themeGlassPopperOpacity = ref(100);
+const themeGlassMessageOpacity = ref(100);
+const themeGlassNotificationOpacity = ref(100);
+const themeGlassLoadingOpacity = ref(100);
+const themeLayoutShadow = ref(false);
+const themeLayoutShadowIntensity = ref(24);
+const themeLayoutShadowBlur = ref(16);
 
 // 适应方式选项
 const fitOptions = computed(() => [
@@ -158,6 +200,30 @@ watch(
       themeColorPrimary.value = data.theme?.colorPrimary || 'hsl(212 100% 45%)';
       themeSemiDarkSidebar.value = data.theme?.semiDarkSidebar ?? false;
       themeSemiDarkHeader.value = data.theme?.semiDarkHeader ?? false;
+      themeGlassLayout.value = data.theme?.glassLayout ?? false;
+      themeGlassBlur.value = data.theme?.glassBlur ?? 16;
+      themeGlassOpacity.value = data.theme?.glassOpacity ?? 55;
+      themeGlassSidebarOpacity.value = data.theme?.glassSidebarOpacity ?? 38;
+      themeGlassCard.value = data.theme?.glassCard ?? false;
+      themeGlassCardBlur.value = data.theme?.glassCardBlur ?? 16;
+      themeGlassElBgOpacity.value = data.theme?.glassElBgOpacity ?? 72;
+      themeGlassElBgPageOpacity.value = data.theme?.glassElBgPageOpacity ?? 72;
+      themeGlassElFillBlankOpacity.value =
+        data.theme?.glassElFillBlankOpacity ?? 72;
+      themeGlassCardOpacity.value = data.theme?.glassCardOpacity ?? 72;
+      themeGlassBgOpacity.value = data.theme?.glassBgOpacity ?? 72;
+      themeGlassOverlay.value = data.theme?.glassOverlay ?? false;
+      themeGlassOverlayBlur.value = data.theme?.glassOverlayBlur ?? 16;
+      themeGlassOverlayOpacity.value = data.theme?.glassOverlayOpacity ?? 72;
+      themeGlassPopperOpacity.value = data.theme?.glassPopperOpacity ?? 100;
+      themeGlassMessageOpacity.value = data.theme?.glassMessageOpacity ?? 100;
+      themeGlassNotificationOpacity.value =
+        data.theme?.glassNotificationOpacity ?? 100;
+      themeGlassLoadingOpacity.value = data.theme?.glassLoadingOpacity ?? 100;
+      themeLayoutShadow.value = data.theme?.layoutShadow ?? false;
+      themeLayoutShadowIntensity.value =
+        data.theme?.layoutShadowIntensity ?? 24;
+      themeLayoutShadowBlur.value = data.theme?.layoutShadowBlur ?? 16;
     }
   },
   { immediate: true },
@@ -249,6 +315,27 @@ function buildSettingsData(): Record<string, any> {
       colorPrimary: themeColorPrimary.value,
       semiDarkSidebar: themeSemiDarkSidebar.value,
       semiDarkHeader: themeSemiDarkHeader.value,
+      glassLayout: themeGlassLayout.value,
+      glassBlur: themeGlassBlur.value,
+      glassOpacity: themeGlassOpacity.value,
+      glassSidebarOpacity: themeGlassSidebarOpacity.value,
+      glassCard: themeGlassCard.value,
+      glassCardBlur: themeGlassCardBlur.value,
+      glassElBgOpacity: themeGlassElBgOpacity.value,
+      glassElBgPageOpacity: themeGlassElBgPageOpacity.value,
+      glassElFillBlankOpacity: themeGlassElFillBlankOpacity.value,
+      glassCardOpacity: themeGlassCardOpacity.value,
+      glassBgOpacity: themeGlassBgOpacity.value,
+      glassOverlay: themeGlassOverlay.value,
+      glassOverlayBlur: themeGlassOverlayBlur.value,
+      glassOverlayOpacity: themeGlassOverlayOpacity.value,
+      glassPopperOpacity: themeGlassPopperOpacity.value,
+      glassMessageOpacity: themeGlassMessageOpacity.value,
+      glassNotificationOpacity: themeGlassNotificationOpacity.value,
+      glassLoadingOpacity: themeGlassLoadingOpacity.value,
+      layoutShadow: themeLayoutShadow.value,
+      layoutShadowIntensity: themeLayoutShadowIntensity.value,
+      layoutShadowBlur: themeLayoutShadowBlur.value,
     },
     // 保留原有的其他配置
     sidebar: props.settings?.data?.sidebar,
@@ -456,6 +543,35 @@ function handleClose() {
               <Block :title="$t('ai-platform.appSettings.themeMode')">
                 <Theme
                   v-model="themeMode"
+                  v-model:theme-glass-layout="themeGlassLayout"
+                  v-model:theme-glass-blur="themeGlassBlur"
+                  v-model:theme-glass-opacity="themeGlassOpacity"
+                  v-model:theme-glass-sidebar-opacity="themeGlassSidebarOpacity"
+                  v-model:theme-glass-card="themeGlassCard"
+                  v-model:theme-glass-card-blur="themeGlassCardBlur"
+                  v-model:theme-glass-el-bg-opacity="themeGlassElBgOpacity"
+                  v-model:theme-glass-el-bg-page-opacity="
+                    themeGlassElBgPageOpacity
+                  "
+                  v-model:theme-glass-el-fill-blank-opacity="
+                    themeGlassElFillBlankOpacity
+                  "
+                  v-model:theme-glass-card-opacity="themeGlassCardOpacity"
+                  v-model:theme-glass-bg-opacity="themeGlassBgOpacity"
+                  v-model:theme-glass-overlay="themeGlassOverlay"
+                  v-model:theme-glass-overlay-blur="themeGlassOverlayBlur"
+                  v-model:theme-glass-overlay-opacity="themeGlassOverlayOpacity"
+                  v-model:theme-glass-popper-opacity="themeGlassPopperOpacity"
+                  v-model:theme-glass-message-opacity="themeGlassMessageOpacity"
+                  v-model:theme-glass-notification-opacity="
+                    themeGlassNotificationOpacity
+                  "
+                  v-model:theme-glass-loading-opacity="themeGlassLoadingOpacity"
+                  v-model:theme-layout-shadow="themeLayoutShadow"
+                  v-model:theme-layout-shadow-blur="themeLayoutShadowBlur"
+                  v-model:theme-layout-shadow-intensity="
+                    themeLayoutShadowIntensity
+                  "
                   v-model:theme-semi-dark-sidebar="themeSemiDarkSidebar"
                   v-model:theme-semi-dark-header="themeSemiDarkHeader"
                 />

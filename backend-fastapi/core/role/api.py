@@ -89,7 +89,7 @@ async def check_role_unique(
 @router.post("/batch/delete", response_model=RoleBatchDeleteOut, summary="批量删除角色")
 async def batch_delete_roles(
     data: RoleBatchDeleteIn,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """批量删除角色"""
@@ -262,6 +262,19 @@ async def get_role_menus(
     return await RoleService.get_role_menus(db, role, application_id=application_id)
 
 
+@router.get("/{role_id}/all-permissions", response_model=dict, summary="获取角色可分配的全部权限")
+async def get_role_all_permissions(
+    role_id: str,
+    db: AsyncSession = Depends(get_db)
+):
+    """获取角色可分配的全部权限列表（含勾选状态）"""
+    role = await RoleService.get_by_id_with_relations(db, role_id)
+    if not role:
+        raise HTTPException(status_code=404, detail="角色不存在")
+
+    return await RoleService.get_all_permissions(db, role)
+
+
 @router.get("/{role_id}/menu/{menu_id}/permissions", response_model=dict, summary="获取菜单的权限列表")
 async def get_menu_permissions(
     role_id: str,
@@ -352,7 +365,7 @@ async def update_role(role_id: str, data: RoleUpdate, db: AsyncSession = Depends
 @router.delete("/{role_id}", response_model=ResponseModel, summary="删除角色")
 async def delete_role(
     role_id: str,
-    hard: bool = Query(default=False, description="是否物理删除"),
+    hard: bool = Query(default=True, description="是否物理删除"),
     db: AsyncSession = Depends(get_db)
 ):
     """删除角色"""

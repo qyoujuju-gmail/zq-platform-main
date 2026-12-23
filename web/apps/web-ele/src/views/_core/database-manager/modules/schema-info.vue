@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { TreeNode } from '../types';
 
-import type { ZqTabItem } from '#/components/zq-tabs';
 
 import { computed, ref, watch } from 'vue';
 
@@ -10,10 +9,11 @@ import { $t } from '@vben/locales';
 import { ElMessage, ElTag } from 'element-plus';
 
 import { ZqDesc, ZqDescItem } from '#/components/zq-desc';
-import { ZqTabs } from '#/components/zq-tabs';
+import { ZqTabs, type ZqTabItem } from '@zq/ui';
 import { getTablesApi, getViewsApi } from '#/api/core/database-manager';
 
 import { useDatabaseManagerActions } from '../composables/use-database-manager-actions';
+import { normalizeDbType } from '../utils/db-type-capabilities';
 import ObjectListTable from './object-list-table.vue';
 
 interface Props {
@@ -29,6 +29,15 @@ const tableCount = ref(0);
 const viewCount = ref(0);
 const tableList = ref<any[]>([]);
 const viewList = ref<any[]>([]);
+
+const dbTypeTagType = computed(() => {
+  const db = normalizeDbType(props.node.meta?.dbType);
+  if (db === 'postgresql') return 'primary';
+  if (db === 'mysql') return 'warning';
+  if (db === 'sqlserver') return 'danger';
+  if (db === 'oracle' || db === 'dameng') return 'success';
+  return 'info';
+});
 
 const tabItems = computed<ZqTabItem[]>(() => [
   {
@@ -105,9 +114,7 @@ watch(
         {{ node.meta?.database }}
       </ZqDescItem>
       <ZqDescItem :label="$t('database-manager.databaseType')">
-        <ElTag
-          :type="node.meta?.dbType === 'postgresql' ? 'primary' : 'warning'"
-        >
+        <ElTag :type="dbTypeTagType">
           {{ node.meta?.dbType?.toUpperCase() }}
         </ElTag>
       </ZqDescItem>
@@ -120,7 +127,13 @@ watch(
     </ZqDesc>
 
     <div class="flex min-h-0 flex-1 flex-col">
-      <ZqTabs v-model="activeTab" :items="tabItems" class="mb-3 flex-shrink-0" />
+      <ZqTabs
+        v-model="activeTab"
+        :items="tabItems"
+        width="fit-content"
+        :item-width="120"
+        class="mb-3 flex-shrink-0"
+      />
       <div class="min-h-0 flex-1">
         <ObjectListTable
           v-show="activeTab === 'tables'"

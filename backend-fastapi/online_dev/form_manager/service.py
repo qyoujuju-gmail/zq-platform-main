@@ -7,6 +7,7 @@
 - 使用 list_with_data_scope() 自动应用数据权限
 - 支持本人、本部门、本部门及下级、全部等数据范围
 """
+import copy
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -16,8 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.application.model import Application
 from online_dev.form_manager.model import FormMeta, FormSubTable
 from app.data_scope_utils import get_data_scope_filter, apply_data_scope_to_conditions
+from app.db_dialect import parse_json_value
 
 logger = logging.getLogger(__name__)
+
+
+def _form_json_dict(value: Any) -> Dict[str, Any]:
+    parsed = parse_json_value(value, {})
+    return parsed if isinstance(parsed, dict) else {}
 
 # 资源类型（用于数据权限配置）
 RESOURCE_TYPE = "form"
@@ -276,11 +283,12 @@ class FormService:
             form_type=data.get("form_type", "normal"),
             description=data.get("description", ""),
             db_config=data.get("db_config"),
-            main_table=data.get("main_table"),
-            main_table_schema=data.get("main_table_schema", ""),
-            main_table_database=data.get("main_table_database", ""),
+            main_table=data.get("main_table") or "",
+            main_table_schema=data.get("main_table_schema", "") or "",
+            main_table_database=data.get("main_table_database", "") or "",
             form_config=data.get("form_config", {}),
             list_config=data.get("list_config", {}),
+            views_config=data.get("views_config", {}),
             sort=data.get("sort", 0),
             show_in_mobile=data.get("show_in_mobile", False),
             globally_visible=data.get("globally_visible", False),
@@ -294,6 +302,11 @@ class FormService:
         await db.flush()
 
         # 创建子表关联
+        from online_dev.form_data_manager.pk_resolve import resolve_main_pk
+
+        main_pk_field, _ = resolve_main_pk(
+            data.get("form_config") or {}, data.get("main_table")
+        )
         for idx, sub_data in enumerate(sub_tables_data):
             sub_table = FormSubTable(
                 form_id=form.id,
@@ -302,11 +315,11 @@ class FormService:
                 table_database=sub_data.get("table_database", ""),
                 alias=sub_data.get("alias", ""),
                 foreign_key=sub_data.get("foreign_key"),
-                related_field=sub_data.get("related_field", "id"),
+                related_field=sub_data.get("related_field") or main_pk_field,
                 relation_type=sub_data.get("relation_type", "one-to-many"),
                 sort=sub_data.get("sort", idx),
-                sys_creator_id=user_id,
-                sys_modifier_id=user_id,
+                sys_creator_id=creator_id,
+                sys_modifier_id=creator_id,
             )
             db.add(sub_table)
 
@@ -349,6 +362,39 @@ class FormService:
             form.form_config = data["form_config"]
         if "list_config" in data and data["list_config"] is not None:
             form.list_config = data["list_config"]
+            if "views_config" not in data or data["views_config"] is None:
+                from online_dev.form_manager.views_config import sync_views_config_from_list_config
+                form.views_config = sync_views_config_from_list_config(
+                    form.views_config,
+                    form.list_config,
+                )
+        if "views_config" in data and data["views_config"] is not None:
+            from online_dev.form_manager.views_config import (
+                normalize_views_config,
+                sync_list_config_from_views,
+            )
+            from online_dev.form_manager.form_public_service import (
+                FormPublicShareError,
+                assert_share_tokens_unique,
+            )
+
+            try:
+                await assert_share_tokens_unique(
+                    db,
+                    data["views_config"],
+                    exclude_form_id=form_id,
+                )
+            except FormPublicShareError as e:
+                raise FormServiceException(str(e)) from e
+
+            form.views_config = normalize_views_config(
+                data["views_config"],
+                form.list_config,
+            )
+            form.list_config = sync_list_config_from_views(
+                form.views_config,
+                form.list_config,
+            )
         
         # 更新数据库配置字段
         if "db_config" in data and data["db_config"] is not None:
@@ -371,6 +417,12 @@ class FormService:
             await db.execute(delete_stmt)
 
             # 创建新的子表关联
+            from online_dev.form_data_manager.pk_resolve import resolve_main_pk
+
+            main_pk_field, _ = resolve_main_pk(
+                form.form_config if isinstance(form.form_config, dict) else {},
+                form.main_table,
+            )
             for idx, sub_data in enumerate(data["sub_tables"]):
                 sub_table = FormSubTable(
                     form_id=form_id,
@@ -379,7 +431,7 @@ class FormService:
                     table_database=sub_data.get("table_database", ""),
                     alias=sub_data.get("alias", ""),
                     foreign_key=sub_data.get("foreign_key"),
-                    related_field=sub_data.get("related_field", "id"),
+                    related_field=sub_data.get("related_field") or main_pk_field,
                     relation_type=sub_data.get("relation_type", "one-to-many"),
                     sort=sub_data.get("sort", idx),
                     sys_creator_id=user_id,
@@ -406,9 +458,12 @@ class FormService:
 
         resource_type = f"form:{form.code}"
 
-        # 1. 物理删除对应菜单
+        # 1. 物理删除对应菜单（含多 View 菜单与旧版单菜单）
         delete_menu_stmt = delete(Menu).where(
-            Menu.path == f"/form-render/{form.code}"
+            or_(
+                Menu.path == f"/form-render/{form.code}",
+                Menu.path.like(f"/form-render/{form.code}/v/%"),
+            )
         )
         menu_result = await db.execute(delete_menu_stmt)
         if menu_result.rowcount > 0:
@@ -498,20 +553,246 @@ class FormService:
     # ============ 发布/取消发布 ============
 
     @staticmethod
+    def _resolve_view_menu_name(
+            *,
+            item: Dict[str, Any],
+            view: Dict[str, Any],
+            form_name: str,
+            existing_menu_display: Optional[str] = None,
+    ) -> str:
+        """解析 View 菜单显示名。
+
+        - 显式传入非空 menu_name（发布弹窗改名）→ 使用该值
+        - 未传时若已有菜单 → 保留菜单表 title/name（导入/菜单管理改名场景）
+        - 否则回退视图名 / 表单名
+        """
+        requested = item.get("menu_name")
+        if requested is not None and str(requested).strip():
+            return str(requested).strip()
+        existing = (existing_menu_display or "").strip()
+        if existing:
+            return existing
+        return str(view.get("name") or form_name or "").strip() or str(form_name or "")
+
+    @staticmethod
+    def _menu_display_name(menu: Any) -> str:
+        title = getattr(menu, "title", None)
+        name = getattr(menu, "name", None)
+        return str(title or name or "").strip()
+
+    @staticmethod
+    async def overlay_menu_names_on_views_config(
+            db: AsyncSession,
+            form: FormMeta,
+            views_config: Any,
+    ) -> Dict[str, Any]:
+        """用菜单表当前名称覆盖 views_config 中的 publish.menu_name（仅返回值，不落库）。"""
+        from core.menu.model import Menu
+        from online_dev.form_manager.views_config import (
+            form_view_menu_path,
+            legacy_form_menu_path,
+            normalize_views_config,
+        )
+
+        normalized = copy.deepcopy(
+            normalize_views_config(views_config, form.list_config)
+        )
+        views = [v for v in (normalized.get("views") or []) if isinstance(v, dict)]
+        if not views or not form.code:
+            return normalized
+
+        paths: List[str] = []
+        for view in views:
+            view_id = view.get("id")
+            if view_id:
+                paths.append(form_view_menu_path(form.code, view_id))
+        paths.append(legacy_form_menu_path(form.code))
+        result = await db.execute(select(Menu).where(Menu.path.in_(paths)))
+        by_path = {m.path: m for m in result.scalars().all()}
+        legacy = by_path.get(legacy_form_menu_path(form.code))
+
+        for view in views:
+            view_id = view.get("id")
+            if not view_id:
+                continue
+            menu = by_path.get(form_view_menu_path(form.code, view_id)) or legacy
+            display = FormService._menu_display_name(menu) if menu else ""
+            if not display:
+                continue
+            pub = dict(view.get("publish") or {}) if isinstance(view.get("publish"), dict) else {}
+            pub["menu_name"] = display
+            view["publish"] = pub
+        return normalized
+
+    @staticmethod
+    async def _upsert_view_menu(
+            db: AsyncSession,
+            form: FormMeta,
+            views_config: Dict[str, Any],
+            item: Dict[str, Any],
+            publish_config: Dict[str, Any],
+            publish_meta: Dict[str, Any],
+    ):
+        """创建或更新单个 View 菜单及权限，并写入 publish 元数据"""
+        from core.menu.model import Menu
+        from online_dev.form_manager.views_config import (
+            find_view_by_id,
+            form_view_menu_path,
+            legacy_form_menu_path,
+            view_runtime_component,
+        )
+
+        view = find_view_by_id(
+            views_config,
+            item.get("view_id"),
+            form.list_config,
+        )
+        if not view:
+            raise FormServiceException(f"视图不存在: {item.get('view_id')}")
+
+        view_type = view.get("type") or "list"
+        menu_path = form_view_menu_path(form.code, view.get("id"))
+        component = view_runtime_component(view_type)
+        menu_query = {"formCode": form.code, "viewId": view.get("id")}
+
+        menu_stmt = select(Menu).where(Menu.path == menu_path)
+        menu_result = await db.execute(menu_stmt)
+        existing_menu = menu_result.scalar_one_or_none()
+        # 旧包 menus.json 可能仍是 /form-render/{code}，迁移到 View path 避免重复根菜单
+        if not existing_menu:
+            legacy_stmt = select(Menu).where(
+                Menu.path == legacy_form_menu_path(form.code)
+            )
+            legacy_menu = (await db.execute(legacy_stmt)).scalar_one_or_none()
+            if legacy_menu:
+                existing_menu = legacy_menu
+
+        menu_name = FormService._resolve_view_menu_name(
+            item=item,
+            view=view,
+            form_name=form.name,
+            existing_menu_display=(
+                FormService._menu_display_name(existing_menu) if existing_menu else None
+            ),
+        )
+        if not menu_name:
+            raise FormServiceException(
+                f"视图菜单名称不能为空: {item.get('view_id')}"
+            )
+
+        if existing_menu:
+            existing_menu.name = menu_name
+            existing_menu.title = menu_name
+            existing_menu.path = menu_path
+            # 应用导入时菜单树已由 menus.json 建好；未显式传 parent 时保留原 parent_id
+            if "menu_parent_id" in item:
+                existing_menu.parent_id = item.get("menu_parent_id")
+            if "menu_icon" in item:
+                existing_menu.icon = item.get("menu_icon") or "lucide:file-text"
+            if "menu_order" in item:
+                existing_menu.order = item.get("menu_order", 0)
+            existing_menu.component = component
+            existing_menu.type = "online_form"
+            existing_menu.application_id = form.application_id
+            existing_menu.query = menu_query
+            menu_record = existing_menu
+        else:
+            menu_record = Menu(
+                application_id=form.application_id,
+                name=menu_name,
+                title=menu_name,
+                path=menu_path,
+                component=component,
+                type="online_form",
+                parent_id=item.get("menu_parent_id"),
+                icon=item.get("menu_icon", "lucide:file-text"),
+                order=item.get("menu_order", 0),
+                query=menu_query,
+            )
+            db.add(menu_record)
+            await db.flush()
+
+        for view_item in views_config.get("views") or []:
+            if view_item.get("id") == view.get("id"):
+                view_item["publish"] = {
+                    "enabled": item.get("enabled", True),
+                    "menu_name": menu_name,
+                    "menu_parent_id": (
+                        item.get("menu_parent_id")
+                        if "menu_parent_id" in item
+                        else getattr(menu_record, "parent_id", None)
+                    ),
+                    "menu_icon": (
+                        item.get("menu_icon")
+                        if "menu_icon" in item
+                        else (getattr(menu_record, "icon", None) or "lucide:file-text")
+                    ),
+                    "menu_order": (
+                        item.get("menu_order", 0)
+                        if "menu_order" in item
+                        else (getattr(menu_record, "order", None) or 0)
+                    ),
+                }
+                break
+
+        await FormService._create_form_permissions(
+            db,
+            form,
+            menu_record.id,
+            publish_config,
+            view_type=view_type,
+        )
+
+        published_views = publish_meta.setdefault("published_views", [])
+        published_entry = {
+            "view_id": view.get("id"),
+            "view_type": view_type,
+            "menu_id": menu_record.id,
+            "menu_path": menu_path,
+        }
+        replaced = False
+        for idx, entry in enumerate(published_views):
+            if entry.get("view_id") == view.get("id"):
+                published_views[idx] = published_entry
+                replaced = True
+                break
+        if not replaced:
+            published_views.append(published_entry)
+
+        return menu_record
+
+    @staticmethod
     async def publish(
             db: AsyncSession,
             form_id: str,
             publish_config: Dict[str, Any] = None
     ) -> FormMeta:
         """发布表单并创建菜单和权限"""
-        from core.menu.model import Menu
         from core.menu.service import MenuService
-        from core.permission.model import Permission
+        from online_dev.form_manager.views_config import (
+            build_view_menus_for_legacy_publish,
+            normalize_views_config,
+        )
 
         form = await FormService.get(db, form_id)
+        publish_config = publish_config or {}
 
         if form.status == "published":
             raise FormServiceException("表单已发布")
+
+        from online_dev.form_manager.form_public_service import (
+            FormPublicShareError,
+            assert_share_tokens_unique,
+        )
+
+        try:
+            await assert_share_tokens_unique(
+                db,
+                form.views_config or {},
+                exclude_form_id=form_id,
+            )
+        except FormPublicShareError as e:
+            raise FormServiceException(str(e)) from e
 
         sub_tables = await FormService.get_sub_tables(db, form_id)
         table_validation = await FormService.validate_form_tables(
@@ -521,6 +802,7 @@ class FormService:
                 "main_table": form.main_table,
                 "main_table_schema": form.main_table_schema or "",
                 "main_table_database": form.main_table_database or "",
+                "form_config": form.form_config or {},
                 "sub_tables": [
                     {
                         "table_name": s.table_name,
@@ -547,74 +829,87 @@ class FormService:
                     raise FormServiceException(
                         f"子表在目标库中不存在: {check.get('table_name')}"
                     )
+            pk_errors = table_validation.get("pk_errors") or []
+            if pk_errors:
+                raise FormServiceException("；".join(pk_errors))
 
-        # 更新表单状态
+        # 视图数据源只读：发布时不生成新增/编辑/删除/导入权限
+        if table_validation.get("main_table_object_type") == "view":
+            publish_config = {
+                **publish_config,
+                "allow_add": False,
+                "allow_edit": False,
+                "allow_delete": False,
+                "allow_import": False,
+            }
+
         form.status = "published"
         form.version += 1
 
-        # 保存发布配置到 list_config
-        if publish_config:
-            list_config = form.list_config or {}
-            list_config["publish_config"] = {
-                "allow_add": publish_config.get("allow_add", True),
-                "allow_edit": publish_config.get("allow_edit", True),
-                "allow_delete": publish_config.get("allow_delete", True),
-                "allow_export": publish_config.get("allow_export", True),
-                "allow_import": publish_config.get("allow_import", False),
-            }
-            form.list_config = list_config
+        publish_meta = {
+            "allow_add": publish_config.get("allow_add", True),
+            "allow_edit": publish_config.get("allow_edit", True),
+            "allow_delete": publish_config.get("allow_delete", True),
+            "allow_export": publish_config.get("allow_export", True),
+            "allow_import": publish_config.get("allow_import", False),
+            "published_views": [],
+        }
 
-        # 创建或更新菜单
-        menu_record = None
-        if publish_config:
-            menu_parent_id = publish_config.get("menu_parent_id")
-
-            # 检查是否已存在该表单的菜单
-            menu_stmt = select(Menu).where(
-                Menu.path == f"/form-render/{form.code}"
+        views_config = normalize_views_config(form.views_config, form.list_config)
+        view_menus = publish_config.get("view_menus")
+        if not view_menus:
+            if not publish_config.get("menu_name"):
+                raise FormServiceException("请至少配置一个发布菜单")
+            view_menus = build_view_menus_for_legacy_publish(
+                form.name,
+                views_config,
+                form.list_config,
+                publish_config,
             )
-            menu_result = await db.execute(menu_stmt)
-            existing_menu = menu_result.scalar_one_or_none()
 
-            if existing_menu:
-                # 更新现有菜单
-                existing_menu.name = publish_config.get("menu_name", form.name)
-                existing_menu.title = publish_config.get("menu_name", form.name)
-                existing_menu.parent_id = menu_parent_id
-                existing_menu.icon = publish_config.get("menu_icon", "lucide:file-text")
-                existing_menu.order = publish_config.get("menu_order", 0)
-                existing_menu.type = "online_form"
-                existing_menu.application_id = form.application_id
-                menu_record = existing_menu
-                logger.info(f"更新表单菜单: {form.code}")
-            else:
-                # 创建新菜单
-                new_menu = Menu(
-                    application_id=form.application_id,
-                    name=publish_config.get("menu_name", form.name),
-                    title=publish_config.get("menu_name", form.name),
-                    path=f"/form-render/{form.code}",
-                    component="online-dev/form-render/index",
-                    type="online_form",
-                    parent_id=menu_parent_id,
-                    icon=publish_config.get("menu_icon", "lucide:file-text"),
-                    order=publish_config.get("menu_order", 0),
-                )
-                db.add(new_menu)
-                await db.flush()
-                menu_record = new_menu
-                logger.info(f"创建表单菜单: {form.code}")
+        enabled_view_menus = [
+            item for item in view_menus
+            if item.get("enabled", True) and item.get("view_id")
+        ]
+        if not enabled_view_menus:
+            raise FormServiceException("请至少启用一个 View 菜单")
 
-        # 创建表单操作权限
-        if menu_record:
-            await FormService._create_form_permissions(
-                db, form, menu_record.id, publish_config
+        from app.resource_registry import ResourceRegistry
+
+        resource_type = f"form:{form.code}"
+        field_metadata = FormService._generate_form_field_metadata(form)
+        ResourceRegistry.register(
+            resource_type=resource_type,
+            service_class=None,
+            display_name=form.name,
+            application_id=form.application_id,
+            field_metadata=field_metadata,
+        )
+        logger.info(
+            f"注册表单资源类型: {resource_type}, fields={len(field_metadata)}"
+        )
+
+        for item in enabled_view_menus:
+            await FormService._upsert_view_menu(
+                db,
+                form,
+                views_config,
+                item,
+                publish_config,
+                publish_meta,
             )
+
+        # deepcopy 避免与 ORM 已加载值共享引用（就地修改会导致 UPDATE 被跳过）
+        list_config = copy.deepcopy(_form_json_dict(form.list_config))
+        list_config["publish_config"] = publish_meta
+        form.list_config = list_config
+
+        views_config["publish_config"] = publish_meta
+        form.views_config = views_config
 
         await db.commit()
         await db.refresh(form)
 
-        # 清空菜单缓存
         await MenuService.invalidate_cache()
         logger.info("已清空菜单缓存")
 
@@ -626,34 +921,26 @@ class FormService:
             db: AsyncSession,
             form: FormMeta,
             menu_id: str,
-            publish_config: Dict[str, Any] = None
+            publish_config: Dict[str, Any] = None,
+            view_type: str = "list",
     ):
         """创建表单操作权限"""
         from core.permission.model import Permission
-        from app.resource_registry import ResourceRegistry
 
-        # 注册表单资源类型到资源注册表（用于数据权限和字段权限配置）
-        resource_type = f"form:{form.code}"
-        # 生成字段元数据
-        field_metadata = FormService._generate_form_field_metadata(form)
-        ResourceRegistry.register(
-            resource_type=resource_type,
-            service_class=None,  # 表单没有对应的 Service 类
-            display_name=form.name,
-            application_id=form.application_id,
-            field_metadata=field_metadata
-        )
-        logger.info(f"注册表单资源类型: {resource_type}, application_id={form.application_id}, fields={len(field_metadata)}")
-
-        # 定义标准操作权限
-        actions = [
-            ("view", "查看", True, 0, "GET"),
-            ("add", "新增", publish_config.get("allow_add", True) if publish_config else True, 1, "POST"),
-            ("edit", "编辑", publish_config.get("allow_edit", True) if publish_config else True, 2, "PUT"),
-            ("delete", "删除", publish_config.get("allow_delete", True) if publish_config else True, 3, "DELETE"),
-            ("export", "导出", publish_config.get("allow_export", True) if publish_config else True, 1, "POST"),
-            ("import", "导入", publish_config.get("allow_import", False) if publish_config else False, 1, "POST"),
-        ]
+        publish_config = publish_config or {}
+        if view_type == "form":
+            actions = [
+                ("add", "新增", publish_config.get("allow_add", True), 1, "POST"),
+            ]
+        else:
+            actions = [
+                ("view", "查看", True, 0, "GET"),
+                ("add", "新增", publish_config.get("allow_add", True), 1, "POST"),
+                ("edit", "编辑", publish_config.get("allow_edit", True), 2, "PUT"),
+                ("delete", "删除", publish_config.get("allow_delete", True), 3, "DELETE"),
+                ("export", "导出", publish_config.get("allow_export", True), 1, "POST"),
+                ("import", "导入", publish_config.get("allow_import", False), 1, "POST"),
+            ]
 
         # HTTP 方法映射
         http_method_map = {"GET": 0, "POST": 1, "PUT": 2, "DELETE": 3, "PATCH": 4, "ALL": 5}
@@ -682,7 +969,7 @@ class FormService:
                     name=f"{form.name}-{name}",
                     code=perm_code,
                     permission_type=1,  # API权限
-                    api_path=f"/api/core/form-data/{form.code}",
+                    api_path=f"/api/online_dev/form-data/{form.code}",
                     http_method=http_method_int,
                     is_active=enabled,
                     sort=actions.index((action, name, enabled, http_method_int, http_method_str))
@@ -712,6 +999,204 @@ class FormService:
         logger.info(f"表单取消发布完成: {form.code}")
         return form
 
+    @staticmethod
+    async def publish_views(
+            db: AsyncSession,
+            form_id: str,
+            publish_config: Dict[str, Any] = None,
+    ) -> FormMeta:
+        """按 View 发布菜单；表单未发布时走完整发布流程"""
+        form = await FormService.get(db, form_id)
+        publish_config = publish_config or {}
+
+        if form.status == "draft":
+            return await FormService.publish(db, form_id, publish_config)
+
+        from online_dev.form_manager.form_public_service import (
+            FormPublicShareError,
+            assert_share_tokens_unique,
+        )
+
+        try:
+            await assert_share_tokens_unique(
+                db,
+                form.views_config or {},
+                exclude_form_id=form_id,
+            )
+        except FormPublicShareError as e:
+            raise FormServiceException(str(e)) from e
+
+        from app.resource_registry import ResourceRegistry
+        from core.menu.service import MenuService
+        from online_dev.form_manager.views_config import (
+            find_view_by_id,
+            normalize_views_config,
+        )
+
+        view_menus = publish_config.get("view_menus") or []
+        enabled_view_menus = [
+            item for item in view_menus
+            if item.get("enabled", True) and item.get("view_id")
+        ]
+        if not enabled_view_menus:
+            raise FormServiceException("请至少启用一个 View 菜单")
+
+        views_config = normalize_views_config(form.views_config, form.list_config)
+        # deepcopy 避免与 ORM 已加载值共享引用（就地修改会导致 UPDATE 被跳过）
+        list_config = copy.deepcopy(_form_json_dict(form.list_config))
+        publish_meta = dict(
+            views_config.get("publish_config")
+            or list_config.get("publish_config")
+            or {
+                "allow_add": publish_config.get("allow_add", True),
+                "allow_edit": publish_config.get("allow_edit", True),
+                "allow_delete": publish_config.get("allow_delete", True),
+                "allow_export": publish_config.get("allow_export", True),
+                "allow_import": publish_config.get("allow_import", False),
+                "published_views": [],
+            }
+        )
+        publish_meta.setdefault("published_views", [])
+
+        resource_type = f"form:{form.code}"
+        if not ResourceRegistry.get_resource(resource_type):
+            field_metadata = FormService._generate_form_field_metadata(form)
+            ResourceRegistry.register(
+                resource_type=resource_type,
+                service_class=None,
+                display_name=form.name,
+                application_id=form.application_id,
+                field_metadata=field_metadata,
+            )
+
+        for item in enabled_view_menus:
+            view = find_view_by_id(
+                views_config,
+                item.get("view_id"),
+                form.list_config,
+            )
+            if not view:
+                raise FormServiceException(f"视图不存在: {item.get('view_id')}")
+
+            await FormService._upsert_view_menu(
+                db,
+                form,
+                views_config,
+                item,
+                publish_config,
+                publish_meta,
+            )
+
+        form.version += 1
+        list_config["publish_config"] = publish_meta
+        form.list_config = copy.deepcopy(list_config)
+        views_config["publish_config"] = publish_meta
+        form.views_config = copy.deepcopy(views_config)
+
+        await db.commit()
+        await db.refresh(form)
+
+        await MenuService.invalidate_cache()
+        logger.info(
+            f"表单 View 增量发布成功: {form.code}, views={[i.get('view_id') for i in enabled_view_menus]}"
+        )
+        return form
+
+    @staticmethod
+    async def unpublish_views(
+            db: AsyncSession,
+            form_id: str,
+            view_ids: List[str],
+    ) -> FormMeta:
+        """取消指定 View 的菜单发布"""
+        from core.menu.model import Menu
+        from core.menu.service import MenuService
+        from core.permission.model import Permission
+        from online_dev.form_manager.views_config import (
+            find_view_by_id,
+            form_view_menu_path,
+            normalize_views_config,
+        )
+
+        if not view_ids:
+            raise FormServiceException("请指定要取消发布的视图")
+
+        form = await FormService.get(db, form_id)
+        if form.status != "published":
+            raise FormServiceException("表单未发布")
+
+        views_config = normalize_views_config(form.views_config, form.list_config)
+        # deepcopy 避免与 ORM 已加载值共享引用（就地修改会导致 UPDATE 被跳过）
+        list_config = copy.deepcopy(_form_json_dict(form.list_config))
+        publish_meta = dict(
+            views_config.get("publish_config")
+            or list_config.get("publish_config")
+            or {"published_views": []}
+        )
+        published_views = list(publish_meta.get("published_views") or [])
+        published_ids = {entry.get("view_id") for entry in published_views}
+
+        removed_count = 0
+        for view_id in view_ids:
+            if view_id not in published_ids:
+                continue
+
+            view = find_view_by_id(views_config, view_id, form.list_config)
+            if not view:
+                raise FormServiceException(f"视图不存在: {view_id}")
+
+            menu_path = form_view_menu_path(form.code, view_id)
+            menu_stmt = select(Menu).where(Menu.path == menu_path)
+            menu_result = await db.execute(menu_stmt)
+            menu = menu_result.scalar_one_or_none()
+
+            if menu:
+                delete_perm_stmt = delete(Permission).where(
+                    Permission.menu_id == menu.id
+                )
+                await db.execute(delete_perm_stmt)
+                await db.delete(menu)
+                logger.info(f"删除 View 菜单: {menu_path}")
+
+            published_views = [
+                entry for entry in published_views if entry.get("view_id") != view_id
+            ]
+            published_ids.discard(view_id)
+
+            for view_item in views_config.get("views") or []:
+                if view_item.get("id") == view_id:
+                    prev_publish = view_item.get("publish") or {}
+                    view_item["publish"] = {
+                        **prev_publish,
+                        "enabled": False,
+                    }
+                    break
+
+            removed_count += 1
+
+        if removed_count == 0:
+            raise FormServiceException("所选视图未发布")
+
+        publish_meta["published_views"] = published_views
+        views_config["publish_config"] = publish_meta
+        list_config["publish_config"] = publish_meta
+        form.views_config = copy.deepcopy(views_config)
+        form.list_config = copy.deepcopy(list_config)
+        form.version += 1
+
+        if not published_views:
+            form.status = "draft"
+            await FormService._cleanup_form_publish_resources(db, form)
+
+        await db.commit()
+        await db.refresh(form)
+
+        await MenuService.invalidate_cache()
+        logger.info(
+            f"表单 View 取消发布成功: {form.code}, views={view_ids}, remaining={len(published_views)}"
+        )
+        return form
+
     # ============ 复制 ============
 
     @staticmethod
@@ -734,6 +1219,13 @@ class FormService:
         if result.scalar_one_or_none():
             raise FormServiceException(f"表单编码已存在: {new_code}")
 
+        from online_dev.form_manager.views_config import prepare_views_config_for_clone
+
+        cloned_views, cloned_list = prepare_views_config_for_clone(
+            source.views_config or {},
+            source.list_config or {},
+        )
+
         # 创建新表单
         new_form = FormMeta(
             application_id=source.application_id,
@@ -752,7 +1244,8 @@ class FormService:
             icon=source.icon,
             icon_bg_color=source.icon_bg_color,
             form_config=source.form_config,
-            list_config=source.list_config,
+            list_config=cloned_list,
+            views_config=cloned_views,
             sort=source.sort,
             sys_creator_id=user_id,
             sys_modifier_id=user_id,
@@ -787,6 +1280,104 @@ class FormService:
     # ============ 导入/导出 ============
 
     @staticmethod
+    def _build_import_publish_config(form: FormMeta) -> Dict[str, Any]:
+        """从已发布表单提取可移植的发布配置（不含 menu_parent_id / menu_id）。
+
+        仅包含实际已发布的 View（优先 publish_config.published_views），
+        避免把未发布视图的默认 publish.enabled=True 一并导出导致导入后误发。
+        """
+        from online_dev.form_manager.views_config import normalize_views_config
+
+        views_config = normalize_views_config(form.views_config, form.list_config)
+        pub = views_config.get("publish_config") or {}
+        views = [
+            v for v in (views_config.get("views") or [])
+            if isinstance(v, dict) and v.get("id")
+        ]
+        views_by_id = {v["id"]: v for v in views}
+
+        selected_ids: List[str] = []
+        for entry in pub.get("published_views") or []:
+            if not isinstance(entry, dict):
+                continue
+            view_id = entry.get("view_id")
+            if view_id and view_id in views_by_id:
+                selected_ids.append(view_id)
+        # 旧版单菜单发布：status=published 但无 published_views → 默认 list View
+        if not selected_ids and (getattr(form, "status", None) or "") == "published":
+            default_view = None
+            for view in views:
+                if view.get("type") == "list":
+                    default_view = view
+                    break
+            if not default_view and views:
+                default_view = views[0]
+            if default_view and default_view.get("id"):
+                selected_ids = [default_view["id"]]
+
+        view_menus: List[Dict[str, Any]] = []
+        for view_id in selected_ids:
+            view = views_by_id.get(view_id) or {}
+            vp = view.get("publish") if isinstance(view.get("publish"), dict) else {}
+            view_menus.append({
+                "view_id": view_id,
+                "enabled": True,
+                "menu_name": vp.get("menu_name") or view.get("name") or form.name,
+                "menu_icon": vp.get("menu_icon") or "lucide:file-text",
+                "menu_order": vp.get("menu_order", 0),
+            })
+        return {
+            "allow_add": pub.get("allow_add", True),
+            "allow_edit": pub.get("allow_edit", True),
+            "allow_delete": pub.get("allow_delete", True),
+            "allow_export": pub.get("allow_export", True),
+            "allow_import": pub.get("allow_import", False),
+            "view_menus": view_menus,
+        }
+
+    @staticmethod
+    async def restore_published_for_import(
+        db: AsyncSession,
+        form_id: str,
+        publish_config: Optional[Dict[str, Any]] = None,
+    ) -> FormMeta:
+        """应用导入后恢复 published：复用已导入菜单，补权限与资源注册"""
+        form = await FormService.get(db, form_id)
+        if form.status == "published":
+            return form
+        publish_config = dict(publish_config or {})
+        view_menus = publish_config.get("view_menus")
+        if not isinstance(view_menus, list) or not view_menus:
+            rebuilt = FormService._build_import_publish_config(form)
+            for key in (
+                "allow_add", "allow_edit", "allow_delete",
+                "allow_export", "allow_import",
+            ):
+                if key not in publish_config and key in rebuilt:
+                    publish_config[key] = rebuilt[key]
+            view_menus = rebuilt.get("view_menus") or []
+        # 不传 menu_parent_id / menu_name：复用 menus.json 已建菜单的树与显示名
+        cleaned = []
+        for item in view_menus:
+            if not isinstance(item, dict):
+                continue
+            if item.get("enabled", True) is False:
+                continue
+            row = dict(item)
+            row.pop("menu_parent_id", None)
+            row.pop("menu_name", None)
+            row.pop("menu_icon", None)
+            row.pop("menu_order", None)
+            row["enabled"] = True
+            cleaned.append(row)
+        publish_config["view_menus"] = cleaned
+        if not cleaned:
+            # 无视图菜单时至少提供一个默认项，避免 publish 直接失败
+            publish_config["menu_name"] = form.name
+            publish_config["view_menus"] = None
+        return await FormService.publish(db, form_id, publish_config)
+
+    @staticmethod
     async def export_config(db: AsyncSession, form_id: str) -> Dict[str, Any]:
         """导出表单配置（含数据库表 DDL）"""
         form = await FormService.get(db, form_id)
@@ -806,25 +1397,46 @@ class FormService:
             })
 
         table_ddl = {"main_table": "", "sub_tables": {}}
+        table_ddl_available = True
         export_db_type = ""
-        db_service = None
         try:
             from core.database_manager.service import AsyncDatabaseManagerService
+            from online_dev.form_manager.table_create_service import (
+                EXPORT_VERSION,
+                extract_table_configs,
+                is_table_schema_ready,
+            )
+
             db_service = await AsyncDatabaseManagerService.create(form.db_config or "default")
             export_db_type = getattr(db_service, "db_type", "") or ""
             schema_name = form.main_table_schema or None
+            main_database = form.main_table_database or None
             if form.main_table:
                 table_ddl["main_table"] = await db_service.get_table_ddl(
-                    form.main_table, schema_name
+                    form.main_table,
+                    schema_name,
+                    main_database,
                 )
             for sub in sub_tables:
                 if sub.table_name:
                     sub_schema = sub.table_schema or schema_name
+                    sub_database = sub.table_database or main_database
                     table_ddl["sub_tables"][sub.table_name] = await db_service.get_table_ddl(
-                        sub.table_name, sub_schema
+                        sub.table_name,
+                        sub_schema,
+                        sub_database,
                     )
+            if (table_ddl.get("main_table") or "").startswith("-- 获取DDL失败"):
+                table_ddl_available = False
+            for ddl in table_ddl["sub_tables"].values():
+                if (ddl or "").startswith("-- 获取DDL失败"):
+                    table_ddl_available = False
         except Exception as e:
             logger.warning(f"导出表单 DDL 失败（不影响配置导出）: {e}")
+            table_ddl_available = False
+
+        table_configs = extract_table_configs({"form_config": form.form_config or {}})
+        table_schema_ready = is_table_schema_ready(table_configs)
 
         return {
             "name": form.name,
@@ -833,16 +1445,62 @@ class FormService:
             "description": form.description,
             "show_in_mobile": form.show_in_mobile or False,
             "globally_visible": form.globally_visible or False,
+            "export_version": EXPORT_VERSION,
             "export_db_type": export_db_type,
+            "table_schema_ready": table_schema_ready,
+            "table_ddl_available": table_ddl_available,
             "db_config": form.db_config,
             "main_table": form.main_table,
             "main_table_schema": form.main_table_schema,
             "main_table_database": form.main_table_database,
             "form_config": form.form_config,
             "list_config": form.list_config,
+            "views_config": form.views_config,
             "sub_tables": sub_tables_data,
-            "table_ddl": table_ddl
+            "table_ddl": table_ddl,
+            "status": form.status or "draft",
+            "import_publish_config": FormService._build_import_publish_config(form),
         }
+
+    @staticmethod
+    async def _resolve_table_meta(
+        db_config: str,
+        table_name: str,
+        schema_name: str = None,
+        database: str = None,
+    ) -> Dict[str, Any]:
+        """检查数据库对象是否存在，并区分基表/视图。
+
+        Returns:
+            {"exists": bool, "object_type": "table" | "view" | "missing"}
+        """
+        from core.database_manager.object_type import (
+            OBJECT_TYPE_MISSING,
+            OBJECT_TYPE_TABLE,
+            OBJECT_TYPE_VIEW,
+        )
+
+        if not table_name:
+            return {"exists": False, "object_type": OBJECT_TYPE_MISSING}
+        try:
+            from core.database_manager.service import AsyncDatabaseManagerService
+            db_service = await AsyncDatabaseManagerService.create(db_config or "default")
+            tables = await db_service.get_tables(
+                database=database,
+                schema_name=schema_name,
+                include_views=True,
+            )
+            for table in tables:
+                if table.get("table_name") == table_name:
+                    object_type = (
+                        OBJECT_TYPE_VIEW
+                        if (table.get("table_type") or "").upper() == "VIEW"
+                        else OBJECT_TYPE_TABLE
+                    )
+                    return {"exists": True, "object_type": object_type}
+        except Exception as e:
+            logger.warning(f"检查表是否存在失败: {table_name}, {e}")
+        return {"exists": False, "object_type": OBJECT_TYPE_MISSING}
 
     @staticmethod
     async def _check_table_exists(
@@ -851,18 +1509,11 @@ class FormService:
         schema_name: str = None,
         database: str = None,
     ) -> bool:
-        """检查数据库表是否存在"""
-        try:
-            from core.database_manager.service import AsyncDatabaseManagerService
-            db_service = await AsyncDatabaseManagerService.create(db_config or "default")
-            tables = await db_service.get_tables(
-                database=database,
-                schema_name=schema_name,
-            )
-            return any(t.get("table_name") == table_name for t in tables)
-        except Exception as e:
-            logger.warning(f"检查表是否存在失败: {table_name}, {e}")
-            return False
+        """检查数据库表或视图是否存在"""
+        meta = await FormService._resolve_table_meta(
+            db_config, table_name, schema_name, database
+        )
+        return bool(meta["exists"])
 
     @staticmethod
     async def validate_form_tables(db: AsyncSession, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -883,13 +1534,14 @@ class FormService:
             connection_ok = False
             connection_message = str(e)
 
-        main_exists = (
-            await FormService._check_table_exists(
+        main_meta = (
+            await FormService._resolve_table_meta(
                 db_config, main_table, main_schema or None, main_database or None
             )
             if main_table
-            else False
+            else {"exists": False, "object_type": "missing"}
         )
+        main_exists = bool(main_meta["exists"])
 
         sub_checks = []
         for sub in sub_tables:
@@ -901,18 +1553,19 @@ class FormService:
                 sub_name = getattr(sub, "table_name", "")
                 sub_schema = getattr(sub, "table_schema", "") or main_schema
                 sub_database = getattr(sub, "table_database", "") or main_database
-            exists = (
-                await FormService._check_table_exists(
+            sub_meta = (
+                await FormService._resolve_table_meta(
                     db_config, sub_name, sub_schema or None, sub_database or None
                 )
                 if sub_name
-                else False
+                else {"exists": False, "object_type": "missing"}
             )
             sub_checks.append(
                 {
                     "table_name": sub_name,
                     "schema_name": sub_schema,
-                    "exists": exists,
+                    "exists": bool(sub_meta["exists"]),
+                    "object_type": sub_meta["object_type"],
                     "has_ddl": False,
                 }
             )
@@ -961,25 +1614,42 @@ class FormService:
                         database_warnings.append(
                             f"连接未配置默认库，运行时将使用表单主表 database「{main_database}」"
                         )
-                elif target_info.db_type == "oracle":
+                elif target_info.db_type in ("oracle", "dameng"):
                     conn_svc = (target_info.database or "").strip()
+                    db_label = "达梦" if target_info.db_type == "dameng" else "Oracle"
                     if main_database and conn_svc and main_database != conn_svc:
                         database_warnings.append(
                             f"表单主表 database「{main_database}」与连接 service「{conn_svc}」不一致，"
-                            "Oracle 不按库名切换连接，请统一连接 service 与表单配置"
+                            f"{db_label} 不按库名切换连接，请统一连接 service 与表单配置"
                         )
             except Exception as e:
                 logger.warning("校验库名绑定失败: %s", e)
 
         all_ok = connection_ok and main_exists and all(c["exists"] for c in sub_checks)
+        pk_errors: List[str] = []
+        form_config = data.get("form_config") or {}
+        if isinstance(form_config, dict):
+            from online_dev.form_data_manager.pk_resolve import (
+                validate_table_pk_config,
+            )
+
+            for cfg in form_config.get("tableConfigs") or []:
+                if isinstance(cfg, dict):
+                    pk_errors.extend(validate_table_pk_config(cfg))
+        if pk_errors:
+            all_ok = False
+            database_warnings.extend(pk_errors)
+
         return {
             "valid": all_ok,
             "connection_ok": connection_ok,
             "connection_message": connection_message,
             "db_config": db_config,
             "main_table_exists": main_exists,
+            "main_table_object_type": main_meta["object_type"],
             "sub_table_checks": sub_checks,
             "database_warnings": database_warnings,
+            "pk_errors": pk_errors,
         }
 
     @staticmethod
@@ -1021,19 +1691,10 @@ class FormService:
 
     @staticmethod
     def _generate_create_schema_sql(schema: str, db_type: str) -> str:
-        """生成创建 Schema 的 SQL（PostgreSQL / SQL Server）"""
-        if not schema:
-            return ""
-        if db_type == "postgresql":
-            return f'CREATE SCHEMA IF NOT EXISTS "{schema}";'
-        if db_type == "sqlserver":
-            return f"""
-IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{schema}')
-BEGIN
-    EXEC('CREATE SCHEMA [{schema}]')
-END;
-"""
-        return ""
+        """生成创建 Schema 的 SQL（PostgreSQL / SQL Server / 达梦）"""
+        from core.database_manager.ddl_builder import build_create_schema_sql
+
+        return build_create_schema_sql(schema, db_type)
 
     @staticmethod
     async def _ensure_schemas_exist(
@@ -1041,7 +1702,7 @@ END;
             schemas: List[str],
             database: str = None,
     ) -> None:
-        """确保目标 Schema 存在（仅 PostgreSQL / SQL Server）"""
+        """确保目标 Schema 存在（PostgreSQL / SQL Server / 达梦）"""
         unique_schemas = sorted({s.strip() for s in schemas if s and s.strip()})
         if not unique_schemas:
             return
@@ -1050,12 +1711,19 @@ END;
 
         db_service = await AsyncDatabaseManagerService.create(db_config)
         db_type = getattr(db_service, "db_type", None)
-        if db_type not in ("postgresql", "sqlserver"):
+        if db_type not in ("postgresql", "sqlserver", "dameng"):
             return
 
         available = await FormService._get_available_schemas(db_config)
         for schema in unique_schemas:
-            if schema in available:
+            if schema.upper() in {s.upper() for s in available}:
+                continue
+            if db_type == "dameng":
+                created = await db_service.create_schema(schema, database)
+                if not created:
+                    raise FormServiceException(f"创建 Schema [{schema}] 失败")
+                logger.info(f"导入时自动创建 Schema: {schema}")
+                available.append(schema.upper())
                 continue
             sql = FormService._generate_create_schema_sql(schema, db_type)
             if not sql:
@@ -1129,15 +1797,43 @@ END;
                             meta["schema"] = sub.table_schema
 
     @staticmethod
+    def _norm_import_db_type(db_type: str) -> str:
+        from core.database_manager.ddl_builder import normalize_db_type
+
+        return normalize_db_type(db_type or '')
+
+    @staticmethod
     async def check_import(db: AsyncSession, data: Dict[str, Any]) -> Dict[str, Any]:
         """导入预检查：检查编码冲突、表和schema是否存在"""
+        from online_dev.form_manager.table_create_service import (
+            default_schema_for_db_type,
+            extract_table_configs,
+            is_table_schema_ready,
+            table_has_complete_schema,
+            validate_import_binding_coverage,
+        )
+
         code = data.get("code", "")
         db_config = data.get("db_config", "default")
         main_table = data.get("main_table", "")
-        main_table_schema = data.get("main_table_schema", "") or "public"
+        export_db_type = (data.get("export_db_type") or "").strip()
+        table_configs = extract_table_configs(data)
+
+        target_db_type = ""
+        connection_ok = True
+        try:
+            from core.database_connection.resolver import ConnectionResolver
+
+            target_info = await ConnectionResolver.resolve(db_config, db)
+            target_db_type = getattr(target_info, "db_type", "") or ""
+        except Exception as e:
+            connection_ok = False
+            logger.warning("导入预检查解析目标库类型失败: %s", e)
+
+        default_schema = default_schema_for_db_type(target_db_type)
+        main_table_schema = (data.get("main_table_schema") or "").strip() or default_schema
         main_table_database = data.get("main_table_database", "") or ""
         sub_tables = data.get("sub_tables", [])
-        table_ddl = data.get("table_ddl") or {}
 
         code_exists = False
         if code:
@@ -1147,18 +1843,20 @@ END;
 
         main_exists = (
             await FormService._check_table_exists(
-                db_config, main_table, main_table_schema, main_table_database or None
+                db_config, main_table, main_table_schema or None, main_table_database or None
             )
             if main_table
             else False
         )
-        main_has_ddl = bool(table_ddl.get("main_table"))
+        main_has_table_schema = table_has_complete_schema(table_configs, main_table)
 
         sub_table_checks = []
-        ddl_sub = table_ddl.get("sub_tables", {})
         for sub in sub_tables:
             sub_name = sub.get("table_name", "") if isinstance(sub, dict) else sub.table_name
-            sub_schema = (sub.get("table_schema", "") if isinstance(sub, dict) else sub.table_schema) or main_table_schema
+            sub_schema = (
+                (sub.get("table_schema", "") if isinstance(sub, dict) else sub.table_schema)
+                or main_table_schema
+            )
             sub_database = (
                 (sub.get("table_database", "") if isinstance(sub, dict) else getattr(sub, "table_database", ""))
                 or main_table_database
@@ -1174,22 +1872,33 @@ END;
                 "table_name": sub_name,
                 "schema_name": sub_schema,
                 "exists": exists,
-                "has_ddl": bool(ddl_sub.get(sub_name))
+                "has_table_schema": table_has_complete_schema(table_configs, sub_name),
+                "has_ddl": table_has_complete_schema(table_configs, sub_name),
             })
 
         all_tables_exist = main_exists and all(c["exists"] for c in sub_table_checks)
-        can_import = not code_exists and all_tables_exist
+        table_schema_ready = is_table_schema_ready(table_configs)
+        binding_ok, _ = validate_import_binding_coverage(
+            table_configs, main_table, sub_tables,
+        )
+        auto_create_eligible = (
+            table_schema_ready and connection_ok and binding_ok
+        )
+        src_t = FormService._norm_import_db_type(export_db_type)
+        tgt_t = FormService._norm_import_db_type(target_db_type)
+        cross_dialect = bool(src_t and tgt_t and src_t != tgt_t)
+        can_import = not code_exists and (all_tables_exist or auto_create_eligible)
 
         available_schemas = await FormService._get_available_schemas(db_config)
 
-        target_db_type = ""
-        try:
-            from core.database_connection.resolver import ConnectionResolver
-
-            target_info = await ConnectionResolver.resolve(db_config, db)
-            target_db_type = getattr(target_info, "db_type", "") or ""
-        except Exception as e:
-            logger.warning("导入预检查解析目标库类型失败: %s", e)
+        validate_result = await FormService.validate_form_tables(db, {
+            "db_config": db_config,
+            "main_table": main_table,
+            "main_table_schema": main_table_schema,
+            "main_table_database": main_table_database,
+            "sub_tables": sub_tables,
+        })
+        database_warnings = validate_result.get("database_warnings", [])
 
         return {
             "code_exists": code_exists,
@@ -1197,13 +1906,58 @@ END;
                 "table_name": main_table,
                 "schema_name": main_table_schema,
                 "exists": main_exists,
-                "has_ddl": main_has_ddl
+                "has_table_schema": main_has_table_schema,
+                "has_ddl": main_has_table_schema,
             },
             "sub_table_checks": sub_table_checks,
             "can_import": can_import,
             "available_schemas": available_schemas,
             "target_db_type": target_db_type,
+            "export_db_type": export_db_type,
+            "table_schema_ready": table_schema_ready,
+            "auto_create_eligible": auto_create_eligible,
+            "cross_dialect": cross_dialect,
+            "database_warnings": database_warnings,
         }
+
+    @staticmethod
+    async def _verify_import_tables_exist(
+        db_config: str,
+        data: Dict[str, Any],
+    ) -> None:
+        """未开启自动建表时，校验目标库中主/子表均已存在。"""
+        main_table = data.get("main_table", "")
+        main_schema = data.get("main_table_schema", "") or None
+        main_database = data.get("main_table_database", "") or None
+        if main_table:
+            exists = await FormService._check_table_exists(
+                db_config, main_table, main_schema, main_database
+            )
+            if not exists:
+                raise FormServiceException(
+                    f"主表 [{main_table}] 在目标库中不存在，请开启自动建表或先创建物理表"
+                )
+
+        default_schema = data.get("main_table_schema", "")
+        default_database = data.get("main_table_database", "")
+        for sub in data.get("sub_tables", []) or []:
+            if isinstance(sub, dict):
+                sub_name = sub.get("table_name", "")
+                sub_schema = sub.get("table_schema", "") or default_schema
+                sub_database = sub.get("table_database", "") or default_database
+            else:
+                sub_name = getattr(sub, "table_name", "")
+                sub_schema = getattr(sub, "table_schema", "") or default_schema
+                sub_database = getattr(sub, "table_database", "") or default_database
+            if not sub_name:
+                continue
+            exists = await FormService._check_table_exists(
+                db_config, sub_name, sub_schema or None, sub_database or None
+            )
+            if not exists:
+                raise FormServiceException(
+                    f"子表 [{sub_name}] 在目标库中不存在，请开启自动建表或先创建物理表"
+                )
 
     @staticmethod
     def _replace_table_name_in_ddl(ddl: str, old_name: str, new_name: str, new_schema: str = None) -> str:
@@ -1230,43 +1984,55 @@ END;
         return result
 
     @staticmethod
+    def _import_has_physical_tables(
+            data: Dict[str, Any],
+            table_configs: Optional[List[Dict[str, Any]]] = None,
+    ) -> bool:
+        """导入包是否包含需要建表/校验存在的物理表绑定。"""
+        if (data.get("main_table") or "").strip():
+            return True
+        for sub in data.get("sub_tables") or []:
+            if isinstance(sub, dict):
+                name = sub.get("table_name") or ""
+            else:
+                name = getattr(sub, "table_name", "") or ""
+            if str(name).strip():
+                return True
+        for tc in table_configs or []:
+            if isinstance(tc, dict) and (tc.get("tableName") or "").strip():
+                return True
+        return False
+
+    @staticmethod
     async def import_config(
             db: AsyncSession,
             data: Dict[str, Any],
             user_id: str = None
     ) -> FormMeta:
-        """导入表单配置（支持自动建表、表名重映射）"""
-        required_fields = ["name", "code", "db_config", "main_table"]
+        """导入表单配置（支持自动建表、表名重映射）。
+
+        main_table 允许为空：源端可能尚未绑定主表的草稿表单，仍应能导入元数据。
+        """
+        required_fields = ["name", "code", "db_config"]
         for field in required_fields:
             if not data.get(field):
                 raise FormServiceException(f"缺少必要字段: {field}")
 
+        # 未绑主表时落库为空串（列 NOT NULL），后续建表/校验均按「无物理表」处理
+        data["main_table"] = (data.get("main_table") or "").strip()
+        data["main_table_schema"] = data.get("main_table_schema") or ""
+        data["main_table_database"] = data.get("main_table_database") or ""
+
         auto_create = data.pop("auto_create_tables", False)
         create_schema = data.pop("create_schema_if_not_exists", False)
-        table_ddl = data.pop("table_ddl", None) or {}
+        table_if_exists = data.pop("table_if_exists", None)
+        data.pop("table_ddl", None)
         rename_mappings = data.pop("table_rename_mappings", [])
-        export_db_type = (data.pop("export_db_type", None) or "").strip().lower()
+        data.pop("export_db_type", None)
+        data.pop("export_version", None)
+        data.pop("table_schema_ready", None)
+        data.pop("table_ddl_available", None)
         db_config = data.get("db_config", "default")
-
-        if auto_create and table_ddl and export_db_type:
-            from core.database_connection.resolver import ConnectionResolver
-
-            def _norm_db_type(t: str) -> str:
-                t = (t or "").lower()
-                if t in ("postgres", "psql"):
-                    return "postgresql"
-                if t == "mssql":
-                    return "sqlserver"
-                return t
-
-            target_info = await ConnectionResolver.resolve(db_config, db)
-            src_t = _norm_db_type(export_db_type)
-            tgt_t = _norm_db_type(target_info.db_type)
-            if src_t and tgt_t and src_t != tgt_t:
-                raise FormServiceException(
-                    "CROSS_DIALECT_AUTO_CREATE:"
-                    f"导出库类型为 {src_t}，目标连接类型为 {tgt_t}"
-                )
 
         rename_map = {}
         for m in rename_mappings:
@@ -1277,11 +2043,13 @@ END;
                 rename_map[orig] = {"new_name": new_n, "new_schema": new_s}
 
         original_main_table = data["main_table"]
-        if original_main_table in rename_map:
+        main_table_renamed = False
+        if original_main_table and original_main_table in rename_map:
             mapping = rename_map[original_main_table]
             data["main_table"] = mapping["new_name"]
             if mapping["new_schema"]:
                 data["main_table_schema"] = mapping["new_schema"]
+            main_table_renamed = True
 
         sub_tables = data.get("sub_tables", [])
         for sub in sub_tables:
@@ -1297,63 +2065,84 @@ END;
                     if mapping["new_schema"]:
                         sub.table_schema = mapping["new_schema"]
 
-        db_config = data.get("db_config", "default")
+        from online_dev.form_manager.table_create_service import (
+            FormTableCreateService,
+            apply_rename_mappings_to_table_configs,
+            extract_table_configs,
+            validate_import_binding_coverage,
+            validate_table_configs_for_create,
+        )
+
+        table_configs = extract_table_configs(data)
+        if rename_map:
+            mapping_list = [
+                {"original_name": k, "new_name": v["new_name"], "new_schema": v.get("new_schema")}
+                for k, v in rename_map.items()
+            ]
+            apply_rename_mappings_to_table_configs(table_configs, mapping_list)
+            form_config = data.setdefault("form_config", {})
+            form_config["tableConfigs"] = table_configs
+
+        if main_table_renamed:
+            from core.database_manager.ddl_builder import normalize_foreign_key_name
+
+            new_foreign_key = normalize_foreign_key_name(data["main_table"])
+            for sub in sub_tables:
+                if isinstance(sub, dict):
+                    sub["foreign_key"] = new_foreign_key
+                else:
+                    sub.foreign_key = new_foreign_key
+            for tc in table_configs:
+                if tc.get("type") == "sub":
+                    tc["foreignKey"] = new_foreign_key
+            form_config = data.get("form_config") or {}
+            if form_config.get("tableConfigs"):
+                data["form_config"] = form_config
+
         main_database = data.get("main_table_database", "") or None
 
-        if create_schema:
+        if create_schema and not auto_create:
             await FormService._ensure_schemas_exist(
                 db_config,
                 FormService._collect_import_target_schemas(data),
                 main_database,
             )
 
-        if auto_create and table_ddl:
-            main_table = data.get("main_table", "")
-            main_schema = data.get("main_table_schema", "")
-
-            try:
-                from core.database_manager.service import AsyncDatabaseManagerService
-                db_service = await AsyncDatabaseManagerService.create(db_config)
-
-                main_ddl = table_ddl.get("main_table", "")
-                if main_ddl and main_table:
-                    if not await FormService._check_table_exists(db_config, main_table, main_schema):
-                        if original_main_table in rename_map:
-                            main_ddl = FormService._replace_table_name_in_ddl(
-                                main_ddl, original_main_table, main_table, main_schema
-                            )
-                        result = await db_service.execute_ddl(main_ddl, schema_name=main_schema or None)
-                        if not result.get("success"):
-                            raise FormServiceException(f"创建主表失败: {result.get('message')}")
-                        logger.info(f"导入时自动创建主表: {main_schema}.{main_table}")
-
-                sub_ddls = table_ddl.get("sub_tables", {})
-                for sub in data.get("sub_tables", []):
-                    sub_name = sub.get("table_name", "") if isinstance(sub, dict) else sub.table_name
-                    sub_schema = sub.get("table_schema", "") if isinstance(sub, dict) else sub.table_schema
-
-                    original_sub_name = None
-                    for orig_name, mp in rename_map.items():
-                        if mp["new_name"] == sub_name:
-                            original_sub_name = orig_name
-                            break
-
-                    ddl_key = original_sub_name or sub_name
-                    ddl = sub_ddls.get(ddl_key, "")
-                    if ddl and sub_name:
-                        if not await FormService._check_table_exists(db_config, sub_name, sub_schema or main_schema):
-                            if original_sub_name:
-                                ddl = FormService._replace_table_name_in_ddl(
-                                    ddl, original_sub_name, sub_name, sub_schema or main_schema
-                                )
-                            result = await db_service.execute_ddl(ddl, schema_name=sub_schema or main_schema or None)
-                            if not result.get("success"):
-                                raise FormServiceException(f"创建子表 {sub_name} 失败: {result.get('message')}")
-                            logger.info(f"导入时自动创建子表: {sub_schema or main_schema}.{sub_name}")
-            except FormServiceException:
-                raise
-            except Exception as e:
-                raise FormServiceException(f"自动建表失败: {str(e)}")
+        create_result = None
+        has_physical_tables = FormService._import_has_physical_tables(
+            data, table_configs
+        )
+        if auto_create and has_physical_tables:
+            ok, reasons = validate_table_configs_for_create(table_configs)
+            binding_ok, binding_reasons = validate_import_binding_coverage(
+                table_configs,
+                data.get('main_table', ''),
+                data.get('sub_tables', []),
+            )
+            if not ok or not binding_ok:
+                merged = reasons + binding_reasons
+                raise FormServiceException(
+                    "TABLE_SCHEMA_INCOMPLETE:" + "; ".join(merged)
+                )
+            if table_if_exists in ('skip', 'error', 'replace'):
+                if_exists_mode = table_if_exists
+            else:
+                if_exists_mode = 'error' if rename_map else 'skip'
+            create_result = await FormTableCreateService.create_tables_from_configs(
+                db,
+                table_configs=table_configs,
+                db_config=db_config,
+                database=data.get("main_table_database", "") or "",
+                schema_name=data.get("main_table_schema", "") or "",
+                if_exists=if_exists_mode,
+                create_schema_if_not_exists=create_schema,
+            )
+            if create_result.get("errors"):
+                raise FormServiceException(
+                    "自动建表失败: " + "; ".join(create_result["errors"])
+                )
+        elif not auto_create and has_physical_tables:
+            await FormService._verify_import_tables_exist(db_config, data)
 
         # 导入时校正 schema：导出环境的 schema 可能与目标库不一致
         main_table = data.get("main_table", "")
@@ -1382,7 +2171,54 @@ END;
 
         FormService._sync_form_config_table_meta(data)
 
-        return await FormService.create(db, data, user_id)
+        # 未绑定物理表无法真正发布：导入为草稿，避免后续 restore publish 失败
+        if not has_physical_tables and (data.get("status") or "").strip() == "published":
+            logger.info(
+                "表单 %s 未绑定主表/物理表，导入为草稿并跳过恢复发布",
+                data.get("code"),
+            )
+            data["status"] = "draft"
+
+        # clone 会清空 publish_config；旧包无 import_publish_config 时先从导出快照重建
+        # 保留 data["import_publish_config"] / status 供应用导入编排层读取
+        if (data.get("status") or "").strip() == "published":
+            ipc = data.get("import_publish_config")
+            if not isinstance(ipc, dict) or not ipc.get("view_menus"):
+                from types import SimpleNamespace
+
+                data["import_publish_config"] = FormService._build_import_publish_config(
+                    SimpleNamespace(
+                        name=data.get("name"),
+                        status="published",
+                        list_config=data.get("list_config") or {},
+                        views_config=data.get("views_config") or {},
+                    )
+                )
+
+        from online_dev.form_manager.views_config import prepare_views_config_for_clone
+
+        cloned_views, cloned_list = prepare_views_config_for_clone(
+            data.get("views_config") or {},
+            data.get("list_config") or {},
+        )
+        data["views_config"] = cloned_views
+        data["list_config"] = cloned_list
+
+        form = await FormService.create(db, data, user_id)
+        # 供应用导入失败回滚时清理本次新建的物理表（非持久化字段）
+        if create_result and create_result.get("created_tables"):
+            setattr(
+                form,
+                "_ie_created_tables",
+                {
+                    "db_config": create_result.get("db_name") or db_config,
+                    "database": create_result.get("database") or "",
+                    "schema_name": create_result.get("schema_name") or "",
+                    "db_type": create_result.get("db_type") or "",
+                    "tables": list(create_result.get("created_tables") or []),
+                },
+            )
+        return form
 
     # ============ 获取表单类型列表 ============
 
@@ -1403,7 +2239,7 @@ END;
         field_metadata = {}
         
         # 从表单配置中提取字段信息
-        form_config = form.form_config or {}
+        form_config = _form_json_dict(form.form_config)
         items = form_config.get('items', [])
         
         def extract_fields(items_list):
@@ -1421,7 +2257,14 @@ END;
                         if collapse_children:
                             extract_fields(collapse_children)
                     continue
-                
+
+                # zq-collapse: 单面板，子项在 children 中
+                if item_type == 'zq-collapse':
+                    children = item.get('children', [])
+                    if children:
+                        extract_fields(children)
+                    continue
+
                 # grid: 子项在 columns[].children 中
                 if item_type == 'grid':
                     columns = item.get('columns', [])
@@ -1431,8 +2274,8 @@ END;
                             extract_fields(column_children)
                     continue
                 
-                # tabs / steps: 子项在 items[].children 中
-                if item_type in ('tabs', 'steps'):
+                # tabs / zq-tabs / steps: 子项在 items[].children 中
+                if item_type in ('tabs', 'zq-tabs', 'steps'):
                     if item_type == 'steps':
                         progress_field = (item.get('props') or {}).get('progressField')
                         if progress_field and not progress_field.startswith('_'):
@@ -1546,7 +2389,7 @@ END;
             application_name = row[1]
             # 提取表单字段信息
             fields = []
-            form_config = form.form_config or {}
+            form_config = _form_json_dict(form.form_config)
             items = form_config.get("items", [])
             
             def extract_fields(item_list: List[Dict], in_sub_table: bool = False):
@@ -1561,13 +2404,15 @@ END;
                         continue
                     
                     # 布局组件，递归处理
-                    if item_type in ("grid", "tabs", "collapse", "steps", "button"):
+                    if item_type in ("grid", "tabs", "zq-tabs", "collapse", "zq-collapse", "steps", "button"):
                         if item.get("columns"):
                             for col in item["columns"]:
                                 extract_fields(col.get("children", []), in_sub_table)
                         if item.get("items"):
                             for sub_item in item["items"]:
                                 extract_fields(sub_item.get("children", []), in_sub_table)
+                        if item.get("children"):
+                            extract_fields(item.get("children", []), in_sub_table)
                         continue
                     
                     # 普通字段（排除非数据字段）
@@ -1579,10 +2424,14 @@ END;
                         })
             
             extract_fields(items)
-            
-            # 添加常用的系统字段到字段列表开头
+
+            from online_dev.form_data_manager.pk_resolve import resolve_main_pk
+
+            form_config = form.form_config if isinstance(form.form_config, dict) else {}
+            main_pk_field, _ = resolve_main_pk(form_config, form.main_table)
+            # 添加常用的系统字段到字段列表开头（主键列按表单配置）
             system_fields = [
-                {"field": "id", "label": "ID", "type": "string"},
+                {"field": main_pk_field, "label": "主键" if main_pk_field != "id" else "ID", "type": "string"},
                 {"field": "sys_create_datetime", "label": "创建时间", "type": "datetime"},
                 {"field": "sys_update_datetime", "label": "更新时间", "type": "datetime"},
                 {"field": "sys_creator_id", "label": "创建人ID", "type": "string"},
@@ -1590,7 +2439,9 @@ END;
                 {"field": "sys_dept_id", "label": "部门ID", "type": "string"},
                 {"field": "sort", "label": "排序", "type": "number"},
             ]
-            # 将系统字段添加到开头
+            # 去重：若表单字段已含主键列，避免重复
+            existing = {f.get("field") for f in fields}
+            system_fields = [f for f in system_fields if f["field"] not in existing]
             fields = system_fields + fields
             
             simple_list.append({
@@ -1602,7 +2453,8 @@ END;
                 "icon": form.icon or "",
                 "icon_bg_color": form.icon_bg_color or "",
                 "form_type": form.form_type or "normal",
-                "fields": fields
+                "fields": fields,
+                "pk_field": main_pk_field,
             })
         
         return simple_list

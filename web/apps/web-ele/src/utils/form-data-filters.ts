@@ -1,9 +1,17 @@
 import type {
-  DataSourceConfig,
   FormDataFilter,
+  FormDataFilterCondition,
+  FormDataFilterMode,
+  FormDataSourceFilterSettings,
 } from '#/components/form-design/store/formDesignStore';
 
 import { getFormDataListApi } from '#/api/online-dev/form-data-api';
+import type {
+  DefaultFilterContext,
+} from '#/views/online-dev/form-render/utils/default-filter-helpers';
+import {
+  resolveDefaultFilterValue,
+} from '#/views/online-dev/form-render/utils/default-filter-helpers';
 
 /** 合并主表与子表行数据，供选项过滤 / 数据源参数取值 */
 export function mergeOptionsDataModel(
@@ -13,7 +21,7 @@ export function mergeOptionsDataModel(
   return { ...(rootModel || {}), ...(rowModel || {}) };
 }
 
-/** 该条件是否需要「当前表单字段」提供值。固定值、为空、不为空都不需要 */
+/** 该条件是否需要「当前表单字段」提供值。固定值、为空、不为空都不需要（本地补丁 §003） */
 function needsSourceValue(filter: FormDataFilter): boolean {
   if (filter.valueSource === 'fixed') return false;
   return filter.filterType !== 'null' && filter.filterType !== 'not_null';
@@ -33,7 +41,76 @@ function isEmptyValue(value: any): boolean {
   return value === undefined || value === null || value === '';
 }
 
-/** 表单数据过滤：需要联动的条件，其源字段均须有值后才可加载 */
+export function getEffectiveFormFilterMode(
+  settings: FormDataSourceFilterSettings | undefined,
+): FormDataFilterMode {
+  if (settings?.formFilterMode) {
+    return settings.formFilterMode;
+  }
+  if (settings?.formFilters?.length) {
+    return 'fieldMapping';
+  }
+  if ((settings?.formFilterSql || '').trim()) {
+    return 'sql';
+  }
+  if (settings?.formFilterConditions?.length) {
+    return 'conditions';
+  }
+  return 'conditions';
+}
+
+export function hasFormDataSourceFilters(
+  settings: FormDataSourceFilterSettings | undefined,
+): boolean {
+  if (!settings) return false;
+  const mode = getEffectiveFormFilterMode(settings);
+  if (mode === 'sql') {
+    return !!(settings.formFilterSql || '').trim();
+  }
+  if (mode === 'fieldMapping') {
+    return !!(settings.formFilters?.length);
+  }
+  return !!(settings.formFilterConditions?.length);
+}
+
+function operatorNeedsValue(operator: string): boolean {
+  return !['null', 'not_null'].includes(operator);
+}
+
+export function resolveFormDataFilterConditionValue(
+  condition: FormDataFilterCondition,
+  modelValue: Record<string, any>,
+  ctx: DefaultFilterContext = {},
+): string | undefined {
+  if (condition.valueSource === 'field') {
+    if (!condition.sourceField) return undefined;
+    const raw = modelValue[condition.sourceField];
+    if (raw === undefined || raw === null || raw === '') {
+      return undefined;
+    }
+    return Array.isArray(raw) ? raw.join(',') : String(raw);
+  }
+
+  if (condition.valueSource === 'variable') {
+    return resolveDefaultFilterValue(
+      {
+        field: condition.field,
+        operator: condition.operator,
+        valueType: 'variable',
+        valueVariable: condition.valueVariable,
+      },
+      ctx,
+    );
+  }
+
+  const rawValue = condition.value;
+  if (rawValue === undefined || rawValue === null || rawValue === '') {
+    return undefined;
+  }
+  return String(rawValue);
+}
+
+/** 表单数据过滤：除 null/not_null 外，所有源字段均须有值后才可加载（字段联动模式） */
 export function areFormDataFilterDepsReady(
   filters: FormDataFilter[],
   modelValue: Record<string, any>,
@@ -45,8 +122,39 @@ export function areFormDataFilterDepsReady(
     // 固定值 / 为空 / 不为空 不依赖当前表单字段
     if (!needsSourceValue(filter)) continue;
     if (!filter.sourceField) continue;
+    if (isEmptyValue(modelValue[filter.sourceField])) return false;
+  }
 
-    if (isEmptyValue(modelValue[filter.sourceField])) {
+  return true;
+}
+
+export function areFormDataSourceFilterDepsReady(
+  settings: FormDataSourceFilterSettings | undefined,
+  modelValue: Record<string, any>,
+): boolean {
+  if (!settings || !hasFormDataSourceFilters(settings)) {
+    return true;
+  }
+
+  const mode = getEffectiveFormFilterMode(settings);
+  if (mode === 'sql') {
+    return true;
+  }
+  if (mode === 'fieldMapping') {
+    return areFormDataFilterDepsReady(settings.formFilters || [], modelValue);
+  }
+
+  for (const condition of settings.formFilterConditions || []) {
+    if (!condition.field || !condition.operator) continue;
+    if (!operatorNeedsValue(condition.operator)) continue;
+    if (condition.valueSource !== 'field') continue;
+    if (!condition.sourceField) return false;
+    const sourceValue = modelValue[condition.sourceField];
+    if (
+      sourceValue === undefined ||
+      sourceValue === null ||
+      sourceValue === ''
+    ) {
       return false;
     }
   }
@@ -65,9 +173,39 @@ export function getFormDataFilterDepSignature(
     .join('|');
 }
 
+export function getFormDataSourceFilterDepSignature(
+  settings: FormDataSourceFilterSettings | undefined,
+  modelValue: Record<string, any>,
+): string {
+  if (!settings) return '';
+
+  const mode = getEffectiveFormFilterMode(settings);
+  if (mode === 'fieldMapping') {
+    return getFormDataFilterDepSignature(settings.formFilters || [], modelValue);
+  }
+  if (mode === 'sql') {
+    return `sql:${(settings.formFilterSql || '').trim()}`;
+  }
+
+  return (settings.formFilterConditions || [])
+    .map((c) => {
+      if (c.valueSource === 'field' && c.sourceField) {
+        return `${c.field}:${c.sourceField}:${modelValue[c.sourceField] ?? ''}`;
+      }
+      if (c.valueSource === 'fixed') {
+        return `${c.field}:fixed:${c.value ?? ''}`;
+      }
+      if (c.valueSource === 'variable') {
+        return `${c.field}:var:${c.valueVariable ?? ''}`;
+      }
+      return `${c.field}:${c.operator}`;
+    })
+    .join('|');
+}
+
 /** 数据源 field 类型参数：所有绑定字段均须有值后才可加载 */
 export function areDataSourceFieldDepsReady(
-  config: Pick<DataSourceConfig, 'dataSourceParams'>,
+  config: { dataSourceParams?: Array<{ valueSource?: string; sourceField?: string }> },
   modelValue: Record<string, any>,
 ): boolean {
   const fieldParams =
@@ -85,7 +223,7 @@ export function areDataSourceFieldDepsReady(
 
 /** 数据源 field 参数依赖签名 */
 export function getDataSourceFieldDepSignature(
-  config: Pick<DataSourceConfig, 'dataSourceParams'>,
+  config: { dataSourceParams?: Array<{ valueSource?: string; sourceField?: string }> },
   modelValue: Record<string, any>,
 ): string {
   return (
@@ -96,15 +234,16 @@ export function getDataSourceFieldDepSignature(
   );
 }
 
-/** 根据 formFilters 与当前表单值构建列表 API 查询参数 */
-export function buildFormDataFilterParams(
+function appendFieldMappingFilterParams(
+  params: Record<string, any>,
   filters: FormDataFilter[],
   modelValue: Record<string, any>,
-): Record<string, any> {
-  const params: Record<string, any> = {};
-
+): void {
   for (const filter of filters) {
     if (!filter.targetField) continue;
+
+    // 固定值取 fixedValue，否则取当前表单字段的值
+    const sourceValue = resolveFormDataFilterValue(filter, modelValue);
 
     if (filter.filterType === 'null') {
       params[`${filter.targetField}__null`] = 'true';
@@ -115,10 +254,11 @@ export function buildFormDataFilterParams(
       continue;
     }
 
-    // 固定值取 fixedValue，否则取当前表单字段的值
-    const sourceValue = resolveFormDataFilterValue(filter, modelValue);
-
-    if (isEmptyValue(sourceValue)) {
+    if (
+      sourceValue === undefined ||
+      sourceValue === null ||
+      sourceValue === ''
+    ) {
       continue;
     }
 
@@ -163,11 +303,86 @@ export function buildFormDataFilterParams(
       }
     }
   }
+}
 
+/** 根据 formFilters 与当前表单值构建列表 API 查询参数 */
+export function buildFormDataFilterParams(
+  filters: FormDataFilter[],
+  modelValue: Record<string, any>,
+): Record<string, any> {
+  const params: Record<string, any> = {};
+  appendFieldMappingFilterParams(params, filters, modelValue);
   return params;
 }
 
-/** 将 formFilters 转为 FormDataList.initialFilters 格式 */
+function buildConditionsFilterParams(
+  settings: FormDataSourceFilterSettings,
+  modelValue: Record<string, any>,
+  ctx: DefaultFilterContext,
+): Record<string, any> {
+  const conditions: Array<{
+    field: string;
+    operator: string;
+    value?: string;
+  }> = [];
+
+  for (const condition of settings.formFilterConditions || []) {
+    if (!condition.field || !condition.operator) continue;
+
+    if (!operatorNeedsValue(condition.operator)) {
+      conditions.push({
+        field: condition.field,
+        operator: condition.operator,
+      });
+      continue;
+    }
+
+    const resolved = resolveFormDataFilterConditionValue(
+      condition,
+      modelValue,
+      ctx,
+    );
+    if (resolved === undefined || resolved === '') {
+      continue;
+    }
+
+    conditions.push({
+      field: condition.field,
+      operator: condition.operator,
+      value: resolved,
+    });
+  }
+
+  if (conditions.length === 0) {
+    return {};
+  }
+
+  const logic = settings.formFilterLogic === 'or' ? 'or' : 'and';
+  return {
+    defaultFiltersConfig: JSON.stringify({ logic, conditions }),
+  };
+}
+
+/** 构建表单数据源完整过滤参数（条件 / 字段联动 / SQL） */
+export function buildFormDataSourceFilterParams(
+  settings: FormDataSourceFilterSettings | undefined,
+  modelValue: Record<string, any>,
+  ctx: DefaultFilterContext = {},
+): Record<string, any> {
+  if (!settings) return {};
+
+  const mode = getEffectiveFormFilterMode(settings);
+  if (mode === 'sql') {
+    const sql = (settings.formFilterSql || '').trim();
+    return sql ? { defaultFilterSql: sql } : {};
+  }
+  if (mode === 'fieldMapping') {
+    return buildFormDataFilterParams(settings.formFilters || [], modelValue);
+  }
+  return buildConditionsFilterParams(settings, modelValue, ctx);
+}
+
+/** 将 formFilters 转为 FormDataList.initialFilters 格式（字段联动，兼容旧逻辑） */
 export function buildFormSelectorInitialFilters(
   filters: FormDataFilter[],
   modelValue: Record<string, any>,
@@ -176,6 +391,9 @@ export function buildFormSelectorInitialFilters(
 
   for (const filter of filters) {
     if (!filter.targetField) continue;
+
+    // 固定值取 fixedValue，否则取当前表单字段的值
+    const sourceValue = resolveFormDataFilterValue(filter, modelValue);
 
     if (filter.filterType === 'null') {
       result[filter.targetField] = { type: 'null', value: true };
@@ -186,10 +404,11 @@ export function buildFormSelectorInitialFilters(
       continue;
     }
 
-    // 固定值取 fixedValue，否则取当前表单字段的值
-    const sourceValue = resolveFormDataFilterValue(filter, modelValue);
-
-    if (isEmptyValue(sourceValue)) {
+    if (
+      sourceValue === undefined ||
+      sourceValue === null ||
+      sourceValue === ''
+    ) {
       continue;
     }
 

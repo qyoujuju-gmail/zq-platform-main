@@ -5,7 +5,7 @@ import { computed, inject, ref } from 'vue';
 
 import { CheckCircle2, Loader2, Plus, XCircle } from '@vben/icons';
 
-import { Handle, Position } from '@vue-flow/core';
+import { Handle, Position, useNode } from '@vue-flow/core';
 import { ElTooltip } from 'element-plus';
 
 import NodeResultCard from '../components/NodeResultCard.vue';
@@ -27,6 +27,17 @@ const props = defineProps<{
   outputs?: Array<{ id: string; label?: string }>;
   selected?: boolean;
 }>();
+
+const { node } = useNode();
+
+/** 优先读 VueFlow store 中的 label，避免 props.data 快照滞后 */
+const displayLabel = computed(() => {
+  const fromStore = String(node.data?.label || node.label || '').trim();
+  if (fromStore) {
+    return fromStore;
+  }
+  return String(props.label || '').trim();
+});
 
 const addButtonRef = ref<HTMLElement | null>(null);
 
@@ -111,6 +122,24 @@ const nodeColorConfig = computed(() => {
 
     // HTTP
     http: {
+      headerBg:
+        'bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950',
+      iconBg: 'bg-blue-200 dark:bg-blue-800',
+      iconColor: 'text-blue-600 dark:text-blue-400',
+    },
+    message_push: {
+      headerBg:
+        'bg-gradient-to-r from-orange-50 to-amber-50 dark:from-orange-950 dark:to-amber-950',
+      iconBg: 'bg-orange-200 dark:bg-orange-800',
+      iconColor: 'text-orange-600 dark:text-orange-400',
+    },
+    excel_parse: {
+      headerBg:
+        'bg-gradient-to-r from-emerald-50 to-green-50 dark:from-emerald-950 dark:to-green-950',
+      iconBg: 'bg-emerald-200 dark:bg-emerald-800',
+      iconColor: 'text-emerald-600 dark:text-emerald-400',
+    },
+    word_generate: {
       headerBg:
         'bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950',
       iconBg: 'bg-blue-200 dark:bg-blue-800',
@@ -296,7 +325,7 @@ const nodeColorConfig = computed(() => {
         </div>
         <div class="flex flex-1 flex-col overflow-hidden">
           <div class="text-foreground truncate text-sm font-semibold">
-            {{ label }}
+            {{ displayLabel }}
           </div>
           <div class="text-muted-foreground truncate text-[10px]">
             <slot name="desc"></slot>

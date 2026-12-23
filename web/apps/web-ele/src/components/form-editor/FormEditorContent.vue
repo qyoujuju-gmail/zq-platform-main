@@ -263,6 +263,8 @@ function extractFields(items: any[]): any[] {
     'steps',
     'sub-table',
     'tabs',
+    'zq-collapse',
+    'zq-tabs',
     'text',
     'timeline',
     'title',

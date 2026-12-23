@@ -13,6 +13,7 @@ import {
   onMounted,
   ref,
   shallowRef,
+  useAttrs,
   watch,
 } from 'vue';
 
@@ -24,6 +25,10 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  redo as cmRedo,
+  redoDepth,
+  undo as cmUndo,
+  undoDepth,
 } from '@codemirror/commands';
 import {
   bracketMatching,
@@ -50,6 +55,11 @@ import {
 
 import { getLanguageExtension } from './languages';
 
+defineOptions({
+  name: 'CodeEditor',
+  inheritAttrs: false,
+});
+
 const props = withDefaults(defineProps<CodeEditorProps>(), {
   modelValue: '',
   language: 'javascript',
@@ -70,6 +80,8 @@ const props = withDefaults(defineProps<CodeEditorProps>(), {
 
 const emit = defineEmits<CodeEditorEmits>();
 
+const attrs = useAttrs();
+
 const editorRef = ref<HTMLDivElement>();
 const view = shallowRef<EditorView | null>(null);
 
@@ -87,6 +99,7 @@ const highlightActiveLineCompartment = new Compartment();
 const bracketMatchingCompartment = new Compartment();
 const autocompletionCompartment = new Compartment();
 const placeholderCompartment = new Compartment();
+const tabSizeCompartment = new Compartment();
 
 // 计算当前主题
 const currentTheme = computed(() => {
@@ -96,9 +109,14 @@ const currentTheme = computed(() => {
   return props.theme;
 });
 
-// 计算样式
+// 计算样式（合并外部传入的 width 等 style，排除非编辑器布局属性）
 const editorStyle = computed(() => {
   const style: Record<string, string> = {};
+  const externalStyle = attrs.style;
+
+  if (externalStyle && typeof externalStyle === 'object' && !Array.isArray(externalStyle)) {
+    Object.assign(style, externalStyle as Record<string, string>);
+  }
 
   if (props.height !== 'auto') {
     style.height =
@@ -139,12 +157,17 @@ function createBaseExtensions(): Extension[] {
     indentOnInput(),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-    EditorState.tabSize.of(props.tabSize),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         const value = update.state.doc.toString();
         emit('update:modelValue', value);
         emit('change', value);
+      }
+      if (update.docChanged || update.transactions.length > 0) {
+        emit('historyChange', {
+          canUndo: undoDepth(update.state) > 0,
+          canRedo: redoDepth(update.state) > 0,
+        });
       }
       if (update.focusChanged) {
         if (update.view.hasFocus) {
@@ -155,6 +178,17 @@ function createBaseExtensions(): Extension[] {
       }
     }),
   ];
+}
+
+function emitHistoryState() {
+  if (!view.value) {
+    emit('historyChange', { canUndo: false, canRedo: false });
+    return;
+  }
+  emit('historyChange', {
+    canUndo: undoDepth(view.value.state) > 0,
+    canRedo: redoDepth(view.value.state) > 0,
+  });
 }
 
 // 初始化编辑器
@@ -170,6 +204,7 @@ async function initEditor() {
     readonlyCompartment.of(
       EditorState.readOnly.of(props.readonly || props.disabled),
     ),
+    tabSizeCompartment.of(EditorState.tabSize.of(props.tabSize)),
     lineNumbersCompartment.of(
       props.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : [],
     ),
@@ -190,7 +225,7 @@ async function initEditor() {
   ];
 
   const state = EditorState.create({
-    doc: props.modelValue,
+    doc: props.modelValue ?? '',
     extensions,
   });
 
@@ -200,20 +235,23 @@ async function initEditor() {
   });
 
   emit('ready', view.value);
+  emitHistoryState();
 }
 
 // 更新编辑器内容
 function updateContent(value: string) {
   if (!view.value) return;
+  const next = value ?? '';
   const currentValue = view.value.state.doc.toString();
-  if (currentValue !== value) {
+  if (currentValue !== next) {
     view.value.dispatch({
       changes: {
         from: 0,
         to: currentValue.length,
-        insert: value,
+        insert: next,
       },
     });
+    emitHistoryState();
   }
 }
 
@@ -221,7 +259,7 @@ function updateContent(value: string) {
 watch(
   () => props.modelValue,
   (value) => {
-    updateContent(value);
+    updateContent(value ?? '');
   },
 );
 
@@ -284,6 +322,69 @@ watch(
   },
 );
 
+// 监听代码折叠 gutter
+watch(
+  () => props.foldGutter,
+  (show) => {
+    if (!view.value) return;
+    view.value.dispatch({
+      effects: foldGutterCompartment.reconfigure(show ? foldGutter() : []),
+    });
+  },
+);
+
+// 监听 Tab 宽度
+watch(
+  () => props.tabSize,
+  (size) => {
+    if (!view.value) return;
+    view.value.dispatch({
+      effects: tabSizeCompartment.reconfigure(
+        EditorState.tabSize.of(size ?? 2),
+      ),
+    });
+  },
+);
+
+// 监听当前行高亮
+watch(
+  () => props.highlightActiveLine,
+  (show) => {
+    if (!view.value) return;
+    view.value.dispatch({
+      effects: highlightActiveLineCompartment.reconfigure(
+        show ? highlightActiveLine() : [],
+      ),
+    });
+  },
+);
+
+// 监听括号匹配
+watch(
+  () => props.bracketMatching,
+  (show) => {
+    if (!view.value) return;
+    view.value.dispatch({
+      effects: bracketMatchingCompartment.reconfigure(
+        show ? bracketMatching() : [],
+      ),
+    });
+  },
+);
+
+// 监听自动补全
+watch(
+  () => props.autocompletion,
+  (enabled) => {
+    if (!view.value) return;
+    view.value.dispatch({
+      effects: autocompletionCompartment.reconfigure(
+        enabled ? autocompletion() : [],
+      ),
+    });
+  },
+);
+
 // 监听占位符变化
 watch(
   () => props.placeholder,
@@ -303,6 +404,20 @@ const expose: CodeEditorExpose = {
   focus: () => view.value?.focus(),
   getValue: () => view.value?.state.doc.toString() || '',
   setValue: (value: string) => updateContent(value),
+  undo: () => {
+    if (!view.value) return false;
+    const ok = cmUndo(view.value);
+    emitHistoryState();
+    return ok;
+  },
+  redo: () => {
+    if (!view.value) return false;
+    const ok = cmRedo(view.value);
+    emitHistoryState();
+    return ok;
+  },
+  canUndo: () => (view.value ? undoDepth(view.value.state) > 0 : false),
+  canRedo: () => (view.value ? redoDepth(view.value.state) > 0 : false),
   format: () => {
     if (!view.value || props.language !== 'json') return;
     try {
@@ -317,12 +432,15 @@ const expose: CodeEditorExpose = {
       // JSON 解析失败，忽略
     }
   },
+  refreshLayout: () => {
+    view.value?.requestMeasure();
+  },
 };
 
 defineExpose(expose);
 
 onMounted(() => {
-  initEditor();
+  void initEditor();
 });
 
 onBeforeUnmount(() => {
@@ -387,17 +505,12 @@ onBeforeUnmount(() => {
 }
 
 .code-editor :deep(.cm-gutters) {
-  background-color: var(--el-fill-color-light);
-  border-right: 1px solid var(--el-border-color-lighter);
-}
-
-.code-editor--dark :deep(.cm-gutters) {
-  background-color: var(--el-fill-color-darker);
-  border-right-color: var(--el-border-color-darker);
+  background-color: transparent;
+  border-right: none;
 }
 
 .code-editor :deep(.cm-activeLineGutter) {
-  background-color: var(--el-fill-color);
+  background-color: transparent;
 }
 
 .code-editor :deep(.cm-placeholder) {

@@ -3,7 +3,7 @@
 """
 文件管理模型
 """
-from sqlalchemy import Column, String, Text, Boolean, BigInteger, Integer, ForeignKey, Index
+from sqlalchemy import Column, String, Text, Boolean, BigInteger, Integer, DateTime, Index
 
 from app.base_model import BaseModel
 
@@ -28,9 +28,14 @@ class FileManager(BaseModel):
     download_count = Column(Integer, default=0, comment="下载次数")
     is_system = Column(Boolean, default=False, comment="是否系统文件夹（不可删除/重命名）")
     source = Column(String(50), nullable=True, comment="来源模块标识")
+    deleted_at = Column(DateTime, nullable=True, comment="软删除时间")
+    original_parent_id = Column(String(36), nullable=True, comment="软删除前的父文件夹ID")
+    office_key_version = Column(Integer, default=0, comment="OnlyOffice document.key 版本")
+    office_last_callback_at = Column(DateTime, nullable=True, comment="OnlyOffice 最近回调时间")
 
     __table_args__ = (
         Index('ix_file_manager_parent_type', 'parent_id', 'type'),
         Index('ix_file_manager_storage_type', 'storage_type'),
         Index('ix_file_manager_md5', 'md5'),
+        Index('ix_file_manager_deleted_at', 'deleted_at'),
     )

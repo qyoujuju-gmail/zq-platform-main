@@ -64,6 +64,9 @@ export interface ZqDialogProps extends Partial<DialogProps> {
   /** 点击遮罩关闭，默认 false */
   closeOnClickModal?: boolean;
 
+  /** ESC 关闭，默认 true（Element Plus 默认） */
+  closeOnPressEscape?: boolean;
+
   /** 插入 body，默认 true */
   appendToBody?: boolean;
 

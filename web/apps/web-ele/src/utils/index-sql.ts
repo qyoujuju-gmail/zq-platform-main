@@ -12,8 +12,17 @@ export interface IndexDefinition {
 
 function normalizeDbType(dbType: string): string {
   const db = (dbType || 'postgresql').toLowerCase();
-  if (db === 'sql server' || db === 'mssql') {
+  if (
+    db === 'sql server' ||
+    db === 'mssql' ||
+    db === 'azure_sql' ||
+    db === 'azuresql' ||
+    db === 'azure sql'
+  ) {
     return 'sqlserver';
+  }
+  if (db === 'dm' || db === 'dameng' || db === 'dm8') {
+    return 'oracle';
   }
   return db;
 }

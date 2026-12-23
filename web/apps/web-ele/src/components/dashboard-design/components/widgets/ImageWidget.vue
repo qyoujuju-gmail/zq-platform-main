@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue';
 
 import { ElImage } from 'element-plus';
 
+import { IMAGE_PREVIEW_Z_INDEX } from '#/components/zq-form/shared/imagePreviewZIndex';
 import { getFileUrl } from '#/composables/useFileUrl';
 
 const props = defineProps<{
@@ -72,7 +73,7 @@ watch(
         :fit="widgetProps.fit || 'cover'"
         :lazy="widgetProps.lazy !== false"
         :preview-src-list="isDesignMode ? [] : previewList"
-        :z-index="widgetProps.zIndex || 2000"
+        :z-index="widgetProps.zIndex || IMAGE_PREVIEW_Z_INDEX"
         :hide-on-click-modal="widgetProps.hideOnClickModal || false"
         class="h-full w-full"
         :preview-teleported="true"

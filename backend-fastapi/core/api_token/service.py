@@ -5,12 +5,7 @@ API Token Service
 """
 import hashlib
 import secrets
-from datetime import datetime, timezone
-try:
-    from datetime import UTC
-except ImportError:
-    from datetime import timezone as _tz
-    UTC = _tz.utc
+from datetime import datetime, timezone, UTC
 from typing import Optional, List, Tuple
 
 from sqlalchemy import select, func, desc
@@ -64,6 +59,7 @@ class ApiTokenService:
             description=description,
             is_active=True,
             sys_creator_id=user_id,
+            sys_modifier_id=user_id,
         )
 
         db.add(db_obj)

@@ -41,12 +41,31 @@ class MySQLHandler(HandlerTransactionMixin):
         self._pool = None
 
     async def connect(self, database: str = None) -> bool:
-        db = database or self.database
+        """连接 MySQL；指定 catalog 不存在时回退到不选库的服务器级连接。"""
+        targets: List[str] = []
+        if database is not None:
+            if database:
+                targets.append(database)
+            targets.append('')
+        else:
+            if self.database:
+                targets.append(self.database)
+            targets.append('')
+
+        seen: set[str] = set()
+        for db in targets:
+            if db in seen:
+                continue
+            seen.add(db)
+            if await self._connect_to(db):
+                return True
+        return False
+
+    async def _connect_to(self, database: str) -> bool:
         try:
             await self._release_connection()
-
             pool = await get_aiomysql_pool(
-                self.host, self.port, self.user, self.password, db,
+                self.host, self.port, self.user, self.password, database,
             )
             self._pool = pool
             self.conn = await pool.acquire()
@@ -59,7 +78,7 @@ class MySQLHandler(HandlerTransactionMixin):
                 host=self.host,
                 port=self.port,
                 user=self.user,
-                database=db,
+                database=database,
                 detail=self._last_connect_error,
             )
             self.conn = None
@@ -93,10 +112,26 @@ class MySQLHandler(HandlerTransactionMixin):
             """
             databases = await self._execute_query(query)
             for db in databases:
-                size_result = await self._execute_query("SELECT ROUND(SUM(data_length + index_length), 2) as size_bytes FROM information_schema.TABLES WHERE table_schema = %s", (db['name'],))
-                size_bytes = size_result[0]['size_bytes'] if size_result and size_result[0]['size_bytes'] else 0
-                db['size_bytes'] = int(size_bytes) if size_bytes else 0
-                db['size'] = format_size(db['size_bytes'])
+                try:
+                    size_result = await self._execute_query(
+                        "SELECT ROUND(SUM(data_length + index_length), 2) AS size_bytes "
+                        "FROM information_schema.TABLES WHERE table_schema = %s",
+                        (db["name"],),
+                    )
+                    size_bytes = (
+                        size_result[0]["size_bytes"]
+                        if size_result and size_result[0]["size_bytes"]
+                        else 0
+                    )
+                    db["size_bytes"] = int(size_bytes) if size_bytes else 0
+                except Exception as size_exc:
+                    logger.warning(
+                        "Failed to get size for MySQL database %s: %s",
+                        db.get("name"),
+                        size_exc,
+                    )
+                    db["size_bytes"] = 0
+                db["size"] = format_size(db["size_bytes"])
             return databases
         except Exception as e:
             logger.error(f"Failed to get databases: {e}")
@@ -110,10 +145,15 @@ class MySQLHandler(HandlerTransactionMixin):
                 return False
             qname = quote_identifier(name, "mysql")
             await self._execute_command(
-                f"CREATE DATABASE {qname} CHARACTER SET {charset} COLLATE {collation}"
+                f"CREATE DATABASE IF NOT EXISTS {qname} "
+                f"CHARACTER SET {charset} COLLATE {collation}"
             )
             return True
         except Exception as e:
+            err = str(e).lower()
+            if 'already exists' in err or 'duplicate' in err:
+                logger.info("Database %s already exists, skip create", name)
+                return True
             logger.error(f"Failed to create database {name}: {e}")
             raise
         finally:
@@ -163,18 +203,28 @@ class MySQLHandler(HandlerTransactionMixin):
             if not await self.connect(db_name):
                 return []
             query = """
-                SELECT C.COLUMN_NAME as column_name, C.DATA_TYPE as data_type, C.IS_NULLABLE = 'YES' as is_nullable,
-                       C.COLUMN_DEFAULT as column_default, C.CHARACTER_MAXIMUM_LENGTH as character_maximum_length,
-                       C.NUMERIC_PRECISION as numeric_precision, C.NUMERIC_SCALE as numeric_scale,
-                       C.ORDINAL_POSITION as ordinal_position, C.COLUMN_KEY = 'PRI' as is_primary_key,
-                       EXISTS(SELECT 1 FROM information_schema.STATISTICS s
-                              WHERE s.TABLE_SCHEMA = C.TABLE_SCHEMA AND s.TABLE_NAME = C.TABLE_NAME
-                                AND s.COLUMN_NAME = C.COLUMN_NAME AND s.NON_UNIQUE = 0
-                                AND (SELECT COUNT(*) FROM information_schema.STATISTICS s2
-                                     WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME
-                                       AND s2.INDEX_NAME = s.INDEX_NAME) = 1) as is_unique,
-                       C.COLUMN_COMMENT as description
-                FROM information_schema.COLUMNS C WHERE C.TABLE_SCHEMA = %s AND C.TABLE_NAME = %s ORDER BY C.ORDINAL_POSITION
+                SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE = 'YES' as is_nullable,
+                       COLUMN_DEFAULT as column_default, CHARACTER_MAXIMUM_LENGTH as character_maximum_length,
+                       NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale,
+                       ORDINAL_POSITION as ordinal_position, COLUMN_KEY = 'PRI' as is_primary_key,
+                       EXISTS(
+                           SELECT 1
+                           FROM information_schema.STATISTICS s
+                           WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA
+                             AND s.TABLE_NAME = c.TABLE_NAME
+                             AND s.COLUMN_NAME = c.COLUMN_NAME
+                             AND s.NON_UNIQUE = 0
+                             AND s.INDEX_NAME != 'PRIMARY'
+                             AND (
+                                 SELECT COUNT(*)
+                                 FROM information_schema.STATISTICS s2
+                                 WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA
+                                   AND s2.TABLE_NAME = s.TABLE_NAME
+                                   AND s2.INDEX_NAME = s.INDEX_NAME
+                             ) = 1
+                       ) as is_unique,
+                       COLUMN_COMMENT as description
+                FROM information_schema.COLUMNS c WHERE c.TABLE_SCHEMA = %s AND c.TABLE_NAME = %s ORDER BY c.ORDINAL_POSITION
             """
             rows = await self._execute_query(query, (db_name, table_name))
             return rows
@@ -367,7 +417,7 @@ class MySQLHandler(HandlerTransactionMixin):
     async def insert_data(self, table_name: str, data: Dict[str, Any], schema_name: str = None) -> Dict[str, Any]:
         try:
             db_name = schema_name or self.database
-            if not await self.connect(db_name):
+            if not self.conn and not await self.connect(db_name):
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             columns = list(data.keys())
             values = list(data.values())
@@ -378,12 +428,13 @@ class MySQLHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def update_data(self, table_name: str, data: Dict[str, Any], where: str, schema_name: str = None) -> Dict[str, Any]:
         try:
             db_name = schema_name or self.database
-            if not await self.connect(db_name):
+            if not self.conn and not await self.connect(db_name):
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             set_clause = ', '.join([f'{k} = %s' for k in data.keys()])
             query = f"UPDATE `{table_name}` SET {set_clause} WHERE {where}"
@@ -392,12 +443,13 @@ class MySQLHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def delete_data(self, table_name: str, where: str, schema_name: str = None) -> Dict[str, Any]:
         try:
             db_name = schema_name or self.database
-            if not await self.connect(db_name):
+            if not self.conn and not await self.connect(db_name):
                 return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
             query = f"DELETE FROM `{table_name}` WHERE {where}"
             affected_rows = await self._execute_command(query)
@@ -405,13 +457,23 @@ class MySQLHandler(HandlerTransactionMixin):
         except Exception as e:
             return {"success": False, "message": str(e), "affected_rows": 0}
         finally:
-            await self.close()
+            if not self._in_transaction:
+                await self.close()
 
     async def execute_ddl(self, sql: str, database: str = None, schema_name: str = None) -> Dict[str, Any]:
         try:
             db_name = database or schema_name or self.database
             if not await self.connect(db_name):
-                return {"success": False, "message": "数据库连接失败", "affected_rows": 0}
+                detail = self._last_connect_error or '未知错误'
+                return {
+                    "success": False,
+                    "message": f"数据库连接失败: {detail}",
+                    "affected_rows": 0,
+                }
+            if db_name and db_name != (self.database or ''):
+                await self._execute_command(
+                    f"USE {quote_identifier(db_name, 'mysql')}"
+                )
             statements = split_sql_statements(sql)
             if not statements:
                 return {"success": False, "message": "无有效SQL语句", "affected_rows": 0}

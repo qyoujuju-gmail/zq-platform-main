@@ -88,13 +88,33 @@ export function useSearchFormSchema(): VbenFormSchema[] {
 
 /**
  * 获取编辑表单的字段配置
+ * 第一区：账号/名称/邮箱在左，头像在右；其余两列；地址与简介置底整行
  */
 export function getFormSchema(): VbenFormSchema[] {
   return [
+    // 第一区右侧：头像（跨三行）
+    {
+      component: 'ImageSelector',
+      componentProps: {
+        enableCrop: true,
+        cropShape: 'circle',
+        maxSize: 2,
+        width: 160,
+        height: 160,
+        placeholder: $t('user.selectAvatar'),
+      },
+      fieldName: 'avatar',
+      label: $t('user.avatar'),
+      help: $t('user.avatarHelp'),
+      formItemClass:
+        'col-start-2 row-start-1 row-span-3 self-start justify-self-center',
+    },
+    // 第一区左侧：账号、名称、邮箱
     {
       component: 'Input',
       fieldName: 'username',
       label: $t('user.account'),
+      formItemClass: 'col-start-1 row-start-1',
       rules: z
         .string()
         .min(3, $t('ui.formRules.minLength', [$t('user.account'), 3]))
@@ -104,27 +124,27 @@ export function getFormSchema(): VbenFormSchema[] {
       component: 'Input',
       fieldName: 'name',
       label: $t('user.userName'),
+      formItemClass: 'col-start-1 row-start-2',
       rules: z
         .string()
         .min(2, $t('ui.formRules.minLength', [$t('user.userName'), 2]))
         .max(64, $t('ui.formRules.maxLength', [$t('user.userName'), 64])),
     },
     {
-      component: 'ImageSelector',
-      componentProps: {
-        enableCrop: true,
-        cropShape: 'circle',
-        maxSize: 2,
-        placeholder: $t('user.selectAvatar'),
-      },
-      fieldName: 'avatar',
-      label: $t('user.avatar'),
-      help: $t('user.avatarHelp'),
+      component: 'Input',
+      fieldName: 'title',
+      label: '职位',
+      rules: z
+        .string()
+        .max(128, $t('ui.formRules.maxLength', ['职位', 128]))
+        .nullish()
+        .or(z.literal('')),
     },
     {
       component: 'Input',
       fieldName: 'email',
       label: $t('user.email'),
+      formItemClass: 'col-start-1 row-start-3',
       rules: z
         .string()
         .email($t('user.emailFormatError'))
@@ -132,6 +152,7 @@ export function getFormSchema(): VbenFormSchema[] {
         .nullish()
         .or(z.literal('')),
     },
+    // 第二区：其余字段每行两个
     {
       component: 'Input',
       fieldName: 'mobile',
@@ -158,6 +179,8 @@ export function getFormSchema(): VbenFormSchema[] {
       componentProps: {
         placeholder: $t('user.selectBirthday'),
         valueFormat: 'YYYY-MM-DD',
+        class: 'w-full',
+        style: { width: '100%' },
       },
       fieldName: 'birthday',
       label: $t('user.birthday'),
@@ -173,25 +196,6 @@ export function getFormSchema(): VbenFormSchema[] {
         .or(z.literal('')),
     },
     {
-      component: 'Input',
-      fieldName: 'address',
-      label: $t('user.address'),
-      rules: z
-        .string()
-        .max(200, $t('ui.formRules.maxLength', [$t('user.address'), 200]))
-        .nullish()
-        .or(z.literal('')),
-    },
-    {
-      component: 'Textarea',
-      componentProps: {
-        placeholder: $t('user.bioPlaceholder'),
-        rows: 3,
-      },
-      fieldName: 'bio',
-      label: $t('user.bio'),
-    },
-    {
       component: 'DeptSelector',
       componentProps: {
         placeholder: $t('user.selectDept'),
@@ -200,20 +204,20 @@ export function getFormSchema(): VbenFormSchema[] {
       label: $t('user.dept'),
     },
     {
-      component: 'UserSelector',
-      componentProps: {
-        placeholder: $t('user.selectManager'),
-      },
-      fieldName: 'manager_id',
-      label: $t('user.manager'),
-    },
-    {
       component: 'PostSelector',
       componentProps: {
         placeholder: $t('user.selectPost'),
       },
       fieldName: 'post_id',
       label: $t('user.post'),
+    },
+    {
+      component: 'UserSelector',
+      componentProps: {
+        placeholder: $t('user.selectManager'),
+      },
+      fieldName: 'manager_id',
+      label: $t('user.manager'),
     },
     {
       component: 'RoleSelector',
@@ -246,6 +250,43 @@ export function getFormSchema(): VbenFormSchema[] {
       fieldName: 'user_status',
       label: $t('user.status'),
     },
+    {
+      component: 'RadioGroup',
+      componentProps: {
+        buttonStyle: 'solid',
+        options: [
+          { label: $t('common.yes'), value: true },
+          { label: $t('common.no'), value: false },
+        ],
+        isButton: true,
+      },
+      defaultValue: false,
+      fieldName: 'is_superuser',
+      label: $t('user.isSuperuser'),
+      help: $t('user.isSuperuserHelp'),
+    },
+    // 第三区：地址、简介置底整行
+    {
+      component: 'Input',
+      fieldName: 'address',
+      label: $t('user.address'),
+      formItemClass: 'col-span-2',
+      rules: z
+        .string()
+        .max(200, $t('ui.formRules.maxLength', [$t('user.address'), 200]))
+        .nullish()
+        .or(z.literal('')),
+    },
+    {
+      component: 'Textarea',
+      componentProps: {
+        placeholder: $t('user.bioPlaceholder'),
+        rows: 3,
+      },
+      fieldName: 'bio',
+      label: $t('user.bio'),
+      formItemClass: 'col-span-2',
+    },
   ];
 }
 
@@ -274,6 +315,12 @@ export function useZqTableColumns(): Column[] {
       width: 120,
     },
     {
+      key: 'title',
+      dataKey: 'title',
+      title: '职位',
+      width: 140,
+    },
+    {
       key: 'email',
       dataKey: 'email',
       title: $t('user.email'),
@@ -291,6 +338,13 @@ export function useZqTableColumns(): Column[] {
       width: 100,
       align: 'center' as const,
       slots: { default: 'cell-user_type' },
+    },
+    {
+      key: 'is_superuser',
+      title: $t('user.isSuperuser'),
+      width: 110,
+      align: 'center' as const,
+      slots: { default: 'cell-is_superuser' },
     },
     {
       key: 'gender',

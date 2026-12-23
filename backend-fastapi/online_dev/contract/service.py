@@ -106,9 +106,9 @@ class ContractTemplateService:
             category=category,
             description=description,
             template_config=template_config or {},
-            sys_creator_id=creator_id,
-            sys_modifier_id=creator_id,
         )
+        from app.base_service import BaseService
+        BaseService.apply_create_audit_fields(template, current_user_id=creator_id)
         db.add(template)
         await db.commit()
         await db.refresh(template)
@@ -135,6 +135,9 @@ class ContractTemplateService:
             template.template_config = template_config
         if thumbnail is not None:
             template.thumbnail = thumbnail
+
+        from app.base_service import BaseService
+        BaseService.apply_update_audit_fields(template)
 
         await db.commit()
         await db.refresh(template)

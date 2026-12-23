@@ -185,7 +185,7 @@ class RoleMenuPermissionUpdateIn(BaseModel):
     """更新角色菜单和权限输入"""
     menu_ids: List[str] = Field(default=[], description="菜单ID列表")
     permission_ids: List[str] = Field(default=[], description="权限ID列表")
-    loaded_menu_ids: List[str] = Field(default=[], description="前端已加载过权限的菜单ID列表，用于增量更新权限（只替换这些菜单下的权限，保留未加载菜单的原有权限）")
+    loaded_menu_ids: List[str] = Field(default=[], description="前端已加载过权限的菜单ID列表；非空时增量更新这些菜单下的权限（与菜单是否勾选无关），为空时不更新权限")
 
 
 class RoleSearchRequest(BaseModel):

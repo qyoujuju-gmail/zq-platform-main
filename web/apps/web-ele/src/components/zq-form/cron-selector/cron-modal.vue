@@ -1,7 +1,7 @@
 <script lang="ts" setup>
+import { ZqDialog } from '#/components/zq-dialog';
 import { computed, ref } from 'vue';
 
-import { ZqDialog } from '#/components/zq-dialog';
 
 import CronInner from './cron-inner.vue';
 

@@ -59,6 +59,20 @@ export interface LogConfig {
   excludeHighFrequency?: boolean;
 }
 
+export interface PasswordConfig {
+  /** 登录密码 RSA 传输加密（对应后端 LOGIN_PASSWORD_ENCRYPT_ENABLED，默认关闭） */
+  enableLoginPasswordEncrypt?: boolean;
+  /** 密码复杂度策略，默认关闭 */
+  enablePasswordComplexity?: boolean;
+  minLength?: number;
+  maxLength?: number;
+  requireUppercase?: boolean;
+  requireLowercase?: boolean;
+  requireDigit?: boolean;
+  requireSpecialChar?: boolean;
+  forbidUsername?: boolean;
+}
+
 export interface PreferencesConfig {
   app?: Record<string, any>;
   theme?: Record<string, any>;
@@ -75,6 +89,7 @@ export interface PreferencesConfig {
   widget?: Record<string, any>;
   loginConfig?: LoginConfig;
   logConfig?: LogConfig;
+  passwordConfig?: PasswordConfig;
 }
 
 /**
